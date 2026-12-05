@@ -31,7 +31,7 @@ pub struct OracleShape {
     pub answers: u32,
 }
 impl OracleShape {
-    fn read(w: &mut Words<'_>) -> Result<Self, ParseError> {
+    pub(crate) fn read(w: &mut Words<'_>) -> Result<Self, ParseError> {
         let (code, mask_code, main_rows, main_deg, mask_rows, answers) = (
             w.word()?,
             w.word()?,
@@ -66,7 +66,7 @@ impl OracleShape {
         };
         s.fault().map_or(Ok(s), |f| Err(ParseError::Fault(f)))
     }
-    fn write(&self, out: &mut Vec<u8>) {
+    pub(crate) fn write(&self, out: &mut Vec<u8>) {
         for x in [
             self.code.map_or(NONE_ID, u64::from),
             self.mask_code.map_or(NONE_ID, u64::from),
