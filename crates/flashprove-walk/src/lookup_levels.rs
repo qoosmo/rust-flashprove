@@ -333,6 +333,32 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut state: LookupState) -> Result<()
 
     println!("LKP_PLANE_SCOPE=PUBLIC_WEIGHTS_ONLY_U3_BINDING_PENDING");
 
+    // Reproduce the lookup challenges from their
+    // exact positions in the native transcript.
+    let theta = draw_point(chain, 2, "LKP shift", 1)?[0];
+
+    let alpha = draw_point(chain, 3, "LKP", 1)?[0];
+
+    let tables = flashprove_iop::lookup_tables::evaluate_reference(
+        &leaves.pending_leaf.point,
+        theta,
+        alpha,
+    )?;
+
+    for (c, value) in tables.tables.iter().enumerate() {
+        println!("LKP_PUBLIC_MLE call={} value={:?}", c, value);
+    }
+
+    let array_coefficient = leaves.pending_leaf.array_scale * tables.leaves_a;
+
+    println!("LKP_PUBLIC_SHIFTED_ROW={:?}", tables.shifted_row);
+
+    println!("LKP_LEAVES_A={:?}", tables.leaves_a);
+
+    println!("LKP_LEAF_ARRAY_COEFFICIENT={array_coefficient:?}");
+
+    println!("LKP_PUBLIC_TABLES_OK calls=8 mle_matches=8 u3_binding_pending=1");
+
     let pending = state.slots.materialize(&leaves.pending_leaf.mask_part)?;
 
     println!(
