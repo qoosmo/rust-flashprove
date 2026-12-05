@@ -151,6 +151,14 @@ pub fn reduce(
             return Err("PSC: zero Y challenge");
         }
         running = poly_at(&q, g);
+
+        if std::env::var_os("RUSTFLASH_G0_DUMP").is_some() {
+            println!(
+                "PSC_ROUND_RUST eps={:?} index={} weight={:?} challenge={:?} running={:?}",
+                eps, i, w.moment, g, running
+            );
+        }
+
         gamma.push(g);
     }
     let ends = if shown == 0 {

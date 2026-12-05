@@ -285,6 +285,13 @@ pub fn run(
             }
         }
 
+        if std::env::var_os("RUSTFLASH_G0_DUMP").is_some() {
+            println!(
+                "PANEL_ALIN_RUST id={} constant={:?}",
+                p.list_no, pa.hidden.constant
+            );
+        }
+
         a.add_scaled(&pa, E::ONE);
         a_panels += 1;
 

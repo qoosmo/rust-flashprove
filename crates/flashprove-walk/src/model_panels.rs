@@ -420,6 +420,13 @@ pub fn run(
             }
         }
 
+        if std::env::var_os("RUSTFLASH_G0_DUMP").is_some() {
+            println!(
+                "PANEL_RUST id={} off={} bits={} ec={:?} sb={:?} wt={:?} delta_a={:?} delta_b={:?}",
+                p.list_no, p.off, p.w, ec, sb, p.wt, delta_a, delta_b
+            );
+        }
+
         a += delta_a;
         b += delta_b;
 

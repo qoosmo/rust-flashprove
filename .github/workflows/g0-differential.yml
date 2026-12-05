@@ -60,6 +60,7 @@ jobs:
           python3 scripts/instrument_upstream_g0.py upstream-g0-reference
           python3 scripts/instrument_upstream_constants.py upstream-g0-reference
           python3 scripts/instrument_upstream_operands.py upstream-g0-reference
+          python3 scripts/instrument_upstream_fine.py upstream-g0-reference
           (cd upstream-g0-reference && bash verifier/build.sh)
 
       - name: Execute independent C++ reference
