@@ -191,6 +191,7 @@ fn run(args: &[String]) -> Result<(), String> {
                     | "--psc-inventory"
                     | "--request-events"
                     | "--request-start"
+                    | "--lookup-tie"
             ) || compare.insert(a.clone(), v.clone()).is_some()
             {
                 return Err(format!("unknown or repeated option {a}"));
@@ -242,6 +243,16 @@ fn run(args: &[String]) -> Result<(), String> {
     let w = walk_proof(&proof, &inputs).map_err(|e| e.to_string())?;
 
     println!("NATIVE_PROOF_WALK_OK");
+
+    if compare.get("--lookup-tie").map(String::as_str) == Some("yes") {
+        let first = w
+            .chains
+            .iter()
+            .find(|c| c.label == 0x46524d01)
+            .ok_or("missing first chain")?;
+
+        flashprove_walk::lookup_tie::inspect(&proof, first)?;
+    }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {
         let first = w

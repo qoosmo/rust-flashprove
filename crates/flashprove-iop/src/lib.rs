@@ -116,3 +116,5 @@ impl<'a> Words<'a> {
 pub(crate) fn put(out: &mut Vec<u8>, x: u64) {
     out.extend_from_slice(&x.to_le_bytes());
 }
+
+pub mod hidden;
