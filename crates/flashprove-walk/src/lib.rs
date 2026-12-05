@@ -1210,3 +1210,5 @@ pub mod attention_maxima;
 pub mod attention_reads;
 
 pub mod attention_smallness;
+
+pub mod attention_settlement;

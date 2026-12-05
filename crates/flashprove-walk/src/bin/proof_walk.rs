@@ -436,6 +436,15 @@ fn run(args: &[String]) -> Result<(), String> {
                 .at
                 + 1,
         );
+
+        let settlement = flashprove_walk::attention_settlement::run(first, digit_bindings)?;
+
+        println!(
+            "A0_SETTLEMENT_STATE claims={} ties={} reads={}",
+            settlement.claims.total,
+            settlement.ties.len(),
+            settlement.reads.rows.len(),
+        );
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {
