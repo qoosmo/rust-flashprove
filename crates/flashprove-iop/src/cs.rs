@@ -1,4 +1,4 @@
-//! CS, the code switch (`blocks/iop/cs.h`), verifier side, for groups without kept members.
+//! CS, the code switch (`blocks/iop/cs.h`), verifier side.
 //!
 //! The new oracle message $g$ stores the old main row's message (block `main` of its main
 //! table) and "the rest" (block `rest`): the mask rows' messages, the main row's random tail,
@@ -86,6 +86,8 @@ pub fn cut_index(cut: &Cut, table_row_bits: u32, j: u64) -> u64 {
 /// `SwitchParts` without kept rows: offsets in the rest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SwitchParts {
+    pub kept_tail_at: Vec<u64>,
+    pub old_pad_at: Vec<u64>,
     pub mask_at: Vec<u64>,
     pub main_tail_at: u64,
     pub mask_tail_at: Vec<u64>,
@@ -110,9 +112,176 @@ pub fn switch_parts(codes: &Codes, input: &SingleRows) -> SwitchParts {
     SwitchParts {
         mask_at,
         main_tail_at,
+        kept_tail_at: Vec::new(),
         mask_tail_at,
+        old_pad_at: Vec::new(),
         length: len,
     }
+}
+
+/// Kept oracle identities come from the old group layout,
+/// not from the subset of nonzero coefficient forms.
+pub fn switch_kept(input: &SingleRows) -> Vec<OracleId> {
+    input
+        .layout
+        .members
+        .iter()
+        .zip(&input.layout.kept)
+        .filter_map(|(&id, &kept)| kept.then_some(id))
+        .collect()
+}
+
+/// Full upstream switch_parts(Statement, SingleRows).
+pub fn switch_parts_kept(st: &Statement, input: &SingleRows) -> Result<SwitchParts, &'static str> {
+    let codes = st.codes();
+
+    let base = codes
+        .base
+        .get(input.code as usize)
+        .ok_or("CS: missing old base code")?;
+
+    let zk = codes
+        .mask
+        .get(input.mask_code as usize)
+        .ok_or("CS: missing old mask code")?;
+
+    let mut p = SwitchParts {
+        mask_at: Vec::new(),
+        main_tail_at: 0,
+        kept_tail_at: Vec::new(),
+        mask_tail_at: Vec::new(),
+        old_pad_at: Vec::new(),
+        length: 0,
+    };
+
+    let advance = |at: &mut u64, n: u64| -> Result<u64, &'static str> {
+        let start = *at;
+        *at = at.checked_add(n).ok_or("CS: rest length overflow")?;
+        Ok(start)
+    };
+
+    for _ in 0..input.masks {
+        p.mask_at.push(advance(&mut p.length, zk.ell)?);
+    }
+
+    p.main_tail_at = advance(&mut p.length, base.r)?;
+
+    let kept = switch_kept(input);
+
+    let mut count = 0_u64;
+
+    for &o in &kept {
+        let shape = st.checked_oracle(o)?.shape;
+
+        if shape.mask_rows != 0 || shape.main_rows == 0 || shape.code != Some(input.code) {
+            return Err("CS: invalid kept shape");
+        }
+
+        count = count
+            .checked_add(shape.main_rows)
+            .ok_or("CS: kept rows overflow")?;
+
+        for _ in 0..shape.main_rows {
+            p.kept_tail_at.push(advance(&mut p.length, base.r)?);
+        }
+    }
+
+    if count != input.kept_rows {
+        return Err("CS: kept row count mismatch");
+    }
+
+    for _ in 0..input.masks {
+        p.mask_tail_at.push(advance(&mut p.length, zk.r)?);
+    }
+
+    for &o in &kept {
+        let pad = send::pad(codes, &st.checked_oracle(o)?.shape)?;
+
+        p.old_pad_at.push(advance(&mut p.length, pad.len() as u64)?);
+    }
+
+    Ok(p)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct KeptTransfer {
+    pub old: OracleId,
+    pub new: OracleId,
+    pub kept_again: bool,
+}
+
+/// Transfer a coefficient form from an old kept message
+/// to the new message, except for its old sample pad.
+// Keep the upstream CS argument structure explicit.
+#[allow(clippy::too_many_arguments)]
+fn add_kept_form(
+    row: &mut Row,
+    pad: &[u64],
+    transfer: &KeptTransfer,
+    g: OracleId,
+    rest_part: Part,
+    places: &SwitchPlaces,
+    old_pad_at: u64,
+    form: &Form,
+) -> Result<(), &'static str> {
+    if old_pad_at
+        .checked_add(pad.len() as u64)
+        .ok_or("CS: pad offset overflow")?
+        > places.len()
+    {
+        return Err("CS: old pad does not fit");
+    }
+
+    row.add_form(transfer.new, form.clone());
+
+    for (i, &index) in pad.iter().enumerate() {
+        let coefficient = form.at(index);
+
+        row.add_unit(transfer.new, Part::Main, index, E::ZERO - coefficient);
+
+        row.add_unit(g, rest_part, places.at(old_pad_at + i as u64), coefficient);
+    }
+
+    Ok(())
+}
+
+/// Extract the form of a SEND sample claim on one
+/// kept message. Reject claims on any other table.
+fn form_on_kept(old: OracleId, row: &Row) -> Result<Form, &'static str> {
+    let mut c = Form::default();
+
+    let check = |o, part| {
+        if o != old || part != Part::Main {
+            Err("CS: kept sample reads another table")
+        } else {
+            Ok(())
+        }
+    };
+
+    for t in &row.terms {
+        check(t.oracle, t.part)?;
+        c.add(t.v.clone());
+    }
+
+    for u in &row.units {
+        check(u.oracle, u.part)?;
+        c.add_entry(u.index, u.coeff);
+    }
+
+    for r in &row.runs {
+        check(r.oracle, r.part)?;
+
+        for j in 0..r.len() {
+            c.add_entry(r.first + r.step * j as u64, r.at(j));
+        }
+    }
+
+    for f in &row.forms {
+        check(f.oracle, Part::Main)?;
+        c.add_form(f.c.clone(), E::ONE);
+    }
+
+    Ok(c)
 }
 
 /// `SwitchPlaces`: the rest's entries in fill order, skipping $g$'s pad.
@@ -304,17 +473,115 @@ pub fn switch_rows(
     draws: &[u64],
     ys: &[Vec<E>],
 ) -> Result<Vec<Row>, &'static str> {
+    switch_rows_kept(st, input, t, g, &[], draws, ys)
+}
+
+/// General CS claim construction, including kept members.
+///
+/// The caller is responsible for authenticating the
+/// SEND identities, draw list and old opened symbols.
+pub fn switch_rows_kept(
+    st: &Statement,
+    input: &SingleRows,
+    t: &SwitchTarget,
+    g: OracleId,
+    transfers: &[KeptTransfer],
+    draws: &[u64],
+    ys: &[Vec<E>],
+) -> Result<Vec<Row>, &'static str> {
     let codes = st.codes();
-    if !input.kept.is_empty() || input.kept_rows != 0 {
-        return Err("CS: kept members are not ported");
+
+    let kept = switch_kept(input);
+
+    if transfers.len() != kept.len() || transfers.iter().map(|t| t.old).ne(kept.iter().copied()) {
+        return Err("CS: kept transfer inventory");
+    }
+
+    if st.checked_oracle(g)?.shape != t.shape {
+        return Err("CS: carrying oracle shape");
+    }
+
+    let mut unique = std::collections::BTreeSet::new();
+    unique.insert(g);
+
+    let mut pads = Vec::new();
+
+    for transfer in transfers {
+        if !unique.insert(transfer.new)
+            || input.layout.members.contains(&transfer.new)
+            || transfer.new == input.fresh
+        {
+            return Err("CS: aliased kept transfer");
+        }
+
+        let old = st.checked_oracle(transfer.old)?;
+        let new = st.checked_oracle(transfer.new)?;
+
+        if !old.sampled || !new.sampled {
+            return Err("CS: missing kept SEND sample");
+        }
+
+        let a = old.shape;
+        let b = new.shape;
+
+        if a.mask_rows != 0
+            || b.mask_rows != 0
+            || a.main_rows != b.main_rows
+            || a.main_deg != b.main_deg
+            || a.answers != b.answers
+            || b.code != t.shape.code
+        {
+            return Err("CS: incompatible kept shape");
+        }
+
+        let ac = codes
+            .base
+            .get(a.code.ok_or("CS: missing old kept code")? as usize)
+            .ok_or("CS: invalid old kept code")?;
+
+        let bc = codes
+            .base
+            .get(b.code.ok_or("CS: missing new kept code")? as usize)
+            .ok_or("CS: invalid new kept code")?;
+
+        if ac.ell != bc.ell {
+            return Err("CS: kept message length changed");
+        }
+
+        let old_pad = send::pad(codes, &a)?;
+        let new_pad = send::pad(codes, &b)?;
+
+        let old_indices: Vec<_> = old_pad.iter().map(|p| (p.part, p.index)).collect();
+
+        let new_indices: Vec<_> = new_pad.iter().map(|p| (p.part, p.index)).collect();
+
+        if old_indices != new_indices
+            || old.pad != old_indices
+            || new.pad != new_indices
+            || old.sample_rows.len() != a.answers as usize
+            || new.sample_rows.len() != b.answers as usize
+            || old_pad.iter().any(|p| p.part != Part::Main)
+        {
+            return Err("CS: kept sample pad mismatch");
+        }
+
+        pads.push(old_pad.iter().map(|p| p.index).collect::<Vec<_>>());
+    }
+
+    for f in &input.kept {
+        if !kept.contains(&f.oracle) {
+            return Err("CS: unknown kept form");
+        }
     }
     if input.masks != 2 {
         return Err("CS: the single rows are not those that a fold leaves");
     }
-    if ys.len() != draws.len() || ys.iter().any(|y| y.len() != 3) {
+    let symbols_per_draw = 1 + input.kept_rows as usize + input.masks as usize;
+
+    if ys.len() != draws.len() || ys.iter().any(|y| y.len() != symbols_per_draw) {
         return Err("CS: one symbol for each row at each draw");
     }
-    let parts = switch_parts(codes, input);
+    let parts = switch_parts_kept(st, input)?;
     let places = SwitchPlaces::new(codes, t)?;
     if parts.length > places.len() {
         return Err("CS: the rest does not fit its block");
@@ -335,6 +602,12 @@ pub fn switch_rows(
         })
         .collect();
     let main_tail = pieces(&places, parts.main_tail_at, code.r);
+
+    let kept_tail: Vec<_> = parts
+        .kept_tail_at
+        .iter()
+        .map(|&at| pieces(&places, at, code.r))
+        .collect();
     let mask_message: Vec<Vec<Piece>> = (0..input.masks as usize)
         .map(|j| {
             if boxes[j].is {
@@ -354,6 +627,24 @@ pub fn switch_rows(
             g,
             switch_lift(input.c.clone(), code.log_ell(), &t.main, rb, table_bits),
         );
+        for f in &input.kept {
+            let i = kept
+                .iter()
+                .position(|&id| id == f.oracle)
+                .ok_or("CS: missing kept form owner")?;
+
+            add_kept_form(
+                &mut old,
+                &pads[i],
+                &transfers[i],
+                g,
+                t.rest.part,
+                &places,
+                parts.old_pad_at[i],
+                &f.c,
+            )?;
+        }
+
         for j in 0..input.masks as usize {
             let ps = pieces(&places, parts.mask_at[j], input.d[j].len() as u64);
             add_rest_own(&mut old, g, t.rest.part, &ps, &input.d[j]);
@@ -361,7 +652,34 @@ pub fn switch_rows(
         old.target = input.target;
         rows.push(old);
     }
+    // Old sample equations must remain independent
+    // of the folded and batched carried claim.
+    for (i, transfer) in transfers.iter().enumerate() {
+        for sample in &st.checked_oracle(transfer.old)?.sample_rows {
+            let mut row = Row::new("old sample row of a kept oracle message", RowKind::Plain);
+
+            let form = form_on_kept(transfer.old, sample)?;
+
+            add_kept_form(
+                &mut row,
+                &pads[i],
+                transfer,
+                g,
+                t.rest.part,
+                &places,
+                parts.old_pad_at[i],
+                &form,
+            )?;
+
+            row.target = sample.target;
+            rows.push(row);
+        }
+    }
+
     for (k, &x) in draws.iter().enumerate() {
+        if x >= (1_u64 << code.log_n) {
+            return Err("CS: position outside old code");
+        }
         let symbols = &ys[k];
         let at_x = GeneratorRow::at(&code, x);
         let mut on_message = Form::default();
@@ -375,12 +693,49 @@ pub fn switch_rows(
             let mut gen = Row::new("generator row", RowKind::Generator);
             gen.add_form(
                 g,
-                switch_lift(on_message, code.log_ell(), &t.main, rb, table_bits),
+                switch_lift(on_message.clone(), code.log_ell(), &t.main, rb, table_bits),
             );
             add_rest_shared(&mut gen, g, t.rest.part, &main_tail, &on_tail);
             gen.target = symbols[0];
             rows.push(gen);
         }
+        let mut kept_row = 0_usize;
+
+        for (i, transfer) in transfers.iter().enumerate() {
+            let shape = st.checked_oracle(transfer.old)?.shape;
+
+            for b in 0..shape.main_rows {
+                let mut form = on_message.clone();
+
+                form.insert_choice(0, st.row_bits(transfer.old, Part::Main), b);
+
+                let mut gen = Row::new("generator row", RowKind::Generator);
+
+                add_kept_form(
+                    &mut gen,
+                    &pads[i],
+                    transfer,
+                    g,
+                    t.rest.part,
+                    &places,
+                    parts.old_pad_at[i],
+                    &form,
+                )?;
+
+                add_rest_shared(&mut gen, g, t.rest.part, &kept_tail[kept_row], &on_tail);
+
+                gen.target = symbols[1 + kept_row];
+
+                rows.push(gen);
+
+                kept_row += 1;
+            }
+        }
+
+        if kept_row != input.kept_rows as usize {
+            return Err("CS: generator kept row inventory");
+        }
+
         for j in 0..input.masks as usize {
             let x_zk = x & ((1_u64 << zk.log_n) - 1); // mask_position
             let (zm, zt) = generator_tables(&zk, x_zk, !boxes[j].is);
@@ -400,9 +755,180 @@ pub fn switch_rows(
                 add_rest_shared(&mut gen, g, t.rest.part, &mask_message[j], &Arc::new(zm));
             }
             add_rest_shared(&mut gen, g, t.rest.part, &mask_tail[j], &Arc::new(zt));
-            gen.target = symbols[1 + j];
+            gen.target = symbols[1 + input.kept_rows as usize + j];
             rows.push(gen);
         }
     }
     Ok(rows)
+}
+
+#[cfg(test)]
+mod kept_transfer_tests {
+    use super::*;
+
+    fn e(n: u64) -> E {
+        E::from_base(Fp::from_canonical(n).unwrap())
+    }
+
+    fn places() -> SwitchPlaces {
+        SwitchPlaces {
+            cut: Cut {
+                part: Part::Main,
+                bits: 0,
+                first_row: 1,
+            },
+            row_bits: 1,
+            pad: vec![1],
+            size: 15,
+        }
+    }
+
+    #[test]
+    fn exact_old_pad_transfer() {
+        let places = places();
+
+        let transfer = KeptTransfer {
+            old: 1,
+            new: 7,
+            kept_again: false,
+        };
+
+        let mut form = Form::default();
+
+        form.add_entry(0, e(2));
+        form.add_entry(1, e(3));
+        form.add_entry(2, e(5));
+        form.add_entry(3, e(7));
+
+        let mut row = Row::new("test kept", RowKind::Plain);
+
+        let pad = [1_u64, 3_u64];
+
+        add_kept_form(&mut row, &pad, &transfer, 9, Part::Main, &places, 2, &form).unwrap();
+
+        // Exact coefficients outside and inside the pad.
+        for j in 0..4 {
+            let expected = if pad.contains(&j) {
+                E::ZERO
+            } else {
+                form.at(j)
+            };
+
+            assert_eq!(row.coefficient(7, Part::Main, j), expected);
+        }
+
+        // Every carrying coefficient is checked.
+        for j in 0..32 {
+            let mut want = E::ZERO;
+
+            for (i, &old) in pad.iter().enumerate() {
+                if j == places.at(2 + i as u64) {
+                    want += form.at(old);
+                }
+            }
+
+            assert_eq!(row.coefficient(9, Part::Main, j), want);
+        }
+
+        let original = [e(11), e(13), e(17), e(19)];
+
+        let new = [e(11), e(101), e(17), e(103)];
+
+        let lhs = (0..4).fold(E::ZERO, |s, i| s + form.at(i as u64) * original[i]);
+
+        let mut rhs = (0..4).fold(E::ZERO, |s, i| {
+            s + row.coefficient(7, Part::Main, i as u64) * new[i]
+        });
+
+        for (i, &index) in pad.iter().enumerate() {
+            rhs +=
+                row.coefficient(9, Part::Main, places.at(2 + i as u64)) * original[index as usize];
+        }
+
+        assert_eq!(lhs, rhs);
+
+        // A corruption of one old pad value
+        // changes the resulting linear claim.
+        let corrupted = rhs + row.coefficient(9, Part::Main, places.at(2));
+
+        assert_ne!(lhs, corrupted);
+    }
+
+    #[test]
+    fn pad_transfer_outside_rest_rejected() {
+        let transfer = KeptTransfer {
+            old: 1,
+            new: 7,
+            kept_again: true,
+        };
+
+        let mut row = Row::new("bad pad", RowKind::Plain);
+
+        assert!(add_kept_form(
+            &mut row,
+            &[0, 1],
+            &transfer,
+            9,
+            Part::Main,
+            &places(),
+            14,
+            &Form::default(),
+        )
+        .is_err());
+
+        assert!(row.forms.is_empty());
+        assert!(row.units.is_empty());
+    }
+
+    #[test]
+    fn sample_form_exact() {
+        let mut row = Row::new("sample", RowKind::Sample);
+
+        row.add_unit(3, Part::Main, 0, e(11));
+
+        row.add_run(Run::own(3, Part::Main, 1, 2, vec![e(5), e(7)]));
+
+        let mut f = Form::default();
+        f.add_entry(3, e(13));
+        row.add_form(3, f);
+
+        let c = form_on_kept(3, &row).unwrap();
+
+        for j in 0..8 {
+            assert_eq!(c.at(j), row.coefficient(3, Part::Main, j),);
+        }
+    }
+
+    #[test]
+    fn foreign_sample_oracle_rejected() {
+        let mut row = Row::new("bad sample", RowKind::Sample);
+
+        row.add_unit(4, Part::Main, 0, E::ONE);
+
+        assert!(form_on_kept(3, &row).is_err());
+    }
+
+    #[test]
+    fn foreign_sample_part_rejected() {
+        let mut row = Row::new("bad sample part", RowKind::Sample);
+
+        row.add_unit(3, Part::Mask, 0, E::ONE);
+
+        assert!(form_on_kept(3, &row).is_err());
+    }
+
+    #[test]
+    fn rest_places_skip_sample_pad() {
+        let p = places();
+
+        assert_eq!(p.at(0), 1);
+        assert_eq!(p.at(1), 5);
+        assert_eq!(p.at(2), 7);
+
+        let all: Vec<_> = (0..p.len()).map(|i| p.at(i)).collect();
+
+        assert!(!all.contains(&3));
+
+        assert!(all.windows(2).all(|w| w[0] < w[1]));
+    }
 }
