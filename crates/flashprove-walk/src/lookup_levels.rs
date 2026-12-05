@@ -503,6 +503,15 @@ pub fn run(
 
     println!("MODEL_TOKEN_SCOPE=PSC_RECONSTRUCTION_NORM_BINDINGS_AND_STACK_PENDING");
 
+    let stack = crate::model_stack::run(proof, chain, &mut state, &partial_join, &tokens.kt)?;
+
+    println!(
+        "MODEL_STACK_STATE_READY weight_claims={} virtual_values={} array_terms={}",
+        32,
+        3,
+        stack.pending.entries.len()
+    );
+
     let pending = state.slots.materialize(&leaves.pending_leaf.mask_part)?;
 
     println!(
