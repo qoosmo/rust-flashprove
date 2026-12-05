@@ -473,6 +473,113 @@ impl A0Smallness {
     }
 }
 
+pub struct A0DigitBindings {
+    pub digits: A0Digits,
+    pub bindings: Vec<crate::model_smallness_claims::ArrayEquation>,
+}
+
+impl A0Digits {
+    pub fn bind_digits(self) -> Result<A0DigitBindings, String> {
+        let state = &self.small.reads.maxima.values.scores.attention.lookup.state;
+
+        let plan = &self.small.smallness.plan;
+
+        if state.at != 3194 || state.next_slot != 3076 || state.equations.len() != 138 {
+            return Err("A0 BIND: invalid entry state".into());
+        }
+
+        let bindings = crate::model_smallness_claims::digit_bindings(
+            &self.forest,
+            plan.matrix_rows,
+            plan.tau,
+        )?;
+
+        if bindings.len() != 4 {
+            return Err("A0 BIND: equation inventory".into());
+        }
+
+        let expected = [
+            ("ZZ join", 2),
+            ("BZ leaves", 1),
+            ("BZ bits", 1),
+            ("BZ count", 1),
+        ];
+
+        let mut term_count = 0_usize;
+
+        for (binding, (name, count)) in bindings.iter().zip(expected) {
+            if binding.name != name || binding.terms.len() != count {
+                return Err("A0 BIND: equation order".into());
+            }
+
+            let row = state.slots.materialize(&binding.affine)?;
+
+            for t in &binding.terms {
+                term_count += 1;
+
+                let end = t
+                    .first_column
+                    .checked_add(t.columns.len())
+                    .ok_or("A0 BIND: column overflow")?;
+
+                match t.array {
+                    "ZZ" => {
+                        if t.rows.len() != 128
+                            || t.columns.len() != 30720
+                            || end > plan.zz_columns()
+                        {
+                            return Err("A0 BIND: ZZ dimensions".into());
+                        }
+                    }
+                    "BZ" => {
+                        if t.rows.len() != 32 || t.columns.len() != 2048 || t.first_column != 0 {
+                            return Err("A0 BIND: BZ dimensions".into());
+                        }
+                    }
+                    _ => return Err("A0 BIND: unknown array".into()),
+                }
+
+                println!(
+                    "A0_DIGIT_TERM equation={} array={} first={} rows={} columns={} scale={:?}",
+                    binding.name,
+                    t.array,
+                    t.first_column,
+                    t.rows.len(),
+                    t.columns.len(),
+                    t.scale,
+                );
+            }
+
+            println!(
+                "A0_DIGIT_BINDING name={} terms={} masks={} constant={:?}",
+                binding.name,
+                binding.terms.len(),
+                row.coefficients.len(),
+                row.constant,
+            );
+        }
+
+        if term_count != 5
+            || bindings[0].terms[0].first_column != 0
+            || bindings[0].terms[1].first_column != 30720
+        {
+            return Err("A0 BIND: physical offset inventory".into());
+        }
+
+        println!("A0_DIGIT_BINDINGS_CONSTRUCTED equations=4 terms=5");
+
+        println!("A0_DIGIT_COUNT real=7864320 padding=524288");
+
+        println!("A0_DIGIT_BINDINGS_NATIVE=PASS");
+        println!("A0_DIGIT_COMMITMENT_DISCHARGE=PENDING");
+
+        Ok(A0DigitBindings {
+            digits: self,
+            bindings,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

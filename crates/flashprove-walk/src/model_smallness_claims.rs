@@ -149,34 +149,84 @@ pub struct SmallnessClaims {
     pub ties: Vec<MatrixTie>,
 }
 
+/// Restrict the padded Boolean column cube
+/// to the actual committed columns.
+///
+/// The omitted columns represent public zero
+/// padding, not additional witness columns.
+pub fn real_column_weights(point: &[E], rows: usize) -> Result<Vec<E>, String> {
+    if rows == 0
+        || point.len() > 24
+        || rows.checked_next_power_of_two() != Some(1_usize << point.len())
+    {
+        return Err("SMALLNESS_CLAIMS: real-column geometry".into());
+    }
+
+    let mut weights = eq_table(point)?;
+
+    weights.truncate(rows);
+
+    Ok(weights)
+}
+
+/// Logical offsets of the two digit blocks.
+pub fn digit_offsets(rows: usize) -> Result<(usize, usize, usize), String> {
+    if rows == 0 {
+        return Err("SMALLNESS_CLAIMS: zero rows".into());
+    }
+
+    let end = rows
+        .checked_mul(2)
+        .ok_or("SMALLNESS_CLAIMS: width overflow")?;
+
+    Ok((0, rows, end))
+}
+
 pub fn digit_bindings(
     forest: &DigitForest,
     rows: usize,
     tau: usize,
 ) -> Result<Vec<ArrayEquation>, String> {
-    if rows != 65536
+    if !matches!(rows, 65536 | 30720)
         || tau != 128
-        || forest.key.rho.len() != 24
         || forest.leaves.pending_leaf.point.len() != 16
         || forest.leaves.bit_point.len() != 16
     {
         return Err("SMALLNESS_CLAIMS: binding geometry".into());
     }
 
+    let padded = rows.next_power_of_two();
+    let row_bits = tau.trailing_zeros() as usize;
+    let col_bits = padded.trailing_zeros() as usize;
+
+    if forest.key.rho.len() != row_bits + col_bits + 1
+        || forest.geometry.real_per_call != rows * tau
+        || forest.geometry.padded_per_call != padded * tau
+        || forest.geometry.rk != 1
+    {
+        return Err("SMALLNESS_CLAIMS: forest geometry".into());
+    }
+
     // Upstream forest coordinate order:
     // key coordinates followed by tree coordinates.
     let z = &forest.key.rho;
     // Upstream forest point: (zx | zy).
-    // For this forest, zx has 23 coordinates
-    // and zy contains the call-selection bit.
-    let select = z[23];
+    // The final coordinate selects the digit call.
+    let select = z[row_bits + col_bits];
 
-    let row = eq_table(&z[..7])?;
-    let col = eq_table(&z[7..23])?;
+    let row = eq_table(&z[..row_bits])?;
+
+    let col = real_column_weights(&z[row_bits..row_bits + col_bits], rows)?;
+
+    if row.len() != tau || col.len() != rows {
+        return Err("SMALLNESS_CLAIMS: physical dimensions".into());
+    }
 
     let mut join = Affine::constant(forest.alpha - select * forest.theta);
 
     join.add_scaled(&forest.key.claim, E::ZERO - E::ONE);
+
+    let (low_first, high_first, _) = digit_offsets(rows)?;
 
     let mut out = vec![ArrayEquation {
         name: "ZZ join",
@@ -184,14 +234,14 @@ pub fn digit_bindings(
         terms: vec![
             ArrayTerm {
                 array: "ZZ",
-                first_column: 0,
+                first_column: low_first,
                 rows: row.clone(),
                 columns: col.clone(),
                 scale: select - E::ONE,
             },
             ArrayTerm {
                 array: "ZZ",
-                first_column: rows,
+                first_column: high_first,
                 rows: row,
                 columns: col,
                 scale: E::ZERO - select,
@@ -232,7 +282,7 @@ pub fn digit_bindings(
 
     out.push(ArrayEquation {
         name: "BZ count",
-        affine: Affine::constant(E::ZERO - e(1_u64 << 24)),
+        affine: Affine::constant(E::ZERO - e((2 * rows * tau) as u64)),
         terms: vec![ArrayTerm {
             array: "BZ",
             first_column: 0,
@@ -408,5 +458,71 @@ mod tests {
         let z = e(17);
 
         assert_eq!((z - E::ONE) + (E::ZERO - z), E::ZERO - E::ONE);
+    }
+
+    #[test]
+    fn exact_attention_digit_offsets() {
+        assert_eq!(digit_offsets(30720).unwrap(), (0, 30720, 61440),);
+
+        assert_eq!(digit_offsets(65536).unwrap(), (0, 65536, 131072),);
+    }
+
+    #[test]
+    fn real_columns_match_cube_prefix() {
+        let point = [e(2), e(3), e(5)];
+
+        let full = eq_table(&point).unwrap();
+
+        let real = real_column_weights(&point, 6).unwrap();
+
+        assert_eq!(real, full[..6]);
+
+        let total: E = real.iter().copied().fold(E::ZERO, |s, w| s + w);
+
+        let padding: E = full[6..].iter().copied().fold(E::ZERO, |s, w| s + w);
+
+        assert_eq!(total + padding, E::ONE,);
+    }
+
+    #[test]
+    fn padded_boolean_column_excluded() {
+        // Boolean index 7 is outside
+        // the logical six-column matrix.
+        let point = [E::ONE; 3];
+
+        let real = real_column_weights(&point, 6).unwrap();
+
+        assert_eq!(real, vec![E::ZERO; 6],);
+    }
+
+    #[test]
+    fn last_real_boolean_column_retained() {
+        // Index 5 is the final real column.
+        let point = [E::ONE, E::ZERO, E::ONE];
+
+        let real = real_column_weights(&point, 6).unwrap();
+
+        assert_eq!(real, [E::ZERO, E::ZERO, E::ZERO, E::ZERO, E::ZERO, E::ONE,],);
+    }
+
+    #[test]
+    fn invalid_digit_geometry_rejected() {
+        assert!(real_column_weights(&[E::ONE; 3], 0).is_err());
+
+        assert!(real_column_weights(&[E::ONE; 3], 9).is_err());
+
+        assert!(real_column_weights(&[E::ONE; 3], 4).is_err());
+
+        assert!(digit_offsets(0).is_err());
+    }
+
+    #[test]
+    fn attention_count_excludes_padding() {
+        let real = 2_u64 * 30720 * 128;
+        let padded = 2_u64 * 32768 * 128;
+
+        assert_eq!(real, 7864320);
+        assert_eq!(padded, 8388608);
+        assert_eq!(padded - real, 524288);
     }
 }

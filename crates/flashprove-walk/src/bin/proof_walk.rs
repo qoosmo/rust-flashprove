@@ -406,6 +406,36 @@ fn run(args: &[String]) -> Result<(), String> {
                 .at
                 + 1,
         );
+
+        let digit_bindings = digits.bind_digits()?;
+
+        println!(
+            "A0_BINDING_HANDOFF equations={} slots={} next_round={}",
+            digit_bindings.bindings.len(),
+            digit_bindings
+                .digits
+                .small
+                .reads
+                .maxima
+                .values
+                .scores
+                .attention
+                .lookup
+                .state
+                .next_slot,
+            digit_bindings
+                .digits
+                .small
+                .reads
+                .maxima
+                .values
+                .scores
+                .attention
+                .lookup
+                .state
+                .at
+                + 1,
+        );
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {
