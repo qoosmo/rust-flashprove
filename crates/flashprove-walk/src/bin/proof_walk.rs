@@ -318,6 +318,16 @@ fn run(args: &[String]) -> Result<(), String> {
             attention.lookup.state.at + 1,
             attention.call_points.len(),
         );
+
+        let scores = flashprove_walk::attention_scores::run(&proof, first, attention)?;
+
+        println!(
+            "A0_SCORE_STATE planes={} scores={} slots={} next_round={}",
+            scores.planes.len(),
+            scores.scores.len(),
+            scores.attention.lookup.state.next_slot,
+            scores.attention.lookup.state.at + 1,
+        );
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {
