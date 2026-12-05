@@ -2,6 +2,11 @@ name: G0 independent settlement differential
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - migration/d9a-psc
+    paths:
+      - '.github/workflows/g0-differential.yml'
 
 permissions:
   contents: read
