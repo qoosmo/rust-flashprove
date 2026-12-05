@@ -381,6 +381,134 @@ pub fn append_smallness_zz(
     Ok(())
 }
 
+/// G0 reference matrix order.
+///
+/// Upstream vf_layers_plan.inc:
+/// qa and xbO are border matrices (PX).
+/// Other owned matrices are PK.
+///
+/// This is reference-specific until the complete
+/// authenticated segment plan supplies these identities.
+const G0_SYMBOLS: [(&str, usize, usize); 9] = [
+    ("PK0", 8192, 247),
+    ("PK1", 8192, 247),
+    ("PK2", 8192, 247),
+    ("PK3", 4096, 160),
+    ("PK4", 4096, 14),
+    ("PK5", 8192, 2048),
+    ("PX0", 8192, 96),
+    ("PX1", 8192, 20),
+    ("PK6", 8192, 20),
+];
+
+fn power(mut base: E, mut exponent: usize) -> E {
+    let mut out = E::ONE;
+
+    while exponent != 0 {
+        if exponent & 1 != 0 {
+            out *= base;
+        }
+
+        base *= base;
+        exponent >>= 1;
+    }
+
+    out
+}
+
+/// Convert the symbol side of one smallness tie.
+///
+/// MatrixTie already includes the full lead exponent
+/// and the negative sign in its column coefficients.
+///
+/// Row weights are geometric in the packed row index.
+/// Only the physical layout determines the active rows.
+fn symbol_term(
+    tie: &flashprove_iop::smallness_ties::MatrixTie,
+    chi: E,
+    born: usize,
+) -> Result<ReqTerm, &'static str> {
+    let &(name, logical_rows, logical_columns) = G0_SYMBOLS
+        .get(tie.matrix)
+        .ok_or("MODEL PHYSICAL: symbol matrix bounds")?;
+
+    let packed_rows = logical_rows.div_ceil(3);
+
+    if chi == E::ZERO
+        || tie.low_weights.len() != logical_rows
+        || tie.high_weights.len() != logical_rows
+        || tie.symbol_rows.len() != packed_rows
+        || tie.symbol_columns.len() != logical_columns
+    {
+        return Err("MODEL PHYSICAL: symbol geometry");
+    }
+
+    let row_capacity = packed_rows.next_power_of_two();
+    let column_capacity = logical_columns.next_power_of_two();
+
+    let base = power(chi, ZZ_ROWS);
+
+    let on_rows = IndexWeights::powers(base, row_capacity.trailing_zeros())?;
+
+    // Check the product representation on every
+    // declared packed row.
+    for (j, &expected) in tie.symbol_rows.iter().enumerate() {
+        if on_rows.at(j as u64)? != expected {
+            return Err("MODEL PHYSICAL: symbol row coefficient");
+        }
+    }
+
+    let mut columns = vec![E::ZERO; column_capacity];
+
+    columns[..logical_columns].copy_from_slice(&tie.symbol_columns);
+
+    Ok(ReqTerm {
+        born,
+        array: name.into(),
+        scale: E::ONE,
+        on_rows,
+        on_columns: IndexWeights::written(columns),
+    })
+}
+
+/// Append the symbol sides of all nine matrix ties.
+///
+/// Their ZZ sides and public constants were already
+/// constructed. Do not apply any further batching.
+pub fn append_symbol_ties(
+    equation: &mut ReqEquation,
+    ties: &[flashprove_iop::smallness_ties::MatrixTie],
+    chi: E,
+    born: usize,
+) -> Result<(), &'static str> {
+    if ties.len() != G0_SYMBOLS.len() || chi == E::ZERO {
+        return Err("MODEL PHYSICAL: symbol inventory");
+    }
+
+    let mut terms = Vec::with_capacity(ties.len());
+    let mut packed = 0_usize;
+
+    for (mu, tie) in ties.iter().enumerate() {
+        if tie.matrix != mu {
+            return Err("MODEL PHYSICAL: symbol order");
+        }
+
+        terms.push(symbol_term(tie, chi, born)?);
+
+        packed = packed
+            .checked_add(tie.symbol_rows.len())
+            .ok_or("MODEL PHYSICAL: symbol row overflow")?;
+    }
+
+    if packed != 21849 {
+        return Err("MODEL PHYSICAL: packed row inventory");
+    }
+
+    equation.terms.extend(terms);
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -655,5 +783,121 @@ mod tests {
         assert!(zz_virtual_row(0, &[E::ONE; 127], vec![E::ZERO; ZZ_COLS]).is_err());
 
         assert!(zz_virtual_row(0, &[E::ONE; 128], vec![E::ZERO; ZZ_COLS - 1]).is_err());
+    }
+
+    fn symbol_fixture(mu: usize) -> flashprove_iop::smallness_ties::MatrixTie {
+        use flashprove_iop::smallness_ties::MatrixTie;
+
+        let (_, logical_rows, cols) = G0_SYMBOLS[mu];
+
+        let packed = logical_rows.div_ceil(3);
+        let base = power(e(3), ZZ_ROWS);
+
+        let mut v = E::ONE;
+        let mut symbol_rows = Vec::new();
+
+        for _ in 0..packed {
+            symbol_rows.push(v);
+            v *= base;
+        }
+
+        MatrixTie {
+            matrix: mu,
+            first_exponent: 0,
+            zz_first: 0,
+            combination_weights: vec![E::ONE; ZZ_ROWS],
+            low_weights: vec![E::ONE; logical_rows],
+            high_weights: vec![E::ONE; logical_rows],
+            symbol_rows,
+            symbol_columns: (0..cols).map(|j| e((j + 1) as u64)).collect(),
+            constant: E::ZERO,
+        }
+    }
+
+    #[test]
+    fn exact_symbol_inventory() {
+        let packed: usize = G0_SYMBOLS.iter().map(|&(_, r, _)| r.div_ceil(3)).sum();
+
+        assert_eq!(packed, 21849);
+
+        assert_eq!(G0_SYMBOLS[6].0, "PX0");
+        assert_eq!(G0_SYMBOLS[7].0, "PX1");
+        assert_eq!(G0_SYMBOLS[8].0, "PK6");
+    }
+
+    #[test]
+    fn exact_packed_symbol_term() {
+        let t = symbol_fixture(0);
+
+        let q = symbol_term(&t, e(3), 0).unwrap();
+
+        assert_eq!(q.array, "PK0");
+        assert_eq!(q.scale, E::ONE);
+
+        for (r, &v) in t.symbol_rows.iter().enumerate() {
+            assert_eq!(q.on_rows.at(r as u64), Ok(v));
+        }
+
+        for (c, &v) in t.symbol_columns.iter().enumerate() {
+            assert_eq!(q.on_columns.at(c as u64), Ok(v));
+        }
+
+        for c in 247..256 {
+            assert_eq!(q.on_columns.at(c), Ok(E::ZERO));
+        }
+    }
+
+    #[test]
+    fn malformed_symbol_row_rejected() {
+        let mut t = symbol_fixture(3);
+
+        t.symbol_rows[17] += E::ONE;
+
+        assert!(symbol_term(&t, e(3), 0).is_err());
+    }
+
+    #[test]
+    fn malformed_symbol_columns_rejected() {
+        let mut t = symbol_fixture(6);
+
+        t.symbol_columns.pop();
+
+        assert!(symbol_term(&t, e(3), 0).is_err());
+    }
+
+    #[test]
+    fn invalid_symbol_matrix_rejected() {
+        let mut t = symbol_fixture(0);
+
+        t.matrix = 9;
+
+        assert!(symbol_term(&t, e(3), 0).is_err());
+    }
+
+    #[test]
+    fn symbol_assembly_is_transactional() {
+        let mut q = ReqEquation {
+            terms: vec![],
+            on_masks: vec![],
+            target: E::ZERO,
+        };
+
+        let mut ties: Vec<_> = (0..9).map(symbol_fixture).collect();
+
+        ties[8].symbol_columns.pop();
+
+        assert!(append_symbol_ties(&mut q, &ties, e(3), 0).is_err());
+
+        assert!(q.terms.is_empty());
+
+        ties[8] = symbol_fixture(8);
+
+        append_symbol_ties(&mut q, &ties, e(3), 0).unwrap();
+
+        assert_eq!(q.terms.len(), 9);
+
+        for (term, expected) in q.terms.iter().zip(G0_SYMBOLS) {
+            assert_eq!(term.array, expected.0);
+        }
     }
 }

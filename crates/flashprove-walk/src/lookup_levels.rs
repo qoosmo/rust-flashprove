@@ -836,6 +836,19 @@ pub fn run(
 
     println!("MODEL_PHYSICAL_ZZ_SMALLNESS_OK ties=9 reads=1187 terms=2");
 
+    crate::model_physical_req::append_symbol_ties(
+        &mut physical,
+        &smallness_claims.ties,
+        smallness_claims.chi,
+        0,
+    )?;
+
+    if physical.terms.len() != 17 {
+        return Err("MODEL PHYSICAL: symbol term count".into());
+    }
+
+    println!("MODEL_PHYSICAL_SYMBOLS_OK pk=7 px=2 packed_rows=21849");
+
     for (i, t) in physical.terms.iter().enumerate() {
         println!(
             "MODEL_PHYSICAL_TERM id={} born={} array={} scale={:?}",
@@ -845,7 +858,7 @@ pub fn run(
 
     println!("MODEL_PHYSICAL_DIGIT_BINDINGS_OK claims=4 zz=2 bz=3");
 
-    println!("MODEL_PHYSICAL_SCOPE=U3_DIGIT_BINDINGS_ZZ_SMALLNESS_SYMBOLS_PENDING");
+    println!("MODEL_PHYSICAL_SCOPE=SMALLNESS_TERMS_CONSTRUCTED_REMAINING_BINDINGS_PENDING");
 
     let pending = state.slots.materialize(&leaves.pending_leaf.mask_part)?;
 
