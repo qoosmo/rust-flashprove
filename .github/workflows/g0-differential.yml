@@ -26,16 +26,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: '1.97.1'
           components: clippy
 
       - name: Build native Rust verifier
         run: |
           set -Eeuo pipefail
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace --release
-          cargo build --release -p flashprove-walk --bin proof_walk
+          mkdir -p reports
+          rustc --version | tee reports/rust-version.txt
+          cargo +1.97.1 clippy --workspace --all-targets -- -D warnings 2>&1 | tee reports/clippy.txt
+          cargo +1.97.1 test --workspace --release 2>&1 | tee reports/tests.txt
+          cargo +1.97.1 build --release -p flashprove-walk --bin proof_walk 2>&1 | tee reports/build.txt
 
       - name: Checkout pinned reference
         run: |

@@ -291,14 +291,14 @@ mod tests {
         assert_eq!(r.carries.len(), 10);
         assert!(r.carries[0].entries.is_empty());
 
-        for s in 1..=8 {
+        for (s, carry) in r.carries.iter().enumerate().take(9).skip(1) {
             let first = 10 + 6 * (s - 1) as u64;
 
-            assert_eq!(r.carries[s].entries.len(), 6);
+            assert_eq!(carry.entries.len(), 6);
 
-            assert_eq!(r.carries[s].entries[&first], E::ONE);
+            assert_eq!(carry.entries[&first], E::ONE);
 
-            assert_eq!(r.carries[s].hidden.constant, E::ZERO - e(1_u64 << 47));
+            assert_eq!(carry.hidden.constant, E::ZERO - e(1_u64 << 47));
         }
 
         assert_eq!(r.carries[9].entries[&9], E::ONE);
