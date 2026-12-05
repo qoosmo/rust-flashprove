@@ -483,7 +483,7 @@ pub fn run(
         partial_join.hidden.constant
     );
 
-    println!("MODEL_JOIN_SCOPE=ROW_TOKEN_AND_STACK_PENDING");
+    println!("MODEL_JOIN_SCOPE=ALL_LINES_RECONSTRUCTED_TOKEN_AND_STACK_PENDING");
 
     let pending = state.slots.materialize(&leaves.pending_leaf.mask_part)?;
 

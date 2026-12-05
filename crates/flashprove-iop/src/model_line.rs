@@ -3,7 +3,7 @@
 //!
 //! Reference profile: five residual limbs,
 //! GCL=RCL=1, MoE enabled.
-//! ROW is deliberately not implemented here.
+//! Includes the five-limb ROW lookup.
 
 use flashprove_field::{Ext3 as E, Fp};
 
@@ -371,7 +371,7 @@ impl LineContext<'_> {
                 constant(w * (e(49152) + pw(35) + pw(40))),
             )),
 
-            "ROW" => Err("LINE: ROW digit scales pending".into()),
+            "ROW" => crate::model_norm::row_lookup(self.plan, lam, ew),
 
             "XR" | "LR" | "LT" | "DD" | "LH" | "SEL" | "MR" | "L3" | "CLR" => {
                 if !moe {

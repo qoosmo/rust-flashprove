@@ -1,5 +1,5 @@
 //! Evaluate model LINE forms at the real key-join point.
-//! ROW remains unresolved; no verifier verdict.
+//! All 34 affine expressions; no verifier verdict.
 
 use std::collections::BTreeSet;
 
@@ -34,7 +34,7 @@ pub fn run(
     let mut out = U3Equation::new(Affine::default());
     let mut names = BTreeSet::new();
     let mut instances = 0;
-    let mut skipped = 0;
+    let skipped = 0;
 
     for (q, c) in placed.iter().enumerate() {
         let local = &join.calls[q];
@@ -48,12 +48,7 @@ pub fn run(
         for seg in &c.segments {
             let ew = seg.positions.iter().map(|&j| ej[j]).collect::<Vec<_>>();
 
-            if seg.name == "ROW" {
-                skipped += el.len();
-                continue;
-            }
-
-            let wh = if ew.len() % 4 == 0 {
+            let wh = if ew.len() % 4 == 0 && seg.name != "ROW" {
                 seg.positions
                     .chunks_exact(4)
                     .map(|p| {
@@ -104,7 +99,7 @@ pub fn run(
         out.entries.len()
     );
 
-    if names.len() != 33 || instances != 114 || skipped != 4 {
+    if names.len() != 34 || instances != 118 || skipped != 0 {
         return Err("LINE: reference coverage mismatch".into());
     }
 

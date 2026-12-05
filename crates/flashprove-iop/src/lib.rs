@@ -126,3 +126,4 @@ pub mod lookup_join;
 pub mod model_access;
 pub mod model_plan;
 pub mod model_line;
+pub mod model_norm;
