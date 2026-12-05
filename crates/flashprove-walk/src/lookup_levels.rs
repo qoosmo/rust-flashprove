@@ -607,6 +607,16 @@ pub fn run(
         state.at + 1
     );
 
+    let weight_factors =
+        crate::model_weight_factors::run(policy, &placed, &join, &panels, &stack, &weight_merge)?;
+
+    println!(
+        "MODEL_WEIGHT_FACTORS_READY constructed={} pending={} gamma_rows={}",
+        weight_factors.claims.len(),
+        weight_factors.missing.len(),
+        weight_factors.gamma.len()
+    );
+
     let pending = state.slots.materialize(&leaves.pending_leaf.mask_part)?;
 
     println!(

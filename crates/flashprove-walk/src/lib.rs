@@ -1187,3 +1187,4 @@ pub mod model_panel_bindings;
 pub mod model_gated;
 pub mod model_semantics;
 pub mod model_weight_merge;
+pub mod model_weight_factors;
