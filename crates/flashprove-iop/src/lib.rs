@@ -32,6 +32,7 @@ pub mod fold;
 pub mod foldeq;
 pub mod lin;
 pub mod psc;
+pub mod psc_relations;
 pub mod psc_weights;
 pub mod relation;
 pub mod send;
