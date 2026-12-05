@@ -674,6 +674,17 @@ pub fn run(
         1_u64 << lin_pending.psi().len()
     );
 
+    let smallness =
+        crate::model_smallness::run(proof, chain, &mut state, &model_plan, policy, 2048)?;
+
+    println!(
+        "MODEL_SMALLNESS_NATIVE_READY matrices={} trits={} next_round={} first_slot={}",
+        smallness.plan.matrices.len(),
+        smallness.trits.len(),
+        state.at + 1,
+        smallness.first_slot,
+    );
+
     let pending = state.slots.materialize(&leaves.pending_leaf.mask_part)?;
 
     println!(
