@@ -453,6 +453,15 @@ fn run(args: &[String]) -> Result<(), String> {
             u3.plane_rows.len(),
             u3.settlement.claims.total,
         );
+
+        let endpoints = flashprove_walk::attention_endpoints::run(u3)?;
+
+        println!(
+            "A0_ENDPOINT_HANDOFF ordinary={} pending={:?} claims={}",
+            endpoints.ordered.rows.len(),
+            endpoints.ordered.missing(),
+            endpoints.u3.settlement.claims.total,
+        );
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {
