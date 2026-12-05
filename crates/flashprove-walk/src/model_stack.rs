@@ -167,7 +167,10 @@ pub fn run(
     // IMPORTANT: do not append pending to the
     // completed equations. S0 is unresolved.
     Ok(StackState {
-        point: reduction.point,
+        // Upstream stackRounds receives challenges
+        // from the highest bit to the lowest bit,
+        // but stores rs[v] by numerical bit index.
+        point: reduction.point.into_iter().rev().collect(),
         first_end,
         a0,
         h1,
