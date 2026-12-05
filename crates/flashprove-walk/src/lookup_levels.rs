@@ -216,7 +216,7 @@ pub fn run(
     kl: &[u8],
     request: &[u8],
     statement: &[u8],
-) -> Result<(), String> {
+) -> Result<flashprove_iop::req_equation::ReqEquation, String> {
     if state.next_slot != 187
         || state.at != 97
         || state.equations.len() != 31
@@ -871,9 +871,9 @@ pub fn run(
         leaves.pending_leaf.array_scale
     );
 
-    println!("LKP_FINAL_SCOPE=ALL_LOOKUP_MASK_EQUATIONS_RECONSTRUCTED_ARRAY_BINDING_PENDING");
+    println!("LKP_FINAL_SCOPE=G0_EQUATION_CONSTRUCTED_ADMISSION_PENDING");
 
-    Ok(())
+    Ok(physical)
 }
 
 #[cfg(test)]

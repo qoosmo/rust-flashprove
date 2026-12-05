@@ -251,7 +251,20 @@ fn run(args: &[String]) -> Result<(), String> {
             .find(|c| c.label == 0x46524d01)
             .ok_or("missing first chain")?;
 
-        flashprove_walk::lookup_tie::inspect(&proof, first, &policy, &scales, &request, &fs_)?;
+        let equation =
+            flashprove_walk::lookup_tie::inspect(&proof, first, &policy, &scales, &request, &fs_)?;
+
+        flashprove_walk::model_physical_req::validate_g0_handoff(&equation)?;
+
+        println!(
+            "G0_REQ_HANDOFF_OK terms={} masks={} target={:?}",
+            equation.terms.len(),
+            equation.on_masks.len(),
+            equation.target,
+        );
+
+        println!("G0_REQ_ADMISSION=PENDING");
+        println!("G0_REQ_DISCHARGE=PENDING");
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {

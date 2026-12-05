@@ -559,6 +559,128 @@ pub fn export_physical(equation: &ReqEquation) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Diagnostic completeness gate for the reconstructed G0
+/// equation. This is not authenticated layout validation,
+/// oracle admission, or a proof verdict.
+pub fn validate_g0_handoff(equation: &ReqEquation) -> Result<(), &'static str> {
+    use std::collections::BTreeMap;
+
+    let expected = BTreeMap::from([
+        ("U3", 1_usize),
+        ("ZZ", 4),
+        ("BZ", 3),
+        ("M0", 1),
+        ("M1", 1),
+        ("M2", 1),
+        ("M3", 1),
+        ("M4", 1),
+        ("M5", 1),
+        ("M6", 1),
+        ("M7", 1),
+        ("M8", 1),
+    ]);
+
+    let mut actual = BTreeMap::new();
+
+    for term in &equation.terms {
+        if term.born != 0 {
+            return Err("G0 HANDOFF: incorrect origin");
+        }
+
+        *actual.entry(term.array.as_str()).or_insert(0_usize) += 1;
+    }
+
+    if actual != expected {
+        return Err("G0 HANDOFF: incomplete physical inventory");
+    }
+
+    if equation.on_masks.len() != 3204 {
+        return Err("G0 HANDOFF: incorrect mask inventory");
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::*;
+
+    fn fixture() -> ReqEquation {
+        let mut terms = Vec::new();
+
+        for (name, count) in [
+            ("U3", 1),
+            ("ZZ", 4),
+            ("BZ", 3),
+            ("M0", 1),
+            ("M1", 1),
+            ("M2", 1),
+            ("M3", 1),
+            ("M4", 1),
+            ("M5", 1),
+            ("M6", 1),
+            ("M7", 1),
+            ("M8", 1),
+        ] {
+            for _ in 0..count {
+                terms.push(ReqTerm {
+                    born: 0,
+                    array: name.into(),
+                    scale: E::ONE,
+                    on_rows: IndexWeights::Product(vec![]),
+                    on_columns: IndexWeights::Product(vec![]),
+                });
+            }
+        }
+
+        ReqEquation {
+            terms,
+            on_masks: vec![E::ZERO; 3204],
+            target: E::ONE,
+        }
+    }
+
+    #[test]
+    fn complete_handoff() {
+        assert!(validate_g0_handoff(&fixture()).is_ok());
+    }
+
+    #[test]
+    fn missing_term_rejected() {
+        let mut eq = fixture();
+        eq.terms.pop();
+        assert!(validate_g0_handoff(&eq).is_err());
+    }
+
+    #[test]
+    fn duplicate_identity_rejected() {
+        let mut eq = fixture();
+        eq.terms[0].array = "M0".into();
+        assert!(validate_g0_handoff(&eq).is_err());
+    }
+
+    #[test]
+    fn wrong_origin_rejected() {
+        let mut eq = fixture();
+        eq.terms[0].born = 1;
+        assert!(validate_g0_handoff(&eq).is_err());
+    }
+
+    #[test]
+    fn incomplete_masks_rejected() {
+        let mut eq = fixture();
+        eq.on_masks.pop();
+        assert!(validate_g0_handoff(&eq).is_err());
+    }
+
+    #[test]
+    fn extra_term_rejected() {
+        let mut eq = fixture();
+        eq.terms.push(eq.terms[0].clone());
+        assert!(validate_g0_handoff(&eq).is_err());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
