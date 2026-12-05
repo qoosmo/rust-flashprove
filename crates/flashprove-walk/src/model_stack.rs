@@ -76,6 +76,10 @@ pub fn run(
     // by their shown values.
     let target = state.slots.public_part(&start.hidden)?;
 
+    if std::env::var_os("RUSTFLASH_G0_DUMP").is_some() {
+        println!("STACK_RUST start_constant {:?}", start.hidden.constant);
+    }
+
     let weights = (0..STACK_BITS)
         .map(|_| Weight::plain(3))
         .collect::<Result<Vec<_>, _>>()?;

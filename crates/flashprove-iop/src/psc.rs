@@ -170,6 +170,20 @@ pub fn reduce(
         .iter()
         .zip(&gamma)
         .fold(eps, |s, (w, &g)| s * poly_at(&w.psi, g));
+
+    if std::env::var_os("RUSTFLASH_G0_DUMP").is_some() {
+        println!(
+            "PSC_OPERANDS vars={} shown={} target={:?} eps={:?} running={:?} summand={:?} old_factor={:?}",
+            x_vars.len(),
+            shown,
+            target,
+            eps,
+            running,
+            a[0],
+            old_mask_factor
+        );
+    }
+
     Ok(Reduction {
         point,
         fresh_hp: hp_form(&vars, &gamma)?,

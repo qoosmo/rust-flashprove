@@ -310,6 +310,11 @@ pub fn run(
         ));
     }
 
+    if std::env::var_os("RUSTFLASH_G0_DUMP").is_some() {
+        println!("STACK_RUST Alin_constant {:?}", a.hidden.constant);
+        println!("STACK_RUST Blin_constant {:?}", b.hidden.constant);
+    }
+
     // The shown selector factors above are
     // constants, but A0 and B0 themselves
     // are hidden values.
