@@ -153,11 +153,9 @@ fn norm_product(
 
     let gp = powers(gamma, 9);
 
-    let mut rhoi = point(chain, state.at, "JOIN", 3, 0)?;
+    let rhoi = point(chain, state.at, "JOIN", 3, 0)?;
 
     state.at += 1;
-
-    rhoi.reverse();
 
     let ei = eq_table(&rhoi)?;
 
@@ -349,20 +347,17 @@ pub fn run(
         return Err("TOKEN: initial lookup state".into());
     }
 
-    let mut pv = point(chain, state.at, "ZERO", 6, 0)?;
+    let pv = point(chain, state.at, "ZERO", 6, 0)?;
 
     state.at += 1;
-    pv.reverse();
 
-    let mut ze = point(chain, state.at, "ZERO", 8, 0)?;
-
-    state.at += 1;
-    ze.reverse();
-
-    let mut tkh = point(chain, state.at, "ZERO", 7, 0)?;
+    let ze = point(chain, state.at, "ZERO", 8, 0)?;
 
     state.at += 1;
-    tkh.reverse();
+
+    let tkh = point(chain, state.at, "ZERO", 7, 0)?;
+
+    state.at += 1;
 
     let norm = norm_product(proof, chain, state, &pv)?;
 
