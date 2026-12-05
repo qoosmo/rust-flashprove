@@ -281,6 +281,21 @@ pub fn run(p: Inputs<'_>) -> Result<Batch, String> {
         b.row.entries.len(),
     );
 
+    // Test-only differential export.
+    // No verification decision reads these records.
+    if std::env::var_os("RUSTFLASH_G0_DUMP").is_some() {
+        println!("G0_DIFF chi {:?}", sm.chi);
+
+        for j in 0..s.next_slot {
+            let coefficient = masks.coefficients.get(&j).copied().unwrap_or(E::ZERO);
+
+            println!("G0_DIFF mask {} {:?}", j, coefficient);
+        }
+
+        println!("G0_DIFF constant {:?}", masks.constant);
+        println!("G0_DIFF target {:?}", E::ZERO - masks.constant);
+    }
+
     println!("MODEL_SEGMENT_SETTLED_CONSTANT={:?}", masks.constant);
 
     println!(

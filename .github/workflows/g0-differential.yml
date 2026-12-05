@@ -1,0 +1,136 @@
+name: G0 independent settlement differential
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM_SHA: 9e2bdd8ff5bf9c62f18263d7dac189b0400b260c
+
+jobs:
+  differential:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Build native Rust verifier
+        run: |
+          set -Eeuo pipefail
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace --release
+          cargo build --release -p flashprove-walk --bin proof_walk
+
+      - name: Checkout pinned reference
+        run: |
+          set -Eeuo pipefail
+          git clone --filter=blob:none --no-checkout \
+            https://github.com/anthropics/FlashProve.git upstream
+          git -C upstream sparse-checkout init --cone
+          git -C upstream sparse-checkout set \
+            verifier blocks prover examples/accepted-proof
+          git -C upstream checkout --detach "$UPSTREAM_SHA"
+          test "$(git -C upstream rev-parse HEAD)" = "$UPSTREAM_SHA"
+
+      - name: Instrument and build C++ reference
+        run: |
+          set -Eeuo pipefail
+          python3 scripts/instrument_upstream_openings.py upstream
+          python3 scripts/instrument_upstream_all_chains.py upstream
+          python3 scripts/instrument_upstream_notes.py upstream
+          python3 scripts/instrument_upstream_g0.py upstream
+          (cd upstream && bash verifier/build.sh)
+
+      - name: Execute independent C++ reference
+        run: |
+          set -Eeuo pipefail
+          mkdir -p reports/logs
+          F="$PWD/upstream/examples/accepted-proof"
+
+          RUSTFLASH_NOTES_LOG="$PWD/reports/logs/notes" \
+          RUSTFLASH_CHAINS_LOG="$PWD/reports/logs/chains" \
+          RUSTFLASH_OPENINGS_LOG="$PWD/reports/logs/openings" \
+            upstream/bin/cp_verify \
+              "$F/config" "$F/ivk" "$F/example.req" \
+              "$F/example.y" "$F/example.proof" \
+              -id "$(cat "$F/ID.txt")" -q \
+              > reports/cpp-verdict.txt \
+              2> reports/cpp-stderr.txt
+
+          cat reports/cpp-verdict.txt
+          test "$(tail -n 1 reports/cpp-verdict.txt)" = YES
+
+          grep '^G0_DIFF ' reports/cpp-stderr.txt \
+            > reports/cpp-g0.txt
+
+          test "$(wc -l < reports/cpp-g0.txt)" -eq 3207
+
+          chains=$(grep -l '^chain label=46524d01 ' \
+            reports/logs/chains.*)
+          pid="${chains##*.}"
+
+          cp "reports/logs/chains.$pid" reports/request-chains.log
+          cp "reports/logs/openings.$pid" reports/request-openings.log
+
+          python3 scripts/extract_proof_inputs.py \
+            reports/request-chains.log \
+            reports/request-openings.log \
+            "$F/example.proof" reports/inputs
+
+          diff -u tests/vectors/accepted-proof.proof.schedule \
+            reports/inputs/proof.schedule
+
+          diff -u tests/vectors/accepted-proof.notes.txt \
+            "reports/logs/notes.$pid"
+
+      - name: Execute native Rust on the same proof
+        run: |
+          set -Eeuo pipefail
+          F="$PWD/upstream/examples/accepted-proof"
+
+          RUSTFLASH_G0_DUMP=1 \
+            target/release/proof_walk \
+              "$F/example.proof" "$F/example.req" \
+              "$F/config/policy.txt" "$F/config/layout.txt" \
+              "$F/config/KL.bin" reports/inputs \
+              tests/vectors/accepted-proof.proof.schedule \
+              --request-start yes \
+              --lookup-tie yes \
+              --psc-inventory yes \
+              > reports/rust-proof-walk.txt \
+              2> reports/rust-errors.txt
+
+          grep '^G0_DIFF ' reports/rust-proof-walk.txt \
+            > reports/rust-g0.txt
+
+          grep -qx 'unaccounted_bytes=0' \
+            reports/rust-proof-walk.txt
+
+          grep -q '^SHARED_CHAIN_VERIFIED notes=45 ' \
+            reports/rust-proof-walk.txt
+
+      - name: Compare exact G0 coefficients
+        run: |
+          set -Eeuo pipefail
+          python3 scripts/compare_g0_settlement.py \
+            reports/rust-g0.txt reports/cpp-g0.txt \
+            | tee reports/g0-differential.txt
+
+      - name: Upload differential evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: g0-differential
+          path: reports/
+          if-no-files-found: warn
