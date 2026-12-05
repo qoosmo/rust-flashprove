@@ -133,3 +133,5 @@ pub mod smallness_ties;
 pub mod smallness_reads;
 
 pub mod attention_sc;
+
+pub mod attention_scd;
