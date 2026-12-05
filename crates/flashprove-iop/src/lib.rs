@@ -31,6 +31,7 @@ pub mod ext;
 pub mod fold;
 pub mod foldeq;
 pub mod lin;
+pub mod psc;
 pub mod relation;
 pub mod send;
 pub mod shapes;
