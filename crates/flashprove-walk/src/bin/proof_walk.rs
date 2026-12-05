@@ -185,7 +185,12 @@ fn run(args: &[String]) -> Result<(), String> {
             let v = it.next().ok_or(format!("{a} needs a value"))?;
             if !matches!(
                 a.as_str(),
-                "--compare-chains" | "--compare-openings" | "--list-openings" | "--psc-inventory"
+                "--compare-chains"
+                    | "--compare-openings"
+                    | "--list-openings"
+                    | "--psc-inventory"
+                    | "--request-events"
+                    | "--request-start"
             ) || compare.insert(a.clone(), v.clone()).is_some()
             {
                 return Err(format!("unknown or repeated option {a}"));
@@ -237,8 +242,62 @@ fn run(args: &[String]) -> Result<(), String> {
     let w = walk_proof(&proof, &inputs).map_err(|e| e.to_string())?;
 
     println!("NATIVE_PROOF_WALK_OK");
+
+    if compare.get("--request-start").map(String::as_str) == Some("yes") {
+        let first = w
+            .chains
+            .iter()
+            .find(|c| c.label == 0x46524d01)
+            .ok_or("missing first chain")?;
+
+        flashprove_walk::request_start::inspect(&proof, first, &fp)?;
+    }
+
+    if compare.get("--request-events").map(String::as_str) == Some("yes") {
+        let first = w
+            .chains
+            .iter()
+            .find(|c| c.label == 0x46524d01)
+            .ok_or("missing first chain")?;
+
+        println!("=== FIRST-CHAIN EXECUTION EVENTS ===");
+
+        let mut sends = 0_usize;
+
+        for r in &first.rounds {
+            let n = r.name.to_ascii_lowercase();
+
+            if n.starts_with("send")
+                || n.starts_with("req")
+                || n.starts_with("cs")
+                || n.starts_with("bat")
+                || n.starts_with("base")
+                || r.round <= 20
+            {
+                println!(
+                    "REQ_EVENT round={} name={:?} kind={:?} bytes={}",
+                    r.round, r.name, r.kind, r.message_bytes,
+                );
+            }
+
+            if n.starts_with("send") {
+                sends += 1;
+            }
+        }
+
+        println!(
+            "REQ_EVENT_INVENTORY rounds={} send_rounds={}",
+            first.rounds.len(),
+            sends
+        );
+
+        println!("REQ_EVENT_SCOPE=TRANSCRIPT_DIAGNOSTIC_NOT_ALGEBRAIC_VERIFICATION");
+    }
+
     if compare.get("--psc-inventory").map(String::as_str) == Some("yes") {
-        let first = w.chains.iter()
+        let first = w
+            .chains
+            .iter()
             .find(|c| c.label == 0x46524d01)
             .ok_or("missing first chain")?;
 
