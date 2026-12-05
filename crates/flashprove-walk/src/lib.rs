@@ -1172,3 +1172,5 @@ pub mod psc_channel;
 pub mod request_start;
 
 pub mod lookup_tie;
+
+pub mod lookup_public;

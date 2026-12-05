@@ -1,6 +1,6 @@
 //! Real request lookup tie reconstruction.
 //! Upstream: vf_lookup_argument.h, forestTie().
-//! The first tie's public padding factor is pending.
+//! Public padding reconstructed from the H821 fixture policy.
 //! The remaining 30 relations are reconstructed using
 //! both the generic PSC kernel and direct arithmetic.
 //! This diagnostic is not a proof verdict.
@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use flashprove_field::Ext3 as E;
 use flashprove_iop::hidden::{reduce_mask_only, Affine, HiddenSlots};
-use flashprove_iop::psc::{self, Channel};
+use flashprove_iop::psc;
 use flashprove_transcript::RoundKind;
 
 use crate::psc_channel::PscChannel;
@@ -69,68 +69,109 @@ fn draw(chain: &ChainWalk, at: usize, nonzero: bool) -> Result<E, String> {
     result.map_err(|e| e.to_string())
 }
 
-pub fn inspect(proof: &[u8], chain: &ChainWalk) -> Result<(), String> {
+pub fn inspect(proof: &[u8], chain: &ChainWalk, policy: &[u8]) -> Result<(), String> {
     if chain.label != 0x46524d01 {
         return Err("TIE: wrong chain".into());
     }
 
-    let mut slots = HiddenSlots::new(8191);
+    // Reconstruct public configuration and real challenges.
+    round_message(proof, chain, 2, "LKP shift", RoundKind::Algebraic, 0)?;
 
-    // Independent slot metadata for the direct
-    // reconstruction, not obtained from PSC output.
+    round_message(proof, chain, 3, "LKP", RoundKind::Algebraic, 0)?;
+
+    let theta = draw(chain, 2, false)?;
+    let alpha = draw(chain, 3, false)?;
+
+    let padding = crate::lookup_public::factor(policy, theta, alpha)?;
+
+    let mut slots = HiddenSlots::new(8191);
     let mut factors = BTreeMap::<u32, E>::new();
 
     let mut at = 4_usize;
     let mut slot = 0_u32;
 
-    // First tie:
-    // Z - a * P_1^2 * G_0 = 0.
-    //
-    // Its transcript is consumed, but no equation
-    // is constructed until a is independently known.
-    round_message(proof, chain, at, "PSC epsilon", RoundKind::Epsilon, 1)?;
+    // First tie: Z - a * P_1^2 * G_0 = 0.
+    let start = Affine::constant(E::ZERO);
 
-    round_message(proof, chain, at + 1, "PSC Y", RoundKind::Algebraic, 3)?;
+    let mu = decode(round_message(
+        proof,
+        chain,
+        at,
+        "PSC epsilon",
+        RoundKind::Epsilon,
+        1,
+    )?)?[0];
 
-    round_message(proof, chain, at + 2, "PSC values", RoundKind::Empty, 3)?;
+    let q = decode(round_message(
+        proof,
+        chain,
+        at + 1,
+        "PSC Y",
+        RoundKind::Algebraic,
+        3,
+    )?)?;
+
+    let end = decode(round_message(
+        proof,
+        chain,
+        at + 2,
+        "PSC values",
+        RoundKind::Empty,
+        3,
+    )?)?;
+
+    let eps = draw(chain, at, false)?;
+    let gamma = draw(chain, at + 1, true)?;
+
+    let running = ((q[2] * gamma + q[1]) * gamma + q[0]) * gamma + mu;
+
+    let direct_constant = eps * (end[0] - padding * end[1] * end[1] * end[2]) - running;
 
     let mut first = PscChannel::new(proof, chain, at)?;
 
-    first.hiding_sum()?;
-    first.epsilon()?;
-    first.coefficients(3)?;
+    let reduction = psc::reduce(&mut first, &[], E::ZERO, 3, 3, 0, |_, v| {
+        Ok(vec![v[0] - padding * v[1] * v[1] * v[2]])
+    })?;
 
-    let beta0 = first.challenge(true)?;
-    let values = first.end_values(3)?;
+    let (row, next) = reduce_mask_only(&mut slots, slot, &start, &reduction)?;
 
-    // Four hiding coefficients precede the
-    // three masked end values: Z, P_1, G_0.
-    //
-    // Register the slot convention, not a
-    // verified equation.
-    for j in 0..4 {
-        slots.hide(j, E::ZERO, E::ZERO - E::ONE)?;
+    let actual = slots.materialize(&row)?;
+
+    let expected: BTreeMap<u32, E> = [
+        (0, E::ONE),
+        (1, gamma),
+        (2, gamma * gamma),
+        (3, gamma * gamma * gamma),
+    ]
+    .into_iter()
+    .filter(|(_, v)| *v != E::ZERO)
+    .collect();
+
+    if actual.constant != direct_constant
+        || actual.coefficients != expected
+        || reduction.ends != end
+        || reduction.end_mask_factor != Some(gamma)
+        || next != 7
+        || first.next_index() != 7
+    {
+        return Err("TIE: first relation mismatch".into());
     }
 
-    for (j, &v) in values.iter().enumerate() {
-        let id = 4 + j as u32;
+    println!(
+        "LKP_TIE_MATCH j=0 rounds=5-7 first_slot=0 next_slot=7 constant={:?}",
+        actual.constant
+    );
 
-        slots.hide(id, v, beta0)?;
-        factors.insert(id, beta0);
+    for id in 4..7 {
+        factors.insert(id, gamma);
     }
 
     let mut previous = 5_u32;
 
-    slot += 7;
+    slot = next;
     at = first.next_index();
 
-    println!(
-        "LKP_TIE_FIRST_PENDING padding_factor=missing next_round={} next_slot={}",
-        at + 1,
-        slot
-    );
-
-    let mut compared = 0_usize;
+    let mut compared = 1_usize;
 
     for j in 1..31 {
         let start = Affine::slot(previous);
@@ -246,11 +287,11 @@ pub fn inspect(proof: &[u8], chain: &ChainWalk) -> Result<(), String> {
 
     slots.require_initialized(slot as usize)?;
 
-    if compared != 30 || slot != 187 || at != 97 {
+    if compared != 31 || slot != 187 || at != 97 {
         return Err("TIE: unexpected reference dimensions".into());
     }
 
-    println!("LKP_TIE_RECONSTRUCTED relations=30 slots=187 next_round=98 first_tie_pending=1");
+    println!("LKP_TIE_RECONSTRUCTED relations=31 slots=187 next_round=98 first_tie_pending=0");
 
     println!(
         "LKP_TIE_SCOPE=REAL_TRANSCRIPT_NATIVE_DIRECT_ARITHMETIC_COMPARISON_NOT_CPP_DIFFERENTIAL_OR_VERDICT"
