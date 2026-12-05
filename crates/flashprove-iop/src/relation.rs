@@ -1167,6 +1167,98 @@ mod tests {
     }
 
     #[test]
+    fn psc_send_native_admission() {
+        use crate::psc_session::PscSession;
+        use crate::send::{self, SampleSeed};
+
+        let mut session = PscSession::new(Statement::new(codes()));
+
+        let oracle = session.sent(shape(1, 3)).unwrap();
+
+        let (bits, count) = send::seed_shape(session.statement().codes(), &[shape(1, 3)]);
+
+        assert_eq!(count, 1);
+
+        let seed = SampleSeed {
+            z: vec![E::ONE; bits as usize],
+            beta: E::ONE,
+        };
+
+        session
+            .admit_send(&[oracle], &[seed], &[e(17, 0, 0)])
+            .unwrap();
+
+        let o = session.statement().oracle(oracle);
+
+        assert!(o.sampled);
+        assert_eq!(o.sample_rows.len(), 1);
+        assert_eq!(o.sample_rows[0].target, e(17, 0, 0));
+
+        // Three real rows, two columns.
+        // Last real entry, index 6, is the SEND pad.
+        assert_eq!(o.pad, [(Part::Mask, 6)]);
+
+        assert_eq!(session.admit_send_masks(oracle).unwrap(), 5);
+
+        let slots = session.take_masks(oracle, 5).unwrap();
+
+        let indices: Vec<_> = slots.iter().map(|m| m.index).collect();
+
+        assert_eq!(indices, [0, 1, 2, 4, 5]);
+
+        assert!(session.take_masks(oracle, 1).is_err());
+    }
+
+    #[test]
+    fn psc_send_failure_is_transactional() {
+        use crate::psc_session::PscSession;
+        use crate::send::{self, SampleSeed};
+
+        let mut session = PscSession::new(Statement::new(codes()));
+
+        let a = session.sent(shape(1, 1)).unwrap();
+        let b = session.sent(shape(1, 1)).unwrap();
+
+        let (bits, _) = send::seed_shape(session.statement().codes(), &[shape(1, 1), shape(1, 1)]);
+
+        let seeds = [SampleSeed {
+            z: vec![E::ONE; bits as usize],
+            beta: E::ONE,
+        }];
+
+        assert!(session.admit_send(&[a, b], &seeds, &[E::ONE]).is_err());
+
+        assert!(!session.statement().oracle(a).sampled);
+        assert!(!session.statement().oracle(b).sampled);
+
+        assert!(session
+            .admit_send(&[a, u32::MAX], &seeds, &[E::ONE; 2])
+            .is_err());
+
+        assert!(session.admit_send(&[b, a], &seeds, &[E::ONE; 2]).is_err());
+
+        session.admit_send(&[a, b], &seeds, &[E::ONE; 2]).unwrap();
+
+        assert!(session.statement().oracle(a).sampled);
+        assert!(session.statement().oracle(b).sampled);
+
+        assert!(session.admit_send(&[a, b], &seeds, &[E::ONE; 2]).is_err());
+    }
+
+    #[test]
+    fn psc_send_rejects_fabricated_receipt() {
+        use crate::psc_session::PscSession;
+
+        let mut session = PscSession::new(Statement::new(codes()));
+
+        let o = session.sent(shape(1, 3)).unwrap();
+
+        session.sampled(o, Vec::new(), Vec::new()).unwrap();
+
+        assert!(session.admit_send_masks(o).is_err());
+    }
+
+    #[test]
     fn vector_lay_on_table_follows_index() {
         let codes = codes();
         for rows_high in [false, true] {

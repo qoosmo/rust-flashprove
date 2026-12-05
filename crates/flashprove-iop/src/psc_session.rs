@@ -54,6 +54,135 @@ impl PscSession {
         self.statement.join(group, oracle, kept)
     }
 
+    /// Admit SEND equations using transcript-derived seeds
+    /// and answers. The caller supplies authenticated draws.
+    ///
+    /// Work on a candidate statement so malformed SEND
+    /// input cannot leave a partially sampled statement.
+    pub fn admit_send(
+        &mut self,
+        ids: &[OracleId],
+        seeds: &[crate::send::SampleSeed],
+        answers: &[flashprove_field::Ext3],
+    ) -> Result<(), &'static str> {
+        let mut shapes = Vec::new();
+
+        if ids.windows(2).any(|w| w[0] >= w[1]) {
+            return Err("PSC SEND: invalid oracle order");
+        }
+
+        for &o in ids {
+            let oracle = self.statement.checked_oracle(o)?;
+
+            if oracle.sampled {
+                return Err("PSC SEND: already sampled");
+            }
+
+            shapes.push(oracle.shape);
+        }
+
+        let (bits, count) = crate::send::seed_shape(self.statement.codes(), &shapes);
+
+        if count == 0 {
+            return Err("PSC SEND: no sampled oracle");
+        }
+
+        if seeds.len() != count as usize {
+            return Err("PSC SEND: seed count mismatch");
+        }
+
+        for seed in seeds {
+            if seed.z.len() != bits as usize || seed.beta == flashprove_field::Ext3::ZERO {
+                return Err("PSC SEND: invalid seed");
+            }
+        }
+
+        let expected = shapes
+            .iter()
+            .try_fold(0_usize, |n, s| n.checked_add(s.answers as usize))
+            .ok_or("PSC SEND: answer count overflow")?;
+
+        if answers.len() != expected {
+            return Err("PSC SEND: answer count mismatch");
+        }
+
+        let mut candidate = self.statement.clone();
+
+        crate::send::admit_all(&mut candidate, ids, seeds, answers)?;
+
+        self.statement = candidate;
+
+        Ok(())
+    }
+
+    /// Admit fresh masks only when the sample pads agree
+    /// exactly with the existing SEND implementation.
+    pub fn admit_send_masks(&mut self, oracle: OracleId) -> Result<u32, &'static str> {
+        let o = self.statement.checked_oracle(oracle)?;
+
+        if !o.sampled || o.shape.answers == 0 {
+            return Err("PSC SEND: missing sample");
+        }
+
+        if o.shape.mask_rows == 0 {
+            return Err("PSC SEND: no mask table");
+        }
+
+        if o.sample_rows.len() != o.shape.answers as usize {
+            return Err("PSC SEND: missing sample equations");
+        }
+
+        let expected: Vec<_> = crate::send::pad(self.statement.codes(), &o.shape)?
+            .into_iter()
+            .map(|p| (p.part, p.index))
+            .collect();
+
+        if o.pad != expected {
+            return Err("PSC SEND: pad mismatch");
+        }
+
+        let code = o.shape.mask_code.ok_or("PSC SEND: missing mask code")?;
+
+        let ell = self
+            .statement
+            .codes()
+            .mask
+            .get(code as usize)
+            .ok_or("PSC SEND: invalid mask code")?
+            .ell;
+
+        let rows = o.shape.mask_rows;
+        let answers = o.shape.answers;
+
+        if ell < u64::from(answers) {
+            return Err("PSC SEND: insufficient mask columns");
+        }
+
+        rows.checked_mul(ell).ok_or("PSC SEND: capacity overflow")?;
+
+        let count = crate::send::free_mask_entries(rows, ell, answers);
+
+        let count = u32::try_from(count).map_err(|_| "PSC SEND: capacity overflow")?;
+
+        if o.groups.iter().any(|&g| self.statement.group(g).in_run) {
+            return Err("PSC SEND: oracle already tested");
+        }
+
+        let rows = u32::try_from(rows).map_err(|_| "PSC SEND: row count overflow")?;
+
+        let h = self.statement.row_bits(oracle, Part::Mask);
+
+        let bits = self.statement.table_bits(oracle, Part::Mask);
+
+        if h >= 32 || bits > 32 {
+            return Err("PSC SEND: index overflow");
+        }
+
+        self.masks.admit_sampled(oracle, 0, count, rows, h)?;
+
+        Ok(count)
+    }
+
     pub fn statement(&self) -> &Statement {
         &self.statement
     }
