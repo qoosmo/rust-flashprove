@@ -598,6 +598,15 @@ pub fn run(
         semantics.all().len()
     );
 
+    let weight_merge = crate::model_weight_merge::run(proof, chain, &mut state, &stack)?;
+
+    println!(
+        "MODEL_WEIGHT_MERGE_READY claims={} outgoing_slot={} next_round={}",
+        weight_merge.claim_slots.len(),
+        weight_merge.outgoing_slot,
+        state.at + 1
+    );
+
     let pending = state.slots.materialize(&leaves.pending_leaf.mask_part)?;
 
     println!(
