@@ -289,6 +289,13 @@ fn run(args: &[String]) -> Result<(), String> {
             symbols.symbols.len(),
             symbols.loc_round,
         );
+
+        let g1 = symbols.admit_g1(&proof, first)?;
+
+        println!(
+            "G1_START_HANDOFF group={} carrying={} fresh={} next_round={}",
+            g1.group, g1.carrying, g1.fresh_mask, g1.next_round,
+        );
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {

@@ -183,6 +183,30 @@ impl PscSession {
         Ok(count)
     }
 
+    /// Register a SEND batch through the session's
+    /// owned Statement and the chain's existing TreeBook.
+    ///
+    /// Failure leaves both objects unchanged.
+    pub fn enter_send(
+        &mut self,
+        book: &mut crate::book::TreeBook,
+        notices: &[crate::book::OracleNotice],
+    ) -> Result<Vec<OracleId>, &'static str> {
+        if notices.is_empty() {
+            return Err("PSC SEND: empty batch");
+        }
+
+        let mut candidate = self.statement.clone();
+        let mut next_book = book.clone();
+
+        let ids = next_book.enter(&mut candidate, notices)?;
+
+        self.statement = candidate;
+        *book = next_book;
+
+        Ok(ids)
+    }
+
     pub fn statement(&self) -> &Statement {
         &self.statement
     }
