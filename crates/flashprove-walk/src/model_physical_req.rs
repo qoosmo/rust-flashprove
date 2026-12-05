@@ -390,15 +390,15 @@ pub fn append_smallness_zz(
 /// This is reference-specific until the complete
 /// authenticated segment plan supplies these identities.
 const G0_SYMBOLS: [(&str, usize, usize); 9] = [
-    ("PK0", 8192, 247),
-    ("PK1", 8192, 247),
-    ("PK2", 8192, 247),
-    ("PK3", 4096, 160),
-    ("PK4", 4096, 14),
-    ("PK5", 8192, 2048),
-    ("PX0", 8192, 96),
-    ("PX1", 8192, 20),
-    ("PK6", 8192, 20),
+    ("M0", 8192, 247),
+    ("M1", 8192, 247),
+    ("M2", 8192, 247),
+    ("M3", 4096, 160),
+    ("M4", 4096, 14),
+    ("M5", 8192, 2048),
+    ("M6", 8192, 96),
+    ("M7", 8192, 20),
+    ("M8", 8192, 20),
 ];
 
 fn power(mut base: E, mut exponent: usize) -> E {
@@ -576,6 +576,13 @@ mod tests {
         a.add_entry(2, e(11));
 
         a
+    }
+
+    #[test]
+    fn canonical_g0_symbol_identities() {
+        for (i, &(name, _, _)) in G0_SYMBOLS.iter().enumerate() {
+            assert_eq!(name, format!("M{i}"));
+        }
     }
 
     #[test]
@@ -870,9 +877,9 @@ mod tests {
 
         assert_eq!(packed, 21849);
 
-        assert_eq!(G0_SYMBOLS[6].0, "PX0");
-        assert_eq!(G0_SYMBOLS[7].0, "PX1");
-        assert_eq!(G0_SYMBOLS[8].0, "PK6");
+        assert_eq!(G0_SYMBOLS[6].0, "M6");
+        assert_eq!(G0_SYMBOLS[7].0, "M7");
+        assert_eq!(G0_SYMBOLS[8].0, "M8");
     }
 
     #[test]
@@ -881,7 +888,7 @@ mod tests {
 
         let q = symbol_term(&t, e(3), 0).unwrap();
 
-        assert_eq!(q.array, "PK0");
+        assert_eq!(q.array, "M0");
         assert_eq!(q.scale, E::ONE);
 
         for (r, &v) in t.symbol_rows.iter().enumerate() {
