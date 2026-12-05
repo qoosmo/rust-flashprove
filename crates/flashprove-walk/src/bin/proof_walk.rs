@@ -445,6 +445,14 @@ fn run(args: &[String]) -> Result<(), String> {
             settlement.ties.len(),
             settlement.reads.rows.len(),
         );
+
+        let u3 = flashprove_walk::attention_u3::run(settlement)?;
+
+        println!(
+            "A0_U3_HANDOFF plane_rows={} claims={}",
+            u3.plane_rows.len(),
+            u3.settlement.claims.total,
+        );
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {
