@@ -268,6 +268,49 @@ impl PscSession {
         self.statement.add_row(group, row)
     }
 
+    /// Construct and admit one request equation.
+    ///
+    /// All fallible row checks precede mask consumption.
+    /// The caller still supplies authenticated frame
+    /// bindings and sub-verifier-derived coefficients.
+    pub fn admit_equation(
+        &mut self,
+        request: &crate::req::ReqShape,
+        layout: &crate::req_layout::ReqLayout,
+        bindings: &crate::req_equation::OracleBindings,
+        current: usize,
+        group: GroupId,
+        equation: &crate::req_equation::ReqEquation,
+    ) -> Result<(), &'static str> {
+        let prepared = crate::req_equation::prepare(
+            request,
+            layout,
+            &self.statement,
+            bindings,
+            current,
+            group,
+            equation,
+        )?;
+
+        let mut candidate = self.statement.clone();
+
+        candidate.add_row(group, prepared.row)?;
+
+        if let Some(oracle) = prepared.mask_oracle {
+            let o = self.statement.checked_oracle(oracle)?;
+
+            if !o.sampled || o.groups.iter().any(|&g| self.statement.group(g).in_run) {
+                return Err("REQ ROW: mask unavailable");
+            }
+
+            self.masks.take_prefix(oracle, prepared.mask_count)?;
+        }
+
+        self.statement = candidate;
+
+        Ok(())
+    }
+
     pub fn begin_run(&mut self, group: GroupId) -> Result<RunInput, &'static str> {
         let members = self.statement.checked_group(group)?.members.clone();
 

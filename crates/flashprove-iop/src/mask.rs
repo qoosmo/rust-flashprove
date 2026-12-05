@@ -57,6 +57,33 @@ impl MaskLedger {
         }
     }
 
+    /// Allocate the exact prefix 0..count.
+    /// No earlier allocation is allowed.
+    pub fn take_prefix(&mut self, count: usize) -> Result<(), &'static str> {
+        if self.closed {
+            return Err("MASK: ledger closed");
+        }
+
+        if self.rows != 1 || self.log_rows != 0 {
+            return Err("MASK: prefix requires one row");
+        }
+
+        if self.next != 0 {
+            return Err("MASK: prefix already consumed");
+        }
+
+        let n = u32::try_from(count).map_err(|_| "MASK: count overflow")?;
+
+        if n > self.left {
+            return Err("MASK: capacity exhausted");
+        }
+
+        self.next = u64::from(n);
+        self.left -= n;
+
+        Ok(())
+    }
+
     pub fn close(&mut self) {
         self.closed = true;
     }
@@ -140,6 +167,13 @@ impl MaskBook {
             .get_mut(&oracle)
             .ok_or("MASK: oracle not admitted")?
             .take(count)
+    }
+
+    pub fn take_prefix(&mut self, oracle: u32, count: usize) -> Result<(), &'static str> {
+        self.ledgers
+            .get_mut(&oracle)
+            .ok_or("MASK: oracle not admitted")?
+            .take_prefix(count)
     }
 
     pub fn left(&self, oracle: u32) -> Result<u32, &'static str> {
