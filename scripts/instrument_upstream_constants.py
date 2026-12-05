@@ -41,6 +41,19 @@ s = s.replace(
     1
 )
 
+# The serializer is defined later in
+# vf_subproof_segment.h. Declare it before HFork.
+declaration = "static blk::E toBlkE(const Ex &x);"
+
+assert s.count("#pragma once") == 1
+assert declaration not in s
+
+s = s.replace(
+    "#pragma once",
+    "#pragma once\n" + declaration + "\n",
+    1
+)
+
 p.write_text(s)
 
 p = root / "verifier/src/vf_subproof_segment.h"

@@ -104,6 +104,7 @@ jobs:
             "reports/logs/notes.$pid"
 
       - name: Execute native Rust on the same proof
+        id: native_execution
         run: |
           set -Eeuo pipefail
           F="$PWD/upstream-g0-reference/examples/accepted-proof"
@@ -137,7 +138,7 @@ jobs:
             | tee reports/g0-constants.txt
 
       - name: Compare exact G0 coefficients
-        if: always()
+        if: always() && steps.native_execution.outcome == 'success'
         run: |
           set -Eeuo pipefail
           python3 scripts/compare_g0_settlement.py \
