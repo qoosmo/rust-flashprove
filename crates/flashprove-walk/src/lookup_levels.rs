@@ -1,0 +1,352 @@
+//! Request lookup product-tree execution.
+//! Upstream: readProductLevelRounds(), handDown(),
+//! forestPad(), orderForestRange().
+//!
+//! Constructs actual hidden affine equations.
+//! Does not discharge them against committed masks.
+
+use flashprove_field::Ext3 as E;
+use flashprove_iop::hidden::{reduce_mask_only, Affine, HiddenSlots};
+use flashprove_iop::psc::{self, Weight};
+
+use crate::psc_channel::PscChannel;
+use crate::ChainWalk;
+
+pub struct LookupState {
+    pub slots: HiddenSlots,
+    pub equations: Vec<Affine>,
+    pub next_slot: u32,
+    pub at: usize,
+    pub key_root: u32,
+    pub plane_roots: Vec<u32>,
+}
+
+pub struct ProductClaim {
+    pub rho: Vec<E>,
+    pub claim: Affine,
+}
+
+fn eq_index(point: &[E], index: usize) -> E {
+    point.iter().enumerate().fold(E::ONE, |v, (j, &x)| {
+        let bit = point.len() - 1 - j;
+
+        v * if (index >> bit) & 1 == 0 {
+            E::ONE - x
+        } else {
+            x
+        }
+    })
+}
+
+fn default_order(mu: usize) -> Vec<usize> {
+    (0..mu).rev().collect()
+}
+
+fn forest_range_order(mu: usize, rk: usize) -> Result<Vec<usize>, &'static str> {
+    if mu < rk + 9 {
+        return Err("LEVEL: invalid range order");
+    }
+
+    let mut order = Vec::with_capacity(mu);
+
+    for v in [2, 1, 0, 5, 4, 3, 8, 7, 6] {
+        order.push(rk + v);
+    }
+
+    order.extend((rk + 9..mu).rev());
+    order.extend((0..rk).rev());
+
+    validate_order(mu, &order)?;
+
+    Ok(order)
+}
+
+fn validate_order(mu: usize, order: &[usize]) -> Result<(), &'static str> {
+    if order.len() != mu {
+        return Err("LEVEL: wrong permutation length");
+    }
+
+    let mut seen = vec![false; mu];
+
+    for &v in order {
+        if v >= mu || seen[v] {
+            return Err("LEVEL: invalid permutation");
+        }
+
+        seen[v] = true;
+    }
+
+    Ok(())
+}
+
+fn draw_point(chain: &ChainWalk, at: usize, name: &str, count: usize) -> Result<Vec<E>, String> {
+    let r = chain
+        .rounds
+        .get(at)
+        .ok_or("LEVEL: missing challenge round")?;
+
+    if r.name != name || r.message_bytes != 0 {
+        return Err(format!(
+            "LEVEL: expected {name}, got {} at round {} bytes={}",
+            r.name, r.round, r.message_bytes
+        ));
+    }
+
+    let mut draw = chain.draw(r.round).ok_or("LEVEL: missing draw")?;
+
+    (0..count)
+        .map(|_| draw.extension().map_err(|e| e.to_string()))
+        .collect()
+}
+
+fn level(
+    proof: &[u8],
+    chain: &ChainWalk,
+    state: &mut LookupState,
+    input: &ProductClaim,
+    order: &[usize],
+) -> Result<ProductClaim, String> {
+    let mu = input.rho.len();
+
+    validate_order(mu, order)?;
+
+    let first_slot = state.next_slot;
+    let first_round = state.at;
+
+    let weights = order
+        .iter()
+        .map(|&v| Weight::equality(input.rho[mu - 1 - v], 3))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let target = state.slots.public_part(&input.claim)?;
+
+    let mut channel = PscChannel::new(proof, chain, state.at)?;
+
+    let reduction = psc::reduce(&mut channel, &weights, target, 2, 2, 0, |_, v| {
+        Ok(vec![v[0] * v[1]])
+    })?;
+
+    if reduction.point.len() != mu
+        || reduction.ends.len() != 2
+        || reduction.fresh_hp.len() != 2 * mu + 3
+    {
+        return Err("LEVEL: unexpected PSC output shape".into());
+    }
+
+    let left = first_slot
+        .checked_add(reduction.fresh_hp.len() as u32)
+        .ok_or("LEVEL: slot overflow")?;
+
+    let right = left + 1;
+
+    let (row, next_slot) =
+        reduce_mask_only(&mut state.slots, first_slot, &input.claim, &reduction)?;
+
+    if next_slot != first_slot + (2 * mu + 5) as u32 || next_slot != right + 1 {
+        return Err("LEVEL: wrong slot accounting".into());
+    }
+
+    // Restore the logical coordinate order.
+    // C++: r[mu - 1 - v] = challenge.
+    let mut r = vec![E::ZERO; mu];
+
+    for (j, &v) in order.iter().enumerate() {
+        r[mu - 1 - v] = reduction.point[j];
+    }
+
+    let line_at = channel.next_index();
+
+    let tau = draw_point(chain, line_at, "LINE", 1)?[0];
+
+    let mut claim = Affine::default();
+
+    claim.add_scaled(&Affine::slot(left), E::ONE - tau);
+
+    claim.add_scaled(&Affine::slot(right), tau);
+
+    let mut rho = Vec::with_capacity(mu + 1);
+    rho.push(tau);
+    rho.extend(r);
+
+    // Independent check of LINE's public component.
+    let direct = (E::ONE - tau) * reduction.ends[0] + tau * reduction.ends[1];
+
+    if state.slots.public_part(&claim)? != direct {
+        return Err("LEVEL: LINE propagation mismatch".into());
+    }
+
+    let equation = state.slots.materialize(&row)?;
+
+    if equation.coefficients.is_empty() {
+        return Err("LEVEL: empty mask equation".into());
+    }
+
+    state.next_slot = next_slot;
+    state.at = line_at + 1;
+    state.equations.push(row);
+
+    if state.at != first_round + mu + 4 {
+        return Err("LEVEL: transcript accounting mismatch".into());
+    }
+
+    println!(
+        "LKP_LEVEL mu={} rounds={}-{} slots={}-{} mask_terms={} constant={:?}",
+        mu,
+        first_round + 1,
+        state.at,
+        first_slot,
+        state.next_slot,
+        equation.coefficients.len(),
+        equation.constant
+    );
+
+    Ok(ProductClaim { rho, claim })
+}
+
+pub fn run(proof: &[u8], chain: &ChainWalk, mut state: LookupState) -> Result<(), String> {
+    if state.next_slot != 187
+        || state.at != 97
+        || state.equations.len() != 31
+        || state.plane_roots.len() != 32
+    {
+        return Err("LEVEL: invalid initial tie state".into());
+    }
+
+    // Upstream draws the plane point before
+    // either product tree is traversed.
+    let mut plane_point = draw_point(chain, state.at, "JOIN", 5)?;
+
+    state.at += 1;
+
+    // The transcript draws the lowest bit first,
+    // whereas rho is stored highest bit first.
+    plane_point.reverse();
+
+    let mut table_claim = Affine::default();
+
+    for (j, &root) in state.plane_roots.iter().enumerate() {
+        table_claim.add_scaled(&Affine::slot(root), eq_index(&plane_point, j));
+    }
+
+    let mut table = ProductClaim {
+        rho: plane_point,
+        claim: table_claim,
+    };
+
+    let mut key = ProductClaim {
+        rho: Vec::new(),
+        claim: Affine::slot(state.key_root),
+    };
+
+    for mu in 0..24 {
+        let order = if mu == 23 {
+            forest_range_order(mu, 4)?
+        } else {
+            default_order(mu)
+        };
+
+        println!("LKP_KEY_LEVEL level={} order={:?}", mu, order);
+
+        key = level(proof, chain, &mut state, &key, &order)?;
+    }
+
+    if key.rho.len() != 24
+        || state.next_slot != 859
+        || state.at != 470
+        || state.equations.len() != 55
+    {
+        return Err("LEVEL: key forest accounting mismatch".into());
+    }
+
+    println!(
+        "LKP_KEY_LEVELS_OK levels=24 slots={} next_round={} equations={}",
+        state.next_slot,
+        state.at + 1,
+        state.equations.len()
+    );
+
+    for l in 0..19 {
+        let mu = 5 + l;
+
+        println!("LKP_TABLE_LEVEL level={} mu={}", l, mu);
+
+        table = level(proof, chain, &mut state, &table, &default_order(mu))?;
+    }
+
+    if table.rho.len() != 24
+        || state.next_slot != 1486
+        || state.at != 812
+        || state.equations.len() != 74
+    {
+        return Err("LEVEL: table forest accounting mismatch".into());
+    }
+
+    state.slots.require_initialized(state.next_slot as usize)?;
+
+    println!("LKP_PRODUCT_LEVELS_OK key=24 table=19 slots=1486 equations=74 next_round=813");
+
+    println!("LKP_KEY_END point={:?} claim={:?}", key.rho, key.claim);
+
+    println!(
+        "LKP_TABLE_END point={:?} claim={:?}",
+        table.rho, table.claim
+    );
+
+    println!("LKP_PRODUCT_SCOPE=NATIVE_EQUATION_RECONSTRUCTION_NOT_CPP_DIFFERENTIAL_OR_VERDICT");
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flashprove_field::Fp;
+
+    fn e(v: u64) -> E {
+        E::from_base(Fp::from_canonical(v).unwrap())
+    }
+
+    #[test]
+    fn default_variable_order() {
+        assert_eq!(default_order(5), [4, 3, 2, 1, 0]);
+
+        assert!(default_order(0).is_empty());
+    }
+
+    #[test]
+    fn last_key_level_order() {
+        let order = forest_range_order(23, 4).unwrap();
+
+        assert_eq!(
+            order,
+            [6, 5, 4, 9, 8, 7, 12, 11, 10, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 3, 2, 1, 0,]
+        );
+
+        assert!(validate_order(23, &order).is_ok());
+    }
+
+    #[test]
+    fn malformed_order_rejected() {
+        assert!(validate_order(3, &[0, 0, 2]).is_err());
+        assert!(validate_order(3, &[0, 1, 3]).is_err());
+        assert!(validate_order(3, &[0, 1]).is_err());
+        assert!(forest_range_order(8, 4).is_err());
+    }
+
+    #[test]
+    fn high_bit_first_eq_weights() {
+        let p = [e(2), e(3)];
+
+        assert_eq!(eq_index(&p, 0), (E::ONE - e(2)) * (E::ONE - e(3)));
+
+        assert_eq!(eq_index(&p, 1), (E::ONE - e(2)) * e(3));
+
+        assert_eq!(eq_index(&p, 2), e(2) * (E::ONE - e(3)));
+
+        assert_eq!(eq_index(&p, 3), e(2) * e(3));
+
+        let sum = (0..4).fold(E::ZERO, |s, i| s + eq_index(&p, i));
+
+        assert_eq!(sum, E::ONE);
+    }
+}

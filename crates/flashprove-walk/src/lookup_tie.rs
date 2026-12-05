@@ -87,6 +87,9 @@ pub fn inspect(proof: &[u8], chain: &ChainWalk, policy: &[u8]) -> Result<(), Str
     let mut slots = HiddenSlots::new(8191);
     let mut factors = BTreeMap::<u32, E>::new();
 
+    let mut equations = Vec::with_capacity(75);
+    let mut plane_roots = Vec::with_capacity(32);
+
     let mut at = 4_usize;
     let mut slot = 0_u32;
 
@@ -136,6 +139,9 @@ pub fn inspect(proof: &[u8], chain: &ChainWalk, policy: &[u8]) -> Result<(), Str
     let (row, next) = reduce_mask_only(&mut slots, slot, &start, &reduction)?;
 
     let actual = slots.materialize(&row)?;
+
+    equations.push(row);
+    plane_roots.push(6_u32);
 
     let expected: BTreeMap<u32, E> = [
         (0, E::ONE),
@@ -248,6 +254,7 @@ pub fn inspect(proof: &[u8], chain: &ChainWalk, policy: &[u8]) -> Result<(), Str
         let (affine, next) = reduce_mask_only(&mut slots, first_slot, &start, &reduction)?;
 
         let actual = slots.materialize(&affine)?;
+        equations.push(affine);
 
         if actual.constant != direct_constant {
             return Err(format!("TIE: constant mismatch at j={j}"));
@@ -266,6 +273,7 @@ pub fn inspect(proof: &[u8], chain: &ChainWalk, policy: &[u8]) -> Result<(), Str
         }
 
         previous = first_slot + 4;
+        plane_roots.push(previous + 1);
 
         factors.insert(previous, gamma);
         factors.insert(previous + 1, gamma);
@@ -286,6 +294,7 @@ pub fn inspect(proof: &[u8], chain: &ChainWalk, policy: &[u8]) -> Result<(), Str
     }
 
     slots.require_initialized(slot as usize)?;
+    plane_roots.push(previous);
 
     if compared != 31 || slot != 187 || at != 97 {
         return Err("TIE: unexpected reference dimensions".into());
@@ -297,5 +306,16 @@ pub fn inspect(proof: &[u8], chain: &ChainWalk, policy: &[u8]) -> Result<(), Str
         "LKP_TIE_SCOPE=REAL_TRANSCRIPT_NATIVE_DIRECT_ARITHMETIC_COMPARISON_NOT_CPP_DIFFERENTIAL_OR_VERDICT"
     );
 
-    Ok(())
+    crate::lookup_levels::run(
+        proof,
+        chain,
+        crate::lookup_levels::LookupState {
+            slots,
+            equations,
+            next_slot: slot,
+            at,
+            key_root: 4,
+            plane_roots,
+        },
+    )
 }
