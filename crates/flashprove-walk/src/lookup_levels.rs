@@ -717,6 +717,30 @@ pub fn run(
         state.at + 1
     );
 
+    let functional_reads = crate::model_smallness_reads::run(
+        &model_plan,
+        &smallness,
+        &smallness_claims,
+        crate::model_smallness_reads::Points {
+            key: &key.rho,
+            tokens: &tokens,
+            gated: &gated,
+            bits0: &rows0,
+            bits1: &rows1,
+            pin: &counts,
+        },
+    )?;
+
+    println!(
+        "MODEL_ALL_SMALLNESS_READY forest={} bindings={} ties={} reads={} u3_entries={} next_round={}",
+        digit_forest.geometry.equations(),
+        smallness_claims.bindings.len(),
+        smallness_claims.ties.len(),
+        functional_reads.rows.len(),
+        functional_reads.covered_entries,
+        state.at+1
+    );
+
     let pending = state.slots.materialize(&leaves.pending_leaf.mask_part)?;
 
     println!(
