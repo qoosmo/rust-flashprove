@@ -294,6 +294,186 @@ pub fn inspect(proof: &[u8], chain: &ChainWalk, parameters: &[u8]) -> Result<Req
     })
 }
 
+/// Native G0 BAT result.
+/// This is an outstanding proximity relation,
+/// not a discharged proof statement.
+pub struct G0Bat {
+    pub session: PscSession,
+    pub book: TreeBook,
+    pub request: BoundRequest,
+    pub layout: ReqLayout,
+    pub bindings: OracleBindings,
+    pub group: GroupId,
+    pub fold_shape: flashprove_iop::fold::FoldShape,
+    pub row: flashprove_iop::relation::GroupRow,
+    pub fresh_mask: flashprove_iop::relation::OracleId,
+    pub next_round: usize,
+}
+
+/// Freeze the admitted group and reconstruct BAT
+/// from the actual Fiat-Shamir draw.
+fn batch_g0(
+    session: &mut PscSession,
+    request: &BoundRequest,
+    group: GroupId,
+    proof: &[u8],
+    chain: &ChainWalk,
+    fresh_mask: flashprove_iop::relation::OracleId,
+) -> Result<
+    (
+        flashprove_iop::fold::FoldShape,
+        flashprove_iop::relation::GroupRow,
+    ),
+    String,
+> {
+    use flashprove_iop::relation::RowKind;
+    use flashprove_iop::{bat, fold};
+
+    let bat_round = 1654_usize;
+
+    let raw = message(proof, chain, bat_round, "BAT", RoundKind::Algebraic)?;
+
+    if !raw.is_empty() {
+        return Err("G0 BAT: unexpected prover message".into());
+    }
+
+    let expected = request.groups().map_err(|e| e.to_string())?;
+
+    let input = session.begin_run(group)?;
+
+    if input.layout.k != expected[0].k || input.layout.h != expected[0].h {
+        return Err("G0 BAT: group geometry mismatch".into());
+    }
+
+    let members = &input.layout.members;
+
+    if members.len() != request.request.links[0].messages.len() {
+        return Err("G0 BAT: group member inventory".into());
+    }
+
+    let sample_count: usize = members
+        .iter()
+        .map(|&id| session.statement().oracle(id).shape.answers as usize)
+        .sum();
+
+    if input.rows.len() != sample_count + 1
+        || input.rows[0].kind != RowKind::Plain
+        || input.rows[1..].iter().any(|r| r.kind != RowKind::Sample)
+    {
+        return Err("G0 BAT: claim order or inventory".into());
+    }
+
+    println!(
+        "G0_GROUP_LAYOUT k={} h={} main_bits={} mask_bits={} members={}",
+        input.layout.k,
+        input.layout.h,
+        input.layout.log_ell,
+        input.layout.log_ell_zk,
+        members.len(),
+    );
+
+    for (i, &id) in members.iter().enumerate() {
+        println!(
+            "G0_GROUP_MEMBER oracle={} kept={} main_first={} mask_first={}",
+            id, input.layout.kept[i], input.layout.main_first[i], input.layout.mask_first[i],
+        );
+    }
+
+    let theta = chain
+        .draw(bat_round as u64)
+        .ok_or("G0 BAT: missing challenge")?
+        .extension()
+        .map_err(|e| e.to_string())?;
+
+    println!("G0_BAT_CHALLENGE={theta:?}");
+
+    println!(
+        "G0_BAT_INVENTORY plain=1 samples={} total={}",
+        sample_count,
+        input.rows.len(),
+    );
+
+    // Independent scalar recurrence, without
+    // using the BAT coefficient aggregation.
+    let mut target = E::ZERO;
+    let mut power = E::ONE;
+
+    for (i, r) in input.rows.iter().enumerate() {
+        println!(
+            "G0_BAT_INPUT index={} kind={:?} target={:?}",
+            i, r.kind, r.target
+        );
+
+        target += power * r.target;
+        power *= theta;
+    }
+
+    let fold_shape = fold::FoldShape {
+        code: request.request.code,
+        mask_code: request.request.mask_code,
+        layout: input.layout.clone(),
+    };
+
+    let row = bat::combine(session.statement(), group, input, theta);
+
+    if row.target != target {
+        return Err("G0 BAT: scalar recurrence mismatch".into());
+    }
+
+    fold::fold_shape_check(session.statement(), &fold_shape)?;
+
+    fold::fold_row_check(session.statement(), &fold_shape, &row)?;
+
+    let fresh = session.statement().checked_oracle(fresh_mask)?;
+
+    if fresh.shape.main_rows != 0
+        || fresh.shape.mask_rows != (1_u64 << fold_shape.layout.h)
+        || fresh.shape.mask_code != Some(fold_shape.mask_code)
+        || fresh.shape.answers != 0
+        || fold_shape.layout.members.contains(&fresh_mask)
+    {
+        return Err("G0 BAT: invalid fresh FOLD mask".into());
+    }
+
+    // Negative lifecycle test: no second BAT.
+    if session.begin_run(group).is_ok() {
+        return Err("G0 BAT: group reopened".into());
+    }
+
+    use flashprove_iop::relation::Row;
+
+    let extra = Row::new("late equation", RowKind::Plain);
+
+    if session.add_row(group, extra).is_ok() {
+        return Err("G0 BAT: late equation accepted".into());
+    }
+
+    println!("G0_BAT_REOPEN_REJECTED=PASS");
+    println!("G0_BAT_LATE_ROW_REJECTED=PASS");
+
+    println!(
+        "G0_BAT_OUTPUT tensors={} entries={} frozen={} kept={} masks={}",
+        row.c.tensors.len(),
+        row.c.entries.len(),
+        row.c.frozen.len(),
+        row.kept.len(),
+        row.d.len(),
+    );
+
+    println!(
+        "G0_BAT_TARGET={},{},{}",
+        row.target.0[0].value(),
+        row.target.0[1].value(),
+        row.target.0[2].value(),
+    );
+
+    println!("G0_BAT_SCALAR_RECURRENCE=PASS");
+    println!("G0_FOLD_INPUT_VALIDATED=PASS");
+    println!("G0_BAT_NATIVE=PASS");
+
+    Ok((fold_shape, row))
+}
+
 impl RequestState {
     /// Replay one later SEND from the walked transcript.
     /// No externally assigned oracle IDs are accepted.
@@ -419,7 +599,7 @@ impl RequestState {
         proof: &[u8],
         chain: &ChainWalk,
         equation: &ReqEquation,
-    ) -> Result<PscSession, String> {
+    ) -> Result<G0Bat, String> {
         crate::model_physical_req::validate_g0_handoff(equation)?;
 
         let send_rounds: Vec<_> = chain
@@ -632,8 +812,42 @@ impl RequestState {
 
         println!("G0_UNTESTED_SESSION_REJECTED=PASS");
         println!("G0_REQ_ADMISSION=PASS");
+
+        // Initial SEND order:
+        // own messages, fresh FOLD mask, riders.
+        // Derive its identity from the actual
+        // initial request message count.
+        let initial_count = self.request.request.links[0]
+            .messages
+            .iter()
+            .filter(|m| m.moment == 0)
+            .count();
+
+        let fresh_mask = flashprove_iop::relation::OracleId::try_from(initial_count)
+            .map_err(|_| "G0 BAT: fresh oracle ID overflow")?;
+
+        let (fold_shape, row) = batch_g0(
+            &mut session,
+            &self.request,
+            self.group,
+            proof,
+            chain,
+            fresh_mask,
+        )?;
+
         println!("G0_REQ_DISCHARGE=PENDING");
 
-        Ok(session)
+        Ok(G0Bat {
+            session,
+            book: self.book,
+            request: self.request,
+            layout: self.layout,
+            bindings: self.bindings,
+            group: self.group,
+            fold_shape,
+            row,
+            fresh_mask,
+            next_round: 1655,
+        })
     }
 }

@@ -265,7 +265,12 @@ fn run(args: &[String]) -> Result<(), String> {
 
         let request_state = flashprove_walk::request_start::inspect(&proof, first, &fp)?;
 
-        let _session = request_state.admit_g0(&proof, first, &equation)?;
+        let bat = request_state.admit_g0(&proof, first, &equation)?;
+
+        println!(
+            "G0_FOLD_HANDOFF group={} fresh_mask={} next_round={}",
+            bat.group, bat.fresh_mask, bat.next_round,
+        );
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {
