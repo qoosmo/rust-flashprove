@@ -123,3 +123,4 @@ pub mod lookup_planes;
 pub mod lookup_tables;
 pub mod lookup_u3;
 pub mod lookup_join;
+pub mod model_access;
