@@ -119,3 +119,4 @@ pub(crate) fn put(out: &mut Vec<u8>, x: u64) {
 
 pub mod hidden;
 pub mod lookup_forest;
+pub mod lookup_planes;

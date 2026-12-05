@@ -296,6 +296,43 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut state: LookupState) -> Result<()
 
     let leaves = crate::lookup_leaves::run(proof, chain, &mut state, &table)?;
 
+    use flashprove_iop::lookup_planes::{count_weights, real_key_count, PlaneWeights};
+
+    let w0 = PlaneWeights::new(&leaves.pending_leaf.point, 16, 3, 13)?;
+
+    let w1 = PlaneWeights::new(&leaves.bit_point, 16, 3, 13)?;
+
+    let rows0 = w0.row_weights();
+    let rows1 = w1.row_weights();
+
+    let cols0 = w0.column_weights(8, 3)?;
+    let cols1 = w1.column_weights(8, 3)?;
+
+    let counts = count_weights(13)?;
+
+    if rows0.len() != 8192
+        || rows1.len() != 8192
+        || cols0.len() != 2048
+        || cols1.len() != 2048
+        || counts.len() != 8192
+    {
+        return Err("PLANES: reference geometry mismatch".into());
+    }
+
+    for w in [&rows0, &rows1, &cols0, &cols1] {
+        let sum = w.iter().copied().fold(E::ZERO, |a, b| a + b);
+
+        if sum != E::ONE {
+            return Err("PLANES: invalid equality weights".into());
+        }
+    }
+
+    println!("LKP_PLANE_WEIGHTS_OK rows=8192 columns=2048 tables=3 u3_entries=6144");
+
+    println!("LKP_PLANE_COUNT target={}", real_key_count(24, 12_462_976)?);
+
+    println!("LKP_PLANE_SCOPE=PUBLIC_WEIGHTS_ONLY_U3_BINDING_PENDING");
+
     let pending = state.slots.materialize(&leaves.pending_leaf.mask_part)?;
 
     println!(
