@@ -591,6 +591,13 @@ pub fn run(
 
     println!("MODEL_GATED_SCOPE=RECONSTRUCTED_SIX_EQUATIONS_FINAL_BATCHING_PENDING");
 
+    let semantics = crate::model_semantics::run(&model_plan, policy, &scales, &tokens, &state)?;
+
+    println!(
+        "MODEL_SEMANTICS_READY equations={} gated_equations=6",
+        semantics.all().len()
+    );
+
     let pending = state.slots.materialize(&leaves.pending_leaf.mask_part)?;
 
     println!(
