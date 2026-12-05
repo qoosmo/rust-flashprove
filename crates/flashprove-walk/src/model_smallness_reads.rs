@@ -100,7 +100,10 @@ fn family(name: &str) -> Result<(usize, usize), String> {
 }
 
 fn coefficients(name: &str, p: &Points<'_>) -> Result<Vec<E>, String> {
-    let z = last(p.key, 8)?;
+    if p.key.len() != 24 {
+        return Err("MODEL_READS: forest point shape".into());
+    }
+    let z = &p.key[12..20];
 
     match name {
         "b-bits-0" => Ok(p.bits0.to_vec()),
@@ -114,7 +117,7 @@ fn coefficients(name: &str, p: &Points<'_>) -> Result<Vec<E>, String> {
             match suffix {
                 "Z" => long_phi(z),
 
-                "zt" => short_phi(last(p.key, 6)?),
+                "zt" => short_phi(&p.key[14..20]),
 
                 "Z_V" => long_phi(last(&p.tokens.norm.point, 8)?),
 

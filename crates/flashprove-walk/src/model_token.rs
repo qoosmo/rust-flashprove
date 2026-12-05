@@ -365,7 +365,7 @@ pub fn run(
 
     state.equations.push(tv.row.clone());
 
-    let zt = &key_point[18..];
+    let zt = &key_point[14..20];
 
     let tt = token(proof, chain, state, zt, 18, 1, &[])?;
 

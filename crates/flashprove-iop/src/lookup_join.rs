@@ -58,8 +58,10 @@ impl JoinGeometry {
             return Err("JOIN: invalid key point");
         }
 
-        let zy = &point[..rk];
-        let zx = &point[rk..];
+        // Upstream forest terminal point is (zx | zy).
+        let dt = forest.dt as usize;
+        let zx = &point[..dt];
+        let zy = &point[dt..];
 
         let mut calls = Vec::new();
 
@@ -172,6 +174,29 @@ impl CallPoint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The existing fixtures describe (zy | zx).
+    // Adapt their inputs to upstream's (zx | zy).
+    fn old_fixture_to_canonical(forest: &Forest, point: &[E]) -> Vec<E> {
+        let rk = forest.rk as usize;
+        let mut out = point[rk..].to_vec();
+        out.extend_from_slice(&point[..rk]);
+        out
+    }
+
+    fn from_old_fixture(
+        forest: &Forest,
+        point: &[E],
+        ll: usize,
+        lt: usize,
+    ) -> Result<JoinGeometry, &'static str> {
+        if point.len() != forest.key_variables() as usize {
+            return Err("JOIN: invalid key point");
+        }
+
+        JoinGeometry::new(forest, &old_fixture_to_canonical(forest, point), ll, lt)
+    }
+
     use crate::lookup_forest::CallSpec;
 
     fn forest() -> Forest {
@@ -201,7 +226,7 @@ mod tests {
 
         let p: Vec<_> = (2..14).map(base).collect();
 
-        let g = JoinGeometry::new(&f, &p, 2, 2).unwrap();
+        let g = from_old_fixture(&f, &p, 2, 2).unwrap();
 
         assert_eq!(f.first, [2, 0]);
 
@@ -216,7 +241,7 @@ mod tests {
     fn local_coordinate_shapes() {
         let f = forest();
 
-        let g = JoinGeometry::new(&f, &[E::ONE; 12], 2, 2).unwrap();
+        let g = from_old_fixture(&f, &[E::ONE; 12], 2, 2).unwrap();
 
         assert_eq!(g.calls[0].point.len(), 10);
         assert_eq!(g.calls[1].point.len(), 11);
@@ -232,9 +257,9 @@ mod tests {
     fn malformed_point_rejected() {
         let f = forest();
 
-        assert!(JoinGeometry::new(&f, &[E::ONE; 11], 2, 2).is_err());
+        assert!(from_old_fixture(&f, &[E::ONE; 11], 2, 2).is_err());
 
-        assert!(JoinGeometry::new(&f, &[E::ONE; 12], 7, 7).is_err());
+        assert!(from_old_fixture(&f, &[E::ONE; 12], 7, 7).is_err());
     }
 
     #[test]
@@ -276,7 +301,7 @@ mod tests {
 
         let p: Vec<_> = (2..14).map(base).collect();
 
-        let g = JoinGeometry::new(&f, &p, 2, 2).unwrap();
+        let g = from_old_fixture(&f, &p, 2, 2).unwrap();
 
         let theta = base(17);
         let alpha = base(31);

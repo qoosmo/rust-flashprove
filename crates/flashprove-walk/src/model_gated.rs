@@ -254,7 +254,7 @@ pub fn run(
 
     let mut rho1: Vec<E> = stack.point[..12].iter().rev().copied().collect();
 
-    rho1.extend_from_slice(&key_point[18..]);
+    rho1.extend_from_slice(&key_point[14..20]);
 
     let h1 = layer(
         proof,
