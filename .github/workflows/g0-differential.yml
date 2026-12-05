@@ -61,6 +61,7 @@ jobs:
           python3 scripts/instrument_upstream_constants.py upstream-g0-reference
           python3 scripts/instrument_upstream_operands.py upstream-g0-reference
           python3 scripts/instrument_upstream_fine.py upstream-g0-reference
+          python3 scripts/instrument_upstream_physical.py upstream-g0-reference
           (cd upstream-g0-reference && bash verifier/build.sh)
 
       - name: Execute independent C++ reference
@@ -111,6 +112,7 @@ jobs:
           set -Eeuo pipefail
           F="$PWD/upstream-g0-reference/examples/accepted-proof"
 
+          RUSTFLASH_PHYSICAL_DUMP=1 \
           RUSTFLASH_G0_DUMP=1 \
             target/release/proof_walk \
               "$F/example.proof" "$F/example.req" \
@@ -146,6 +148,14 @@ jobs:
           python3 scripts/compare_g0_settlement.py \
             reports/rust-g0.txt reports/cpp-g0.txt \
             | tee reports/g0-differential.txt
+
+      - name: Compare physical coefficient inventory
+        if: always() && steps.native_execution.outcome == 'success'
+        run: |
+          set -Eeuo pipefail
+          python3 scripts/compare_physical_inventory.py \
+            reports/rust-proof-walk.txt reports/cpp-stderr.txt \
+            | tee reports/g0-physical-inventory.txt
 
       - name: Upload differential evidence
         if: always()

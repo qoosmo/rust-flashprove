@@ -509,6 +509,56 @@ pub fn append_symbol_ties(
     Ok(())
 }
 
+/// Diagnostic-only physical coefficient export.
+///
+/// Absorb the scalar into the row weights.
+/// Export product factors as their one-dimensional
+/// coefficient vectors, not their tensor product.
+///
+/// This function never admits an equation.
+pub fn export_physical(equation: &ReqEquation) -> Result<(), &'static str> {
+    if std::env::var_os("RUSTFLASH_PHYSICAL_DUMP").is_none() {
+        return Ok(());
+    }
+
+    for (id, term) in equation.terms.iter().enumerate() {
+        let (rows, cols) = match term.array.as_str() {
+            "U3" => (1, 167328),
+            "ZZ" => (128, 131072),
+            "BZ" => (32, 2048),
+            name => {
+                let (_, r, c) = G0_SYMBOLS
+                    .iter()
+                    .find(|&&(n, _, _)| n == name)
+                    .ok_or("MODEL PHYSICAL: export array")?;
+
+                (r.div_ceil(3), *c)
+            }
+        };
+
+        println!(
+            "PHYS_RUST_TERM {} {} {} {} {}",
+            id, term.born, term.array, rows, cols
+        );
+
+        for i in 0..rows {
+            let v = term.scale * term.on_rows.at(i as u64)?;
+
+            println!("PHYS_RUST row {} {} {:?}", id, i, v);
+        }
+
+        for j in 0..cols {
+            let v = term.on_columns.at(j as u64)?;
+
+            println!("PHYS_RUST col {} {} {:?}", id, j, v);
+        }
+    }
+
+    println!("PHYS_RUST_END {}", equation.terms.len());
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -849,6 +849,8 @@ pub fn run(
 
     println!("MODEL_PHYSICAL_SYMBOLS_OK pk=7 px=2 packed_rows=21849");
 
+    crate::model_physical_req::export_physical(&physical)?;
+
     for (i, t) in physical.terms.iter().enumerate() {
         println!(
             "MODEL_PHYSICAL_TERM id={} born={} array={} scale={:?}",
