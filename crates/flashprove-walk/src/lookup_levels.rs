@@ -503,13 +503,27 @@ pub fn run(
 
     println!("MODEL_TOKEN_SCOPE=PSC_RECONSTRUCTION_NORM_BINDINGS_AND_STACK_PENDING");
 
-    let stack = crate::model_stack::run(proof, chain, &mut state, &partial_join, &tokens.kt)?;
+    let mut stack = crate::model_stack::run(proof, chain, &mut state, &partial_join, &tokens.kt)?;
 
     println!(
         "MODEL_STACK_STATE_READY weight_claims={} virtual_values={} array_terms={}",
         32,
         3,
         stack.pending.entries.len()
+    );
+
+    let scales = flashprove_iop::model_access::LayerScales::parse_reference(kl)?;
+
+    let panels = crate::model_panels::run(&placed, &join, &scales, &tokens, &mut stack)?;
+
+    let stack_masks = stack.pending.materialize_masks(&state.slots)?;
+
+    println!(
+        "MODEL_STACK_ROW_RECONSTRUCTED panels={} array_terms={} mask_terms={} constant={:?}",
+        panels.panels.len(),
+        stack.pending.entries.len(),
+        stack_masks.coefficients.len(),
+        stack_masks.constant
     );
 
     let pending = state.slots.materialize(&leaves.pending_leaf.mask_part)?;

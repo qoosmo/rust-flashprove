@@ -1182,3 +1182,4 @@ pub mod lookup_padding_join;
 pub mod model_lines;
 pub mod model_token;
 pub mod model_stack;
+pub mod model_panels;
