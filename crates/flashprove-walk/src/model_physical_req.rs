@@ -10,6 +10,7 @@ use flashprove_field::Ext3 as E;
 use flashprove_iop::hidden::MaskEquation;
 use flashprove_iop::laid_tensor::IndexWeights;
 use flashprove_iop::lookup_u3::U3Equation;
+use flashprove_iop::psc_weights::inverse;
 use flashprove_iop::req_equation::{ReqEquation, ReqTerm};
 
 /// Convert a logical U3 vector into a one-row
@@ -82,6 +83,144 @@ pub fn partial_equation(
         on_masks,
         target: E::ZERO - masks.constant,
     })
+}
+
+/// Factor a nonzero rank-one Boolean tensor.
+///
+/// IndexWeights::Product uses numerical bit order:
+/// pair zero belongs to the least significant bit.
+///
+/// Find a nonzero pivot and normalize the factors
+/// around that pivot. Verify every reconstructed
+/// coefficient before returning.
+pub fn factor_rows(rows: &[E]) -> Result<(E, IndexWeights), &'static str> {
+    if rows.is_empty() || !rows.len().is_power_of_two() || rows.len() > (1 << 20) {
+        return Err("MODEL PHYSICAL: row geometry");
+    }
+
+    let bits = rows.len().trailing_zeros() as usize;
+
+    let Some(pivot) = rows.iter().position(|&x| x != E::ZERO) else {
+        return Ok((E::ZERO, IndexWeights::Product(vec![(E::ONE, E::ONE); bits])));
+    };
+
+    let scale = rows[pivot];
+
+    let inv = inverse(scale).ok_or("MODEL PHYSICAL: pivot inverse")?;
+
+    let mut pairs = Vec::with_capacity(bits);
+
+    for b in 0..bits {
+        let other = rows[pivot ^ (1 << b)] * inv;
+
+        if (pivot >> b) & 1 == 0 {
+            pairs.push((E::ONE, other));
+        } else {
+            pairs.push((other, E::ONE));
+        }
+    }
+
+    let w = IndexWeights::Product(pairs);
+
+    for (r, &expected) in rows.iter().enumerate() {
+        if scale * w.at(r as u64)? != expected {
+            return Err("MODEL PHYSICAL: nonfactorizable row");
+        }
+    }
+
+    Ok((scale, w))
+}
+
+/// Convert one logical digit-binding array term.
+/// The column support is zero-extended to the
+/// complete declared array.
+pub fn digit_term(
+    t: &crate::model_smallness_claims::ArrayTerm,
+    born: usize,
+    batching: E,
+) -> Result<ReqTerm, &'static str> {
+    let (rows, cols) = match t.array {
+        "ZZ" => (128, 131072),
+        "BZ" => (32, 2048),
+        _ => return Err("MODEL PHYSICAL: unknown digit array"),
+    };
+
+    if t.rows.len() != rows || t.columns.is_empty() {
+        return Err("MODEL PHYSICAL: digit term shape");
+    }
+
+    let end = t
+        .first_column
+        .checked_add(t.columns.len())
+        .ok_or("MODEL PHYSICAL: column overflow")?;
+
+    if end > cols {
+        return Err("MODEL PHYSICAL: column bounds");
+    }
+
+    let (row_scale, on_rows) = factor_rows(&t.rows)?;
+
+    let mut columns = vec![E::ZERO; cols];
+
+    columns[t.first_column..end].copy_from_slice(&t.columns);
+
+    Ok(ReqTerm {
+        born,
+        array: t.array.into(),
+        scale: batching * t.scale * row_scale,
+        on_rows,
+        on_columns: IndexWeights::written(columns),
+    })
+}
+
+/// Append the four ordinary digit binding claims.
+///
+/// These terms have not been independently compared
+/// with upstream's physical coefficients yet.
+///
+/// Their affine parts are already present in Batch.
+/// Only array terms are appended here.
+pub fn append_digit_bindings(
+    equation: &mut ReqEquation,
+    claims: &crate::model_smallness_claims::SmallnessClaims,
+    born: usize,
+) -> Result<(), &'static str> {
+    let expected = [
+        ("ZZ join", 2),
+        ("BZ leaves", 1),
+        ("BZ bits", 1),
+        ("BZ count", 1),
+    ];
+
+    if claims.bindings.len() != expected.len() || claims.chi == E::ZERO {
+        return Err("MODEL PHYSICAL: digit claim inventory");
+    }
+
+    let mut power = E::ONE;
+
+    for _ in 0..345 {
+        power *= claims.chi;
+    }
+
+    // Transactional assembly: do not modify equation
+    // until all five terms pass validation.
+    let mut terms = Vec::with_capacity(5);
+
+    for (claim, (name, count)) in claims.bindings.iter().zip(expected) {
+        if claim.name != name || claim.terms.len() != count {
+            return Err("MODEL PHYSICAL: digit claim order");
+        }
+
+        for t in &claim.terms {
+            terms.push(digit_term(t, born, power)?);
+        }
+
+        power *= claims.chi;
+    }
+
+    equation.terms.extend(terms);
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -176,5 +315,98 @@ mod tests {
         let m = a.materialize_masks(&slots).unwrap();
 
         assert!(partial_equation(&a, &m, 0, 3, 4, 2).is_err());
+    }
+
+    #[test]
+    fn exact_factorized_rows() {
+        let rows = [e(6), e(10), e(21), e(35)];
+
+        let (scale, w) = factor_rows(&rows).unwrap();
+
+        for (i, &v) in rows.iter().enumerate() {
+            assert_eq!(scale * w.at(i as u64).unwrap(), v);
+        }
+    }
+
+    #[test]
+    fn zero_pivot_row_factorization() {
+        let rows = [E::ZERO, e(7), E::ZERO, e(11)];
+
+        let (scale, w) = factor_rows(&rows).unwrap();
+
+        for (i, &v) in rows.iter().enumerate() {
+            assert_eq!(scale * w.at(i as u64).unwrap(), v);
+        }
+    }
+
+    #[test]
+    fn all_zero_rows() {
+        let (scale, w) = factor_rows(&[E::ZERO; 8]).unwrap();
+
+        assert_eq!(scale, E::ZERO);
+
+        for i in 0..8 {
+            assert_eq!(scale * w.at(i).unwrap(), E::ZERO);
+        }
+    }
+
+    #[test]
+    fn nonfactorizable_rows_rejected() {
+        assert!(factor_rows(&[e(1), e(2), e(3), e(7)]).is_err());
+    }
+
+    #[test]
+    fn malformed_row_geometry_rejected() {
+        assert!(factor_rows(&[]).is_err());
+        assert!(factor_rows(&[E::ONE; 3]).is_err());
+    }
+
+    #[test]
+    fn exact_digit_column_placement() {
+        use crate::model_smallness_claims::ArrayTerm;
+
+        let t = ArrayTerm {
+            array: "BZ",
+            first_column: 17,
+            rows: vec![E::ONE; 32],
+            columns: vec![e(3), e(5)],
+            scale: e(7),
+        };
+
+        let q = digit_term(&t, 0, e(11)).unwrap();
+
+        assert_eq!(q.scale, e(77));
+
+        assert_eq!(q.on_columns.at(16), Ok(E::ZERO));
+        assert_eq!(q.on_columns.at(17), Ok(e(3)));
+        assert_eq!(q.on_columns.at(18), Ok(e(5)));
+        assert_eq!(q.on_columns.at(19), Ok(E::ZERO));
+
+        assert_eq!(q.on_rows.at(31), Ok(E::ONE));
+    }
+
+    #[test]
+    fn invalid_digit_placement_rejected() {
+        use crate::model_smallness_claims::ArrayTerm;
+
+        let mut t = ArrayTerm {
+            array: "BZ",
+            first_column: 2047,
+            rows: vec![E::ONE; 32],
+            columns: vec![e(3), e(5)],
+            scale: E::ONE,
+        };
+
+        assert!(digit_term(&t, 0, E::ONE).is_err());
+
+        t.first_column = 0;
+        t.rows.pop();
+
+        assert!(digit_term(&t, 0, E::ONE).is_err());
+
+        t.rows.push(E::ONE);
+        t.array = "UNKNOWN";
+
+        assert!(digit_term(&t, 0, E::ONE).is_err());
     }
 }

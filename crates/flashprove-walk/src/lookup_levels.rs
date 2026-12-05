@@ -773,7 +773,7 @@ pub fn run(
     // through the complete native ReqLayout.
     let physical_masks = state.slots.materialize(&segment_batch.row.hidden)?;
 
-    let physical = crate::model_physical_req::partial_equation(
+    let mut physical = crate::model_physical_req::partial_equation(
         &segment_batch.row,
         &physical_masks,
         0,
@@ -817,7 +817,22 @@ pub fn run(
         nonzero
     );
 
-    println!("MODEL_PHYSICAL_SCOPE=U3_ONLY_NOT_COMPLETE_REQ_EQUATION");
+    crate::model_physical_req::append_digit_bindings(&mut physical, &smallness_claims, 0)?;
+
+    if physical.terms.len() != 6 {
+        return Err("MODEL PHYSICAL: digit term count".into());
+    }
+
+    for (i, t) in physical.terms.iter().enumerate() {
+        println!(
+            "MODEL_PHYSICAL_TERM id={} born={} array={} scale={:?}",
+            i, t.born, t.array, t.scale
+        );
+    }
+
+    println!("MODEL_PHYSICAL_DIGIT_BINDINGS_OK claims=4 zz=2 bz=3");
+
+    println!("MODEL_PHYSICAL_SCOPE=U3_AND_DIGIT_BINDINGS_NOT_COMPLETE_REQ_EQUATION");
 
     let pending = state.slots.materialize(&leaves.pending_leaf.mask_part)?;
 
