@@ -555,6 +555,42 @@ pub fn run(
         state.next_slot
     );
 
+    let gated = crate::model_gated::run(
+        proof,
+        chain,
+        &mut state,
+        &model_plan,
+        &key.rho,
+        &tokens,
+        &stack,
+    )?;
+
+    // Retain the six equations as logical forms.
+    // Final upstream claim ordering is still
+    // reconstructed separately.
+    let gated_rows = [
+        flashprove_iop::lookup_u3::U3Equation::new(gated.h1.row.clone()),
+        gated.h1.left_binding.clone(),
+        gated.h1.right_binding.clone(),
+        flashprove_iop::lookup_u3::U3Equation::new(gated.h2.row.clone()),
+        gated.h2.left_binding.clone(),
+        gated.h2.right_binding.clone(),
+    ];
+
+    for (i, row) in gated_rows.iter().enumerate() {
+        let masks = row.materialize_masks(&state.slots)?;
+
+        println!(
+            "MODEL_GATED_ROW id={} array_terms={} mask_terms={} constant={:?}",
+            i,
+            row.entries.len(),
+            masks.coefficients.len(),
+            masks.constant
+        );
+    }
+
+    println!("MODEL_GATED_SCOPE=RECONSTRUCTED_SIX_EQUATIONS_FINAL_BATCHING_PENDING");
+
     let pending = state.slots.materialize(&leaves.pending_leaf.mask_part)?;
 
     println!(
