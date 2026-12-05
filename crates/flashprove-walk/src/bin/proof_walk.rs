@@ -280,6 +280,15 @@ fn run(args: &[String]) -> Result<(), String> {
             folded.single.kept.len(),
             folded.next_round,
         );
+
+        let symbols = folded.read_cs_symbols(&proof, first)?;
+
+        println!(
+            "G0_CS_SYMBOL_HANDOFF draws={} rows={} loc_round={}",
+            symbols.draws.len(),
+            symbols.symbols.len(),
+            symbols.loc_round,
+        );
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {

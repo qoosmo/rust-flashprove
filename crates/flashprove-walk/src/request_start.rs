@@ -1202,3 +1202,436 @@ impl G0Bat {
         })
     }
 }
+
+/// Outstanding folded symbols read from Merkle openings.
+/// These symbols become generator-claim targets in G1.
+pub struct G0CsSymbols {
+    pub folded: G0Fold,
+    pub draws: Vec<u64>,
+    pub symbols: Vec<Vec<E>>,
+    pub seed_round: usize,
+    pub loc_round: usize,
+}
+
+/// Extract one oracle's main and mask symbols
+/// from the native tree placement.
+fn cs_oracle_symbols(
+    st: &Statement,
+    book: &TreeBook,
+    chain: &ChainWalk,
+    round: u64,
+    oracle: u32,
+    x: u64,
+) -> Result<(Vec<E>, Vec<E>), String> {
+    let place = book
+        .place(oracle)
+        .ok_or("CS OPEN: missing oracle placement")?;
+
+    let mut records = chain
+        .openings
+        .iter()
+        .filter(|o| o.after_round == round && o.tree == place.tree);
+
+    let rec = records.next().ok_or("CS OPEN: missing tree opening")?;
+
+    if records.next().is_some() {
+        return Err("CS OPEN: duplicate tree opening".into());
+    }
+
+    let tree = book.tree(place.tree);
+
+    let width = usize::try_from(tree.main_width() + tree.mask_width())
+        .map_err(|_| "CS OPEN: width overflow")?;
+
+    if rec.width != width {
+        return Err("CS OPEN: tree width mismatch".into());
+    }
+
+    let root = chain
+        .roots
+        .get(place.tree as usize)
+        .ok_or("CS OPEN: missing root")?;
+
+    if &rec.root != root || rec.chain != chain.label {
+        return Err("CS OPEN: root or chain mismatch".into());
+    }
+
+    if rec.list.windows(2).any(|w| w[0] >= w[1]) {
+        return Err("CS OPEN: noncanonical position list".into());
+    }
+
+    let total = rec
+        .list
+        .len()
+        .checked_mul(width)
+        .ok_or("CS OPEN: column count overflow")?;
+
+    if rec.columns.len() != total {
+        return Err("CS OPEN: invalid column storage".into());
+    }
+
+    let at = rec
+        .list
+        .binary_search(&x)
+        .map_err(|_| "CS OPEN: sampled position absent")?;
+
+    let col = rec
+        .columns
+        .get(at * width..(at + 1) * width)
+        .ok_or("CS OPEN: missing column")?;
+
+    let shape = st.checked_oracle(oracle)?.shape;
+
+    let read = |from: u64, n: u64, degree: u64| -> Result<Vec<E>, String> {
+        if degree != 1 && degree != 3 {
+            return Err("CS OPEN: invalid field degree".into());
+        }
+
+        let from = usize::try_from(from).map_err(|_| "CS OPEN: offset overflow")?;
+
+        let n = usize::try_from(n).map_err(|_| "CS OPEN: row count overflow")?;
+
+        let d = degree as usize;
+
+        let end = n
+            .checked_mul(d)
+            .and_then(|v| from.checked_add(v))
+            .ok_or("CS OPEN: symbol range overflow")?;
+
+        let raw = col
+            .get(from..end)
+            .ok_or("CS OPEN: symbol range outside column")?;
+
+        Ok(raw
+            .chunks_exact(d)
+            .map(|v| {
+                if d == 1 {
+                    E::from_base(v[0])
+                } else {
+                    E([v[0], v[1], v[2]])
+                }
+            })
+            .collect())
+    };
+
+    Ok((
+        read(place.main_at, shape.main_rows, shape.main_deg)?,
+        read(place.mask_at, shape.mask_rows, 3)?,
+    ))
+}
+
+/// Place non-kept rows into a padded group table.
+/// Reject overlapping or out-of-range placements.
+fn cs_place_rows(
+    table: &mut [E],
+    occupied: &mut [bool],
+    first: u64,
+    rows: &[E],
+) -> Result<(), &'static str> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+
+    let first = usize::try_from(first).map_err(|_| "CS ROWS: offset overflow")?;
+
+    let end = first
+        .checked_add(rows.len())
+        .ok_or("CS ROWS: range overflow")?;
+
+    if end > table.len() || end > occupied.len() {
+        return Err("CS ROWS: placement outside table");
+    }
+
+    if occupied[first..end].iter().any(|&v| v) {
+        return Err("CS ROWS: overlapping placement");
+    }
+
+    table[first..end].copy_from_slice(rows);
+    occupied[first..end].fill(true);
+
+    Ok(())
+}
+
+impl G0Fold {
+    pub fn read_cs_symbols(self, proof: &[u8], chain: &ChainWalk) -> Result<G0CsSymbols, String> {
+        use flashprove_iop::fold;
+
+        let seed_round = self.next_round;
+        let loc_round = seed_round + 1;
+
+        if seed_round != 1665 || loc_round != 1666 {
+            return Err("G0 CS: reference boundary".into());
+        }
+
+        let seed = message(proof, chain, seed_round, "SEND seed", RoundKind::Seed)?;
+
+        if seed.is_empty() || seed.len() % 32 != 0 {
+            return Err("G0 CS: invalid commitment message".into());
+        }
+
+        let loc = chain
+            .rounds
+            .get(loc_round - 1)
+            .ok_or("G0 CS: missing LOC round")?;
+
+        if loc.round != loc_round as u64 || loc.name != "LOC" {
+            return Err(format!("G0 CS: expected LOC, got {:?}", loc.name));
+        }
+
+        let st = self.session.statement();
+        let layout = &self.single.layout;
+
+        if layout.k != 9
+            || layout.h != 0
+            || self.single.gamma.len() != 9
+            || self.single.kept_rows != 4
+            || self.single.masks != 2
+        {
+            return Err("G0 CS: folded relation geometry".into());
+        }
+
+        let mut trees = std::collections::BTreeSet::new();
+
+        for &id in layout
+            .members
+            .iter()
+            .chain(std::iter::once(&self.single.fresh))
+        {
+            let place = self
+                .book
+                .place(id)
+                .ok_or("G0 CS: missing old tree placement")?;
+
+            trees.insert(place.tree);
+        }
+
+        if trees.iter().copied().collect::<Vec<_>>() != [0, 2, 3] {
+            return Err("G0 CS: unexpected old tree set".into());
+        }
+
+        let records: Vec<_> = chain
+            .openings
+            .iter()
+            .filter(|o| o.after_round == loc_round as u64)
+            .collect();
+
+        if records.len() != trees.len() {
+            return Err("G0 CS: opening inventory".into());
+        }
+
+        let opened_trees: std::collections::BTreeSet<_> = records.iter().map(|o| o.tree).collect();
+
+        if opened_trees != trees {
+            return Err("G0 CS: opening tree identities".into());
+        }
+
+        let first = records.first().ok_or("G0 CS: no openings")?;
+
+        let draws = first.draw_list.clone();
+
+        if draws.is_empty() {
+            return Err("G0 CS: no sampled positions".into());
+        }
+
+        let code = st.codes().base[self.single.code as usize];
+
+        if draws.iter().any(|&x| x >= (1_u64 << code.log_n)) {
+            return Err("G0 CS: draw outside code domain".into());
+        }
+
+        let mut distinct = draws.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+
+        for rec in &records {
+            if rec.draw_list != draws || rec.draws != draws.len() || rec.list != distinct {
+                return Err("G0 CS: inconsistent position lists".into());
+            }
+
+            let tree = self.book.tree(rec.tree);
+
+            println!(
+                "G0_CS_TREE tree={} main={} mask={} width={} draws={} distinct={}",
+                rec.tree,
+                tree.main_width(),
+                tree.mask_width(),
+                rec.width,
+                draws.len(),
+                distinct.len(),
+            );
+        }
+
+        let mut symbols = Vec::with_capacity(draws.len());
+
+        for (i, &x) in draws.iter().enumerate() {
+            let mut main = vec![E::ZERO; 1 << layout.k];
+            let mut mask = vec![E::ZERO; 1 << layout.h];
+
+            let mut used_main = vec![false; main.len()];
+            let mut used_mask = vec![false; mask.len()];
+
+            let mut kept = Vec::new();
+
+            for (w, &o) in layout.members.iter().enumerate() {
+                let (m, z) = cs_oracle_symbols(st, &self.book, chain, loc_round as u64, o, x)?;
+
+                if layout.kept[w] {
+                    if !z.is_empty() {
+                        return Err("G0 CS: kept mask rows".into());
+                    }
+
+                    kept.extend(m);
+                } else {
+                    cs_place_rows(&mut main, &mut used_main, layout.main_first[w], &m)?;
+                }
+
+                cs_place_rows(&mut mask, &mut used_mask, layout.mask_first[w], &z)?;
+            }
+
+            if kept.len() != self.single.kept_rows as usize {
+                return Err("G0 CS: kept symbol count".into());
+            }
+
+            let (fresh_main, fresh_mask) = cs_oracle_symbols(
+                st,
+                &self.book,
+                chain,
+                loc_round as u64,
+                self.single.fresh,
+                x,
+            )?;
+
+            if !fresh_main.is_empty() || fresh_mask.len() != (1_usize << layout.h) {
+                return Err("G0 CS: fresh mask geometry".into());
+            }
+
+            let mut y = vec![fold::fold_low(main, &self.single.gamma, layout.k)[0]];
+
+            y.extend(kept);
+
+            y.push(fold::fold_low(mask, &self.single.gamma, layout.h)[0]);
+
+            y.push(fold::fold_low(fresh_mask, &self.single.gamma, layout.h)[0]);
+
+            if y.len() != 7 {
+                return Err("G0 CS: wrong symbol inventory".into());
+            }
+
+            for (j, v) in y.iter().enumerate() {
+                println!(
+                    "G0_CS_SYMBOL draw={} x={} symbol={} value={},{},{}",
+                    i,
+                    x,
+                    j,
+                    v.0[0].value(),
+                    v.0[1].value(),
+                    v.0[2].value(),
+                );
+            }
+
+            symbols.push(y);
+        }
+
+        // Repeated draws must yield exactly the same symbols.
+        let mut seen = std::collections::BTreeMap::new();
+
+        for (&x, y) in draws.iter().zip(&symbols) {
+            if let Some(old) = seen.insert(x, y) {
+                if old != y {
+                    return Err("G0 CS: repeated draw mismatch".into());
+                }
+            }
+        }
+
+        // Negative opening-identity test.
+        let invalid =
+            cs_oracle_symbols(st, &self.book, chain, loc_round as u64, u32::MAX, draws[0]);
+
+        if invalid.is_ok() {
+            return Err("G0 CS: unknown oracle accepted".into());
+        }
+
+        println!("G0_CS_UNKNOWN_ORACLE_REJECTED=PASS");
+
+        for (name, j) in [("MAIN", 0_usize), ("OLD_MASK", 5), ("FRESH_MASK", 6)] {
+            let v = symbols[0][j];
+
+            println!(
+                "G0_CS_FIRST_{}={},{},{}",
+                name,
+                v.0[0].value(),
+                v.0[1].value(),
+                v.0[2].value(),
+            );
+        }
+
+        println!(
+            "G0_CS_SYMBOL_INVENTORY draws={} distinct={} per_draw=7 total={}",
+            draws.len(),
+            distinct.len(),
+            7 * draws.len(),
+        );
+
+        println!("G0_CS_SYMBOL_RECONSTRUCTION=PASS");
+        println!("G0_CS_G1_ADMISSION=PENDING");
+
+        Ok(G0CsSymbols {
+            folded: self,
+            draws,
+            symbols,
+            seed_round,
+            loc_round,
+        })
+    }
+}
+
+#[cfg(test)]
+mod cs_opening_tests {
+    use super::*;
+
+    #[test]
+    fn exact_group_placement() {
+        let mut table = vec![E::ZERO; 8];
+        let mut used = vec![false; 8];
+
+        cs_place_rows(&mut table, &mut used, 3, &[E::ONE, E::ONE]).unwrap();
+
+        for (i, &v) in table.iter().enumerate() {
+            assert_eq!(v, if i == 3 || i == 4 { E::ONE } else { E::ZERO });
+        }
+    }
+
+    #[test]
+    fn overlapping_group_placement_rejected() {
+        let mut table = vec![E::ZERO; 8];
+        let mut used = vec![false; 8];
+
+        cs_place_rows(&mut table, &mut used, 2, &[E::ONE, E::ONE]).unwrap();
+
+        let before = table.clone();
+
+        assert!(cs_place_rows(&mut table, &mut used, 3, &[E::ZERO, E::ZERO],).is_err());
+
+        assert_eq!(table, before);
+    }
+
+    #[test]
+    fn out_of_range_group_placement_rejected() {
+        let mut table = vec![E::ZERO; 8];
+        let mut used = vec![false; 8];
+
+        assert!(cs_place_rows(&mut table, &mut used, 7, &[E::ONE, E::ONE],).is_err());
+
+        assert!(cs_place_rows(&mut table, &mut used, u64::MAX, &[E::ONE],).is_err());
+    }
+
+    #[test]
+    fn empty_table_part_ignores_absent_offset() {
+        let mut table = vec![E::ZERO; 8];
+        let mut used = vec![false; 8];
+
+        cs_place_rows(&mut table, &mut used, u64::MAX, &[]).unwrap();
+
+        assert!(used.iter().all(|&x| !x));
+    }
+}
