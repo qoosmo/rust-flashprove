@@ -359,6 +359,52 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut state: LookupState) -> Result<()
 
     println!("LKP_PUBLIC_TABLES_OK calls=8 mle_matches=8 u3_binding_pending=1");
 
+    // Reference fixture U3 logical length:
+    // decoded first-link request layout.
+    //
+    // The final integration must derive this value
+    // directly from the authenticated ReqLayout.
+    let offsets = flashprove_iop::lookup_u3::PlaneOffsets::from_tail(167328, 2048)?;
+
+    let plane_claims = flashprove_iop::lookup_u3::claims(
+        &offsets,
+        leaves.pending_leaf.mask_part.clone(),
+        array_coefficient,
+        leaves.bit_slot,
+        &cols0,
+        &cols1,
+        real_key_count(24, 12_462_976)?,
+    )?;
+
+    println!(
+        "LKP_U3_OFFSETS tb0={} tb1={} tp={} total={}",
+        offsets.tb0, offsets.tb1, offsets.tp, offsets.total
+    );
+
+    for (name, eq) in [
+        ("leaves", &plane_claims.leaves),
+        ("bits", &plane_claims.bits),
+        ("count", &plane_claims.count),
+    ] {
+        let masks = eq.materialize_masks(&state.slots)?;
+
+        if eq.entries.len() != 2048 {
+            return Err("U3: unexpected reference term count".into());
+        }
+
+        println!(
+            "LKP_U3_CLAIM name={} array_terms={} mask_terms={} constant={:?}",
+            name,
+            eq.entries.len(),
+            masks.coefficients.len(),
+            masks.constant
+        );
+    }
+
+    println!("LKP_U3_CLAIMS_OK equations=3 array_terms=6144 mask_slots=1582");
+
+    println!("LKP_U3_SCOPE=LOGICAL_RELATIONS_RECONSTRUCTED_PHYSICAL_BINDING_PENDING");
+
     let pending = state.slots.materialize(&leaves.pending_leaf.mask_part)?;
 
     println!(

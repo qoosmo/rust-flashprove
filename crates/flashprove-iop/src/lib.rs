@@ -121,3 +121,4 @@ pub mod hidden;
 pub mod lookup_forest;
 pub mod lookup_planes;
 pub mod lookup_tables;
+pub mod lookup_u3;
