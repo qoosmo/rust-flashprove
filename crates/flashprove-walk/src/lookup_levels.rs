@@ -607,11 +607,31 @@ pub fn run(
         state.at + 1
     );
 
-    let weight_factors =
+    let mut weight_factors =
         crate::model_weight_factors::run(policy, &placed, &join, &panels, &stack, &weight_merge)?;
 
     println!(
         "MODEL_WEIGHT_FACTORS_READY constructed={} pending={} gamma_rows={}",
+        weight_factors.claims.len(),
+        weight_factors.missing.len(),
+        weight_factors.gamma.len()
+    );
+
+    crate::model_weight_dense::run(
+        crate::model_weight_dense::DenseInputs {
+            policy,
+            placed: &placed,
+            join: &join,
+            scales: &scales,
+            tokens: &tokens,
+            stack: &stack,
+            merge: &weight_merge,
+        },
+        &mut weight_factors,
+    )?;
+
+    println!(
+        "MODEL_DENSE_FACTORS_READY constructed={} pending={} gamma_rows={}",
         weight_factors.claims.len(),
         weight_factors.missing.len(),
         weight_factors.gamma.len()
