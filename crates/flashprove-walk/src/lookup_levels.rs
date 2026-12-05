@@ -666,6 +666,14 @@ pub fn run(
         weight_merge.outgoing_slot
     );
 
+    let lin_pending = crate::model_weight_pending::build(&weight_factors, &weight_merge)?;
+
+    println!(
+        "MODEL_LIN_PENDING_READY rows={} columns={} external_mask_unallocated=1",
+        lin_pending.matrix_rows(),
+        1_u64 << lin_pending.psi().len()
+    );
+
     let pending = state.slots.materialize(&leaves.pending_leaf.mask_part)?;
 
     println!(
