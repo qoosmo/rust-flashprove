@@ -43,6 +43,7 @@ pub mod psc_weights;
 pub mod relation;
 pub mod req;
 pub mod req_bound;
+pub mod req_layout;
 pub mod send;
 pub mod shapes;
 pub mod split;
