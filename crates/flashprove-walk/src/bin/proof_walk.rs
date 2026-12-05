@@ -328,6 +328,15 @@ fn run(args: &[String]) -> Result<(), String> {
             scores.attention.lookup.state.next_slot,
             scores.attention.lookup.state.at + 1,
         );
+
+        let values = flashprove_walk::attention_values::run(&proof, first, scores)?;
+
+        println!(
+            "A0_VALUES_STATE slots={} equations={} next_round={}",
+            values.scores.attention.lookup.state.next_slot,
+            values.scores.attention.lookup.state.equations.len(),
+            values.scores.attention.lookup.state.at + 1,
+        );
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {
