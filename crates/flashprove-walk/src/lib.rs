@@ -1218,3 +1218,5 @@ pub mod attention_u3;
 pub mod attention_endpoints;
 
 pub mod attention_join;
+
+pub mod attention_batch;

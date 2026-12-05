@@ -25,6 +25,7 @@ pub struct Batch {
     pub next: usize,
     pub power: E,
     pub chi: E,
+    diagnostic_prefix: &'static str,
 }
 
 impl Batch {
@@ -38,14 +39,28 @@ impl Batch {
             next: 0,
             power: E::ONE,
             chi,
+            diagnostic_prefix: "G0",
         })
     }
 
+    pub fn attention(chi: E) -> Result<Self, String> {
+        let mut batch = Self::new(chi)?;
+
+        batch.diagnostic_prefix = "A0";
+
+        Ok(batch)
+    }
+
     fn advance(&mut self) {
-        if std::env::var_os("RUSTFLASH_G0_DUMP").is_some() {
+        let enabled = match self.diagnostic_prefix {
+            "A0" => std::env::var_os("RUSTFLASH_A0_DUMP").is_some(),
+            _ => std::env::var_os("RUSTFLASH_G0_DUMP").is_some(),
+        };
+
+        if enabled {
             println!(
-                "G0_CONST_PREFIX {} {:?}",
-                self.next, self.row.hidden.constant
+                "{}_CONST_PREFIX {} {:?}",
+                self.diagnostic_prefix, self.next, self.row.hidden.constant
             );
         }
         self.next += 1;

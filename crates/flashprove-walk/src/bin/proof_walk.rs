@@ -470,6 +470,15 @@ fn run(args: &[String]) -> Result<(), String> {
             endpoints.ordered.rows.len(),
             endpoints.ordered.missing(),
         );
+
+        let attention_batch = flashprove_walk::attention_batch::run(endpoints)?;
+
+        println!(
+            "A0_BATCH_HANDOFF claims={} masks={} target={:?}",
+            attention_batch.batch.next,
+            attention_batch.masks.coefficients.len(),
+            attention_batch.target,
+        );
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {
