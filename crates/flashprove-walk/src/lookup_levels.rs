@@ -741,6 +741,33 @@ pub fn run(
         state.at+1
     );
 
+    let segment_batch = crate::model_segment_batch::run(crate::model_segment_batch::Inputs {
+        state: &state,
+        semantics: &semantics,
+        gated: &gated_rows,
+        planes: [
+            &plane_claims.leaves,
+            &plane_claims.bits,
+            &plane_claims.count,
+        ],
+        embedding: &embedding_row,
+        digit_forest: &digit_forest,
+        smallness: &smallness_claims,
+        reads: &functional_reads,
+        stack: &stack.pending,
+        endpoint_a: &bindings.a,
+        endpoint_b: &bindings.b,
+        merge: &weight_merge.row,
+        outgoing_slot: weight_merge.outgoing_slot,
+    })?;
+
+    println!(
+        "MODEL_SEGMENT_BATCH_READY claims={} u3_coefficients={} next_round={}",
+        segment_batch.next,
+        segment_batch.row.entries.len(),
+        state.at + 1
+    );
+
     let pending = state.slots.materialize(&leaves.pending_leaf.mask_part)?;
 
     println!(
