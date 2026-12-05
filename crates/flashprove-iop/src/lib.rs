@@ -130,3 +130,4 @@ pub mod model_norm;
 pub mod weight_layout;
 pub mod smallness;
 pub mod smallness_ties;
+pub mod smallness_reads;
