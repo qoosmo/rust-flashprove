@@ -159,6 +159,14 @@ jobs:
             reports/rust-proof-walk.txt reports/cpp-stderr.txt \
             | tee reports/g0-physical-inventory.txt
 
+      - name: Compare actual public lookup state
+        if: always() && steps.native_execution.outcome == 'success'
+        run: |
+          set -Eeuo pipefail
+          python3 scripts/compare_a0_public.py \
+            reports/rust-proof-walk.txt reports/cpp-stderr.txt \
+            | tee reports/a0-public-differential.txt
+
       - name: Compare exact A0 settlement
         if: always() && steps.native_execution.outcome == 'success'
         run: |

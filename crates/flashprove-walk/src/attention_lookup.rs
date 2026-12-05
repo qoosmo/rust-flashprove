@@ -857,6 +857,56 @@ impl A0Lookup {
 
         let call_points = attention_points(&self.public, &self.key.rho)?;
 
+        // Diagnostic-only export of the public
+        // main attention lookup state.
+        if std::env::var_os("RUSTFLASH_A0_DUMP").is_some() {
+            let emit = |name: &str, j: usize, value: E| {
+                println!("A0_PUBLIC_RUST {name} {j} {value:?}");
+            };
+
+            emit("theta", 0, self.theta);
+            emit("alpha", 0, self.alpha);
+
+            emit(
+                "padding_product",
+                0,
+                f.padding_factor(self.theta, self.alpha)?,
+            );
+
+            emit("shifted_table", 0, shifted_table);
+            emit("leaves_a", 0, leaves_a);
+
+            for (q, &value) in public_mles.iter().enumerate() {
+                emit("table_mle", q, value);
+
+                emit("forest_weight", q, call_points[q].forest_weight);
+
+                emit("padding_key", q, f.pad_key(q, self.theta)?);
+            }
+
+            for (y, &count) in f.public.iter().enumerate() {
+                emit("padding_count", y, base(count)?);
+
+                println!("A0_PUBLIC_RUST_TREE {} {} {}", y, f.call_of[y], count,);
+            }
+
+            let dt = f.dt as usize;
+
+            for (j, &value) in self.key.rho[..dt].iter().enumerate() {
+                emit("zx", j, value);
+            }
+
+            for (j, &value) in self.key.rho[dt..].iter().enumerate() {
+                emit("zy", j, value);
+            }
+
+            for (j, &value) in point.iter().enumerate() {
+                emit("leaf_point", j, value);
+            }
+
+            println!("A0_PUBLIC_RUST_END");
+        }
+
         let mut total_pieces = 0_usize;
 
         for c in &call_points {

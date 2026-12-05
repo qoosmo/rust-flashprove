@@ -187,3 +187,86 @@ p.write_text(s)
 
 print("A0_CPP_SETTLEMENT_INSTRUMENTATION=PASS")
 print("A0_CPP_PHYSICAL_INSTRUMENTATION=PASS")
+
+# Export the actual public state of the
+# main A0 forest, not a reconstruction.
+
+p = root / "verifier/src/vf_lookup_argument.h"
+
+s = p.read_text()
+
+anchor = "    h.leavesA = h.alpha - eO() - row;"
+
+assert s.count(anchor) == 1
+assert "A0_PUBLIC_CPP" not in s
+
+addition = r'''
+    // Diagnostic-only public lookup state.
+    if ((F.G_.find("A0") != string::npos ||
+         F.G_.find("A_0") != string::npos) &&
+         NC == 4 && dT == 20 && rK == 2 &&
+         d == 18 && m == 23) {
+
+      auto emit = [](const char *name,
+                     size_t j,
+                     const Ex &value) {
+
+        const blk::E x = toBlkE(value);
+
+        std::fprintf(
+            stderr,
+            "A0_PUBLIC_CPP %s %zu %llu %llu %llu\n",
+            name, j,
+            (unsigned long long)x.c[0].v,
+            (unsigned long long)x.c[1].v,
+            (unsigned long long)x.c[2].v);
+      };
+
+      emit("theta", 0, h.theta);
+      emit("alpha", 0, h.alpha);
+      emit("padding_product", 0, h.a);
+      emit("shifted_table", 0, row);
+      emit("leaves_a", 0, h.leavesA);
+
+      for (int c = 0; c < NC; c++) {
+        emit("table_mle", c, h.tT[c]);
+        emit("forest_weight", c, h.e[c]);
+        emit("padding_key", c, h.padKey(c));
+
+        std::fprintf(
+            stderr,
+            "A0_PUBLIC_CPP_CALL %d %s %llu %llu %llu\n",
+            c, cl[c]->name.c_str(),
+            (unsigned long long)cl[c]->t0,
+            (unsigned long long)cl[c]->tauAt(cl[c]->t0),
+            (unsigned long long)h.first[c]);
+      }
+
+      for (int y = 0; y < h.NT; y++) {
+        emit("padding_count", y, eB(h.pub[y]));
+
+        std::fprintf(
+            stderr,
+            "A0_PUBLIC_CPP_TREE %d %d %llu\n",
+            y, h.callOf[y],
+            (unsigned long long)h.pub[y]);
+      }
+
+      for (size_t j = 0; j < h.zx.size(); j++)
+        emit("zx", j, h.zx[j]);
+
+      for (size_t j = 0; j < h.zy.size(); j++)
+        emit("zy", j, h.zy[j]);
+
+      for (size_t j = 0; j < h.zb[0].size(); j++)
+        emit("leaf_point", j, h.zb[0][j]);
+
+      std::fprintf(stderr, "A0_PUBLIC_CPP_END\n");
+    }
+'''
+
+p.write_text(
+    s.replace(anchor, anchor + "\n" + addition, 1)
+)
+
+print("A0_CPP_PUBLIC_STATE_INSTRUMENTATION=PASS")

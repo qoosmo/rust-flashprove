@@ -111,7 +111,9 @@ def cpp(path):
                 put(scalar,k,v)
 
         elif line.startswith("A0_CONST_CPP "):
-            j = int(p[1])
+            # C++ exports the completed claim count.
+            # Rust exports the zero-based claim index.
+            j = int(p[1]) - 1
             kind = int(p[2])
 
             assert kind in (0,1)
