@@ -30,15 +30,28 @@ pub struct Geometry {
     pub nt: usize,
     pub v: usize,
     pub d: usize,
+    pub real_per_call: usize,
+    pub padded_per_call: usize,
+    pub padding_per_call: usize,
 }
 
 impl Geometry {
     pub fn from_shape(rows: usize, tau: usize, lid: usize) -> Result<Self, String> {
-        if rows == 0 || tau == 0 || !rows.is_power_of_two() || !tau.is_power_of_two() {
-            return Err("DIGIT_FOREST: unsupported padded shape".into());
+        if rows == 0 || tau == 0 || !tau.is_power_of_two() {
+            return Err("DIGIT_FOREST: unsupported shape".into());
         }
 
-        let n = rows.trailing_zeros() as usize + tau.trailing_zeros() as usize;
+        let real_per_call = rows
+            .checked_mul(tau)
+            .ok_or("DIGIT_FOREST: key count overflow")?;
+
+        let padded_per_call = real_per_call
+            .checked_next_power_of_two()
+            .ok_or("DIGIT_FOREST: padded key count overflow")?;
+
+        let padding_per_call = padded_per_call - real_per_call;
+
+        let n = padded_per_call.trailing_zeros() as usize;
 
         let dt = n.min(lid);
 
@@ -62,6 +75,9 @@ impl Geometry {
             nt,
             v: dt + rk,
             d: 11,
+            real_per_call,
+            padded_per_call,
+            padding_per_call,
         })
     }
 
@@ -79,6 +95,30 @@ impl Geometry {
 
         187 + keys + tables + leaves + bits
     }
+}
+
+fn power(mut x: E, mut n: usize) -> E {
+    let mut out = E::ONE;
+
+    while n != 0 {
+        if n & 1 != 0 {
+            out *= x;
+        }
+
+        x *= x;
+        n >>= 1;
+    }
+
+    out
+}
+
+/// Padding correction for the two identity
+/// digit tables, each with padding key zero.
+///
+/// Shifted key for call 0: 0.
+/// Shifted key for call 1: theta.
+pub fn padding_factor(geometry: &Geometry, theta: E, alpha: E) -> E {
+    power(alpha, geometry.padding_per_call) * power(alpha - theta, geometry.padding_per_call)
 }
 
 pub struct DigitForest {
@@ -147,13 +187,20 @@ pub fn run(
         policy_lid(policy)?,
     )?;
 
-    if g.dt != 23
-        || g.rk != 1
-        || g.nt != 2
-        || g.v != 24
-        || g.d != 11
-        || state.next_slot != smallness.first_slot
-    {
+    let supported = matches!(
+        (
+            smallness.plan.matrix_rows,
+            smallness.plan.tau,
+            g.dt,
+            g.rk,
+            g.nt,
+            g.v,
+            g.d
+        ),
+        (65536, 128, 23, 1, 2, 24, 11) | (30720, 128, 22, 1, 2, 23, 11)
+    );
+
+    if !supported || state.next_slot != smallness.first_slot {
         return Err("DIGIT_FOREST: reference geometry".into());
     }
 
@@ -168,8 +215,15 @@ pub fn run(
 
     state.at += 1;
 
-    // Both calls fill their domains exactly.
-    // Thus padding factor a=1.
+    // The two digit calls are R10z and R8d.
+    // Their identity tables use padding row zero.
+    // The shifted padding keys are 0 and theta.
+    let padding = padding_factor(&g, theta, alpha);
+
+    println!(
+        "DIGIT_FOREST_PADDING real_per_call={} padded_per_call={} padding_per_call={} factor={:?}",
+        g.real_per_call, g.padded_per_call, g.padding_per_call, padding,
+    );
     let mut previous = 0_u32;
     let mut roots = Vec::with_capacity(32);
     let mut key_root = None;
@@ -189,7 +243,7 @@ pub fn run(
 
         let reduction = psc::reduce(&mut ch, &[], target, shown, 3, 0, |_, v| {
             let s = if j == 0 {
-                v[0] - v[1] * v[1] * v[2]
+                v[0] - padding * v[1] * v[1] * v[2]
             } else {
                 v[0] * v[0] * v[1]
             };
@@ -363,10 +417,69 @@ mod tests {
 
     #[test]
     fn malformed_geometry_rejected() {
-        assert!(Geometry::from_shape(65535, 128, 24).is_err());
+        assert!(Geometry::from_shape(0, 128, 24).is_err());
 
         assert!(Geometry::from_shape(65536, 127, 24).is_err());
 
         assert!(shifted_row(&[E::ONE; 15], E::ONE).is_err());
+    }
+
+    #[test]
+    fn exact_attention_digit_geometry() {
+        let g = Geometry::from_shape(30720, 128, 24).unwrap();
+
+        assert_eq!(g.dt, 22);
+        assert_eq!(g.rk, 1);
+        assert_eq!(g.nt, 2);
+        assert_eq!(g.v, 23);
+        assert_eq!(g.d, 11);
+
+        assert_eq!(g.real_per_call, 3932160);
+
+        assert_eq!(g.padded_per_call, 4194304);
+
+        assert_eq!(g.padding_per_call, 262144);
+
+        assert_eq!(g.equations(), 66);
+        assert_eq!(g.slots(), 1147);
+    }
+
+    #[test]
+    fn g0_padding_is_identity() {
+        let g = Geometry::from_shape(65536, 128, 24).unwrap();
+
+        assert_eq!(g.padding_per_call, 0);
+
+        assert_eq!(padding_factor(&g, e(7), e(19)), E::ONE);
+    }
+
+    #[test]
+    fn exact_attention_padding_factor() {
+        let g = Geometry::from_shape(30720, 128, 24).unwrap();
+
+        let theta = e(7);
+        let alpha = e(19);
+
+        // Independent repeated-squaring route:
+        // exponent 262144 = 2^18.
+        let mut direct = alpha * (alpha - theta);
+
+        for _ in 0..18 {
+            direct *= direct;
+        }
+
+        assert_eq!(padding_factor(&g, theta, alpha), direct);
+
+        assert_ne!(direct, E::ONE);
+    }
+
+    #[test]
+    fn padding_key_mutation_changes_factor() {
+        let g = Geometry::from_shape(30720, 128, 24).unwrap();
+
+        assert_ne!(
+            padding_factor(&g, e(7), e(19)),
+            padding_factor(&g, e(8), e(19))
+        );
     }
 }

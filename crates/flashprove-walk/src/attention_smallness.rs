@@ -375,6 +375,104 @@ pub fn run(
     })
 }
 
+pub struct A0Digits {
+    pub small: A0Smallness,
+    pub forest: crate::model_smallness_forest::DigitForest,
+}
+
+impl A0Smallness {
+    pub fn reduce_digits(
+        mut self,
+        proof: &[u8],
+        chain: &ChainWalk,
+        policy: &[u8],
+    ) -> Result<A0Digits, String> {
+        let state = &mut self.reads.maxima.values.scores.attention.lookup.state;
+
+        if state.at != 2562 || state.next_slot != 1929 || state.equations.len() != 72 {
+            return Err("A0 DIGITS: invalid entry state".into());
+        }
+
+        let forest =
+            crate::model_smallness_forest::run(proof, chain, state, &self.smallness, policy)?;
+
+        if forest.first_slot != 1929
+            || forest.first_equation != 72
+            || forest.geometry.v != 23
+            || forest.geometry.d != 11
+            || forest.geometry.padding_per_call != 262144
+            || state.next_slot != 3076
+            || state.equations.len() != 138
+        {
+            return Err(format!(
+                "A0 DIGITS: final accounting slots={} equations={} next_round={}",
+                state.next_slot,
+                state.equations.len(),
+                state.at + 1,
+            ));
+        }
+
+        let next = chain
+            .rounds
+            .get(state.at)
+            .ok_or("A0 DIGITS: missing final batch")?;
+
+        if next.name != "BAT-sigma" || next.message_bytes != 0 || next.round != 3195 {
+            return Err(format!(
+                "A0 DIGITS: expected final BAT-sigma at 3195, got {} {}",
+                next.round, next.name,
+            ));
+        }
+
+        state.slots.require_initialized(state.next_slot as usize)?;
+
+        let mut terms = 0_usize;
+
+        for eq in &state.equations[forest.first_equation..] {
+            let row = state.slots.materialize(eq)?;
+
+            if row.coefficients.is_empty() || row.coefficients.keys().any(|&j| j >= state.next_slot)
+            {
+                return Err("A0 DIGITS: invalid affine row".into());
+            }
+
+            terms += row.coefficients.len();
+        }
+
+        println!(
+            "A0_DIGIT_GEOMETRY calls=2 key_levels={} table_levels={} real_per_call={} padded_per_call={} padding_per_call={}",
+            forest.geometry.v,
+            forest.geometry.d,
+            forest.geometry.real_per_call,
+            forest.geometry.padded_per_call,
+            forest.geometry.padding_per_call,
+        );
+
+        println!(
+            "A0_DIGIT_ROWS equations={} mask_terms={} new_slots={}",
+            forest.geometry.equations(),
+            terms,
+            forest.geometry.slots(),
+        );
+
+        println!(
+            "A0_DIGIT_HANDOFF slots={} equations={} next_round={}",
+            state.next_slot,
+            state.equations.len(),
+            state.at + 1,
+        );
+
+        println!("A0_DIGIT_FOREST_NATIVE=PASS");
+        println!("A0_DIGIT_BINDINGS=PENDING");
+        println!("A0_FUNCTIONAL_SETTLEMENT=PENDING");
+
+        Ok(A0Digits {
+            small: self,
+            forest,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

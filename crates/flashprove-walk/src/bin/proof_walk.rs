@@ -366,6 +366,46 @@ fn run(args: &[String]) -> Result<(), String> {
             small.allocation.reads,
             small.reads.maxima.values.scores.attention.lookup.state.at + 1,
         );
+
+        let digits = small.reduce_digits(&proof, first, &policy)?;
+
+        println!(
+            "A0_DIGIT_STATE key_bits={} leaf_bits={} slots={} equations={} next_round={}",
+            digits.forest.key.rho.len(),
+            digits.forest.leaves.pending_leaf.point.len(),
+            digits
+                .small
+                .reads
+                .maxima
+                .values
+                .scores
+                .attention
+                .lookup
+                .state
+                .next_slot,
+            digits
+                .small
+                .reads
+                .maxima
+                .values
+                .scores
+                .attention
+                .lookup
+                .state
+                .equations
+                .len(),
+            digits
+                .small
+                .reads
+                .maxima
+                .values
+                .scores
+                .attention
+                .lookup
+                .state
+                .at
+                + 1,
+        );
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {
