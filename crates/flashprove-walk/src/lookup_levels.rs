@@ -26,7 +26,7 @@ pub struct ProductClaim {
     pub claim: Affine,
 }
 
-fn eq_index(point: &[E], index: usize) -> E {
+pub(crate) fn eq_index(point: &[E], index: usize) -> E {
     point.iter().enumerate().fold(E::ONE, |v, (j, &x)| {
         let bit = point.len() - 1 - j;
 
@@ -38,11 +38,11 @@ fn eq_index(point: &[E], index: usize) -> E {
     })
 }
 
-fn default_order(mu: usize) -> Vec<usize> {
+pub(crate) fn default_order(mu: usize) -> Vec<usize> {
     (0..mu).rev().collect()
 }
 
-fn forest_range_order(mu: usize, rk: usize) -> Result<Vec<usize>, &'static str> {
+pub(crate) fn forest_range_order(mu: usize, rk: usize) -> Result<Vec<usize>, &'static str> {
     if mu < rk + 9 {
         return Err("LEVEL: invalid range order");
     }
@@ -79,7 +79,12 @@ fn validate_order(mu: usize, order: &[usize]) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn draw_point(chain: &ChainWalk, at: usize, name: &str, count: usize) -> Result<Vec<E>, String> {
+pub(crate) fn draw_point(
+    chain: &ChainWalk,
+    at: usize,
+    name: &str,
+    count: usize,
+) -> Result<Vec<E>, String> {
     let r = chain
         .rounds
         .get(at)
@@ -99,7 +104,7 @@ fn draw_point(chain: &ChainWalk, at: usize, name: &str, count: usize) -> Result<
         .collect()
 }
 
-fn level(
+pub(crate) fn level(
     proof: &[u8],
     chain: &ChainWalk,
     state: &mut LookupState,
@@ -683,6 +688,17 @@ pub fn run(
         smallness.trits.len(),
         state.at + 1,
         smallness.first_slot,
+    );
+
+    let digit_forest =
+        crate::model_smallness_forest::run(proof, chain, &mut state, &smallness, policy)?;
+
+    println!(
+        "MODEL_DIGIT_FOREST_NATIVE_READY equations={} slots={} next_round={} next_slot={}",
+        digit_forest.geometry.equations(),
+        digit_forest.geometry.slots(),
+        state.at + 1,
+        state.next_slot
     );
 
     let pending = state.slots.materialize(&leaves.pending_leaf.mask_part)?;

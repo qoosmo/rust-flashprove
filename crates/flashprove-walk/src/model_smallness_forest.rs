@@ -1,0 +1,372 @@
+//! Smallness digit forest.
+//! Reuses the native PSC, product-level and leaf kernels.
+//!
+//! Upstream: forestPad(), forestTie(), piecesF().
+//! This reconstructs equations; it does not discharge
+//! their committed-array evaluations.
+
+use flashprove_field::{Ext3 as E, Fp};
+use flashprove_iop::hidden::{reduce_mask_only, Affine};
+use flashprove_iop::psc;
+
+use crate::lookup_leaves::LookupLeaves;
+use crate::lookup_levels::{
+    default_order, draw_point, eq_index, forest_range_order, level, LookupState, ProductClaim,
+};
+use crate::model_smallness::SmallnessState;
+use crate::psc_channel::PscChannel;
+use crate::ChainWalk;
+
+fn e(x: u64) -> E {
+    E::from_base(Fp::from_canonical(x).unwrap())
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Geometry {
+    pub dt: usize,
+    pub rk: usize,
+    pub kt: usize,
+    pub ck: usize,
+    pub nt: usize,
+    pub v: usize,
+    pub d: usize,
+}
+
+impl Geometry {
+    pub fn from_shape(rows: usize, tau: usize, lid: usize) -> Result<Self, String> {
+        if rows == 0 || tau == 0 || !rows.is_power_of_two() || !tau.is_power_of_two() {
+            return Err("DIGIT_FOREST: unsupported padded shape".into());
+        }
+
+        let n = rows.trailing_zeros() as usize + tau.trailing_zeros() as usize;
+
+        let dt = n.min(lid);
+
+        if dt < 10 || n >= 31 || n - dt >= 8 {
+            return Err("DIGIT_FOREST: key depth".into());
+        }
+
+        let nt = 2_usize << (n - dt);
+
+        if nt > 256 {
+            return Err("DIGIT_FOREST: tree count".into());
+        }
+
+        let rk = nt.trailing_zeros() as usize;
+
+        Ok(Self {
+            dt,
+            rk,
+            kt: 10,
+            ck: 1,
+            nt,
+            v: dt + rk,
+            d: 11,
+        })
+    }
+
+    pub fn equations(&self) -> usize {
+        31 + self.v + self.d + 1
+    }
+
+    pub fn slots(&self) -> usize {
+        let keys: usize = (0..self.v).map(|mu| 2 * mu + 5).sum();
+
+        let tables: usize = (0..self.d).map(|l| 2 * (5 + l) + 5).sum();
+
+        let leaves = 1 + 2 * self.d + 5;
+        let bits = 2 * (5 + self.d) + 4;
+
+        187 + keys + tables + leaves + bits
+    }
+}
+
+pub struct DigitForest {
+    pub geometry: Geometry,
+    pub theta: E,
+    pub alpha: E,
+    pub key: ProductClaim,
+    pub leaves: LookupLeaves,
+    pub first_equation: usize,
+    pub first_slot: u32,
+    pub leaves_a: E,
+    pub bit_coefficient: E,
+}
+
+fn policy_lid(policy: &[u8]) -> Result<usize, String> {
+    let s = std::str::from_utf8(policy).map_err(|_| "DIGIT_FOREST: policy encoding")?;
+
+    let mut found = None;
+
+    for line in s.lines() {
+        let w: Vec<_> = line.split_whitespace().collect();
+
+        if w.first() == Some(&"lidb") {
+            if w.len() != 2 || found.is_some() {
+                return Err("DIGIT_FOREST: malformed lidb".into());
+            }
+
+            found = Some(w[1].parse::<usize>().map_err(|x| x.to_string())?);
+        }
+    }
+
+    found.ok_or_else(|| "DIGIT_FOREST: missing lidb".into())
+}
+
+/// Identity table MLE. The point is high-bit first.
+fn identity_table(point: &[E]) -> E {
+    point.iter().fold(E::ZERO, |a, &z| a * e(2) + z)
+}
+
+/// R10z and R8d are both identity tables.
+/// The smaller table ignores the first two
+/// table-coordinate bits.
+pub fn shifted_row(point: &[E], theta: E) -> Result<E, String> {
+    if point.len() != 16 {
+        return Err("DIGIT_FOREST: leaf point geometry".into());
+    }
+
+    let r10 = identity_table(&point[..10]);
+    let r8 = identity_table(&point[2..10]);
+
+    let call = point[10];
+
+    Ok((E::ONE - call) * r10 + call * (r8 + theta))
+}
+
+pub fn run(
+    proof: &[u8],
+    chain: &ChainWalk,
+    state: &mut LookupState,
+    smallness: &SmallnessState,
+    policy: &[u8],
+) -> Result<DigitForest, String> {
+    let g = Geometry::from_shape(
+        smallness.plan.matrix_rows,
+        smallness.plan.tau,
+        policy_lid(policy)?,
+    )?;
+
+    if g.dt != 23
+        || g.rk != 1
+        || g.nt != 2
+        || g.v != 24
+        || g.d != 11
+        || state.next_slot != smallness.first_slot
+    {
+        return Err("DIGIT_FOREST: reference geometry".into());
+    }
+
+    let first_slot = state.next_slot;
+    let first_equation = state.equations.len();
+
+    let theta = draw_point(chain, state.at, "LKP shift", 1)?[0];
+
+    state.at += 1;
+
+    let alpha = draw_point(chain, state.at, "LKP", 1)?[0];
+
+    state.at += 1;
+
+    // Both calls fill their domains exactly.
+    // Thus padding factor a=1.
+    let mut previous = 0_u32;
+    let mut roots = Vec::with_capacity(32);
+    let mut key_root = None;
+
+    for j in 0..31 {
+        let start = if j == 0 {
+            Affine::constant(E::ZERO)
+        } else {
+            Affine::slot(previous)
+        };
+
+        let target = state.slots.public_part(&start)?;
+
+        let mut ch = PscChannel::new(proof, chain, state.at)?;
+
+        let shown = if j == 0 { 3 } else { 2 };
+
+        let reduction = psc::reduce(&mut ch, &[], target, shown, 3, 0, |_, v| {
+            let s = if j == 0 {
+                v[0] - v[1] * v[1] * v[2]
+            } else {
+                v[0] * v[0] * v[1]
+            };
+
+            Ok(vec![s])
+        })?;
+
+        if reduction.fresh_hp.len() != 4 || reduction.ends.len() != shown {
+            return Err("DIGIT_FOREST: tie geometry".into());
+        }
+
+        let end = state.next_slot + 4;
+
+        if j == 0 {
+            key_root = Some(end);
+            previous = end + 1;
+        } else {
+            previous = end;
+        }
+
+        roots.push(previous + 1);
+
+        let (row, next) = reduce_mask_only(&mut state.slots, state.next_slot, &start, &reduction)?;
+
+        state.equations.push(row);
+        state.next_slot = next;
+        state.at = ch.next_index();
+    }
+
+    roots.push(previous);
+
+    if state.next_slot != first_slot + 187 || roots.len() != 32 {
+        return Err("DIGIT_FOREST: tie accounting".into());
+    }
+
+    println!(
+        "MODEL_DIGIT_FOREST_TIES_OK equations=31 slots=187 next_round={}",
+        state.at + 1
+    );
+
+    let mut point = draw_point(chain, state.at, "JOIN", 5)?;
+
+    state.at += 1;
+    point.reverse();
+
+    let mut claim = Affine::default();
+
+    for (j, &slot) in roots.iter().enumerate() {
+        claim.add_scaled(&Affine::slot(slot), eq_index(&point, j));
+    }
+
+    let mut table = ProductClaim { rho: point, claim };
+
+    let mut key = ProductClaim {
+        rho: Vec::new(),
+        claim: Affine::slot(key_root.ok_or("DIGIT_FOREST: missing key root")?),
+    };
+
+    for mu in 0..g.v {
+        let order = if mu + 1 == g.v {
+            forest_range_order(mu, g.rk)?
+        } else {
+            default_order(mu)
+        };
+
+        key = level(proof, chain, state, &key, &order)?;
+    }
+
+    for l in 0..g.d {
+        table = level(proof, chain, state, &table, &default_order(5 + l))?;
+    }
+
+    if key.rho.len() != g.v || table.rho.len() != 5 + g.d {
+        return Err("DIGIT_FOREST: final product points".into());
+    }
+
+    let leaves = crate::lookup_leaves::run_generic(proof, chain, state, &table, g.d)?;
+
+    let leaves_a = alpha - E::ONE - shifted_row(&leaves.pending_leaf.point, theta)?;
+
+    let bit_coefficient = leaves.pending_leaf.array_scale * leaves_a;
+
+    if state.equations.len() != first_equation + g.equations()
+        || state.next_slot != first_slot + g.slots() as u32
+    {
+        return Err(format!(
+            "DIGIT_FOREST: accounting slots={} equations={}",
+            state.next_slot - first_slot,
+            state.equations.len() - first_equation
+        ));
+    }
+
+    state.slots.require_initialized(state.next_slot as usize)?;
+
+    println!(
+        "MODEL_DIGIT_FOREST_OK calls=2 trees={} key_levels={} table_levels={} equations={} slots={}",
+        g.nt,g.v,g.d,
+        g.equations(),g.slots()
+    );
+
+    println!(
+        "MODEL_DIGIT_FOREST_POINTS key={} leaves={} bits={}",
+        key.rho.len(),
+        leaves.pending_leaf.point.len(),
+        leaves.bit_point.len()
+    );
+
+    println!("MODEL_DIGIT_FOREST_LEAVES_A={leaves_a:?}");
+
+    println!("MODEL_DIGIT_FOREST_BIT_COEFFICIENT={bit_coefficient:?}");
+
+    println!(
+        "MODEL_DIGIT_FOREST_READY next_round={} next_slot={}",
+        state.at + 1,
+        state.next_slot
+    );
+
+    println!("MODEL_DIGIT_FOREST_SCOPE=MASK_EQUATIONS_RECONSTRUCTED_ZZ_BZ_BINDINGS_PENDING");
+
+    Ok(DigitForest {
+        geometry: g,
+        theta,
+        alpha,
+        key,
+        leaves,
+        first_equation,
+        first_slot,
+        leaves_a,
+        bit_coefficient,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_reference_geometry() {
+        let g = Geometry::from_shape(65536, 128, 24).unwrap();
+
+        assert_eq!(g.dt, 23);
+        assert_eq!(g.rk, 1);
+        assert_eq!(g.nt, 2);
+        assert_eq!(g.v, 24);
+        assert_eq!(g.d, 11);
+        assert_eq!(g.equations(), 67);
+        assert_eq!(g.slots(), 1198);
+    }
+
+    #[test]
+    fn exact_identity_table() {
+        for n in 0..1024_u64 {
+            let point: Vec<_> = (0..10).rev().map(|b| e((n >> b) & 1)).collect();
+
+            assert_eq!(identity_table(&point), e(n));
+        }
+    }
+
+    #[test]
+    fn exact_two_call_shift() {
+        let mut p = vec![E::ONE; 16];
+
+        p[10] = E::ZERO;
+
+        assert_eq!(shifted_row(&p, e(7)).unwrap(), e(1023));
+
+        p[10] = E::ONE;
+
+        assert_eq!(shifted_row(&p, e(7)).unwrap(), e(262));
+    }
+
+    #[test]
+    fn malformed_geometry_rejected() {
+        assert!(Geometry::from_shape(65535, 128, 24).is_err());
+
+        assert!(Geometry::from_shape(65536, 127, 24).is_err());
+
+        assert!(shifted_row(&[E::ONE; 15], E::ONE).is_err());
+    }
+}

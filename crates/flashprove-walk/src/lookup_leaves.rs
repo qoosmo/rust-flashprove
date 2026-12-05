@@ -72,9 +72,38 @@ pub fn run(
         return Err("LEAVES: invalid product-tree state".into());
     }
 
+    let result = run_generic(proof, chain, state, table, 19)?;
+
+    if state.next_slot != 1582
+        || state.at != 865
+        || state.equations.len() != 75
+        || result.bit_slot != 1581
+    {
+        return Err("LEAVES: reference accounting mismatch".into());
+    }
+
+    Ok(result)
+}
+
+pub(crate) fn run_generic(
+    proof: &[u8],
+    chain: &ChainWalk,
+    state: &mut LookupState,
+    table: &ProductClaim,
+    d: usize,
+) -> Result<LookupLeaves, String> {
+    let m = d + 5;
+
+    if d == 0 || table.rho.len() != m {
+        return Err("LEAVES: generic point geometry".into());
+    }
+
+    let start_at = state.at;
+    let start_equations = state.equations.len();
+
     let first = state.next_slot;
 
-    let weights = table_leaf_weights(&table.rho, 19)?;
+    let weights = table_leaf_weights(&table.rho, d)?;
 
     let target = state.slots.public_part(&table.claim)?;
 
@@ -93,12 +122,12 @@ pub fn run(
         Ok(vec![E::ONE, E::ONE])
     })?;
 
-    if reduction.point.len() != 24
-        || reduction.fresh_hp.len() != 44
+    if reduction.point.len() != m
+        || reduction.fresh_hp.len() != 1 + 2 * d + 5
         || reduction.kept_coefficients.len() != 1
         || !reduction.ends.is_empty()
         || reduction.end_mask_factor.is_some()
-        || channel.next_index() != 837
+        || channel.next_index() != start_at + m + 1
     {
         return Err("LEAVES: unexpected PSC output".into());
     }
@@ -114,7 +143,7 @@ pub fn run(
 
     let (mask_part, next) = reduce_mask_only(&mut state.slots, first, &table.claim, &reduction)?;
 
-    if next != 1530 {
+    if next != first + (1 + 2 * d + 5) as u32 {
         return Err("LEAVES: wrong slot accounting".into());
     }
 
@@ -130,7 +159,8 @@ pub fn run(
     state.at = channel.next_index();
 
     println!(
-        "LKP_LEAF_PSC_OK slots=44 next_slot={} next_round={} array_pending=1",
+        "LKP_LEAF_PSC_OK slots={} next_slot={} next_round={} array_pending=1",
+        1 + 2 * d + 5,
         state.next_slot,
         state.at + 1
     );
@@ -140,7 +170,7 @@ pub fn run(
     println!("LKP_LEAF_ARRAY_SCALE={:?}", pending_leaf.array_scale);
 
     // Booleanity: fresh random equality point.
-    let rho = equality_point(chain, state.at, 24)?;
+    let rho = equality_point(chain, state.at, m)?;
 
     state.at += 1;
 
@@ -155,10 +185,10 @@ pub fn run(
         Ok(vec![v[0] * v[0] - v[0]])
     })?;
 
-    if reduction.point.len() != 24
-        || reduction.fresh_hp.len() != 51
+    if reduction.point.len() != m
+        || reduction.fresh_hp.len() != 2 * m + 3
         || reduction.ends.len() != 1
-        || channel.next_index() != 865
+        || channel.next_index() != start_at + 2 * m + 5
     {
         return Err("BITS: unexpected PSC output".into());
     }
@@ -178,7 +208,11 @@ pub fn run(
     state.next_slot = next;
     state.at = channel.next_index();
 
-    if bit_slot != 1581 || next != 1582 || state.at != 865 || state.equations.len() != 75 {
+    if next != first + (1 + 2 * d + 5 + 2 * m + 4) as u32
+        || bit_slot + 1 != next
+        || state.at != start_at + 2 * m + 5
+        || state.equations.len() != start_equations + 1
+    {
         return Err("BITS: final lookup accounting mismatch".into());
     }
 
@@ -193,7 +227,12 @@ pub fn run(
 
     println!("LKP_BITS_POINT={bit_point:?}");
 
-    println!("LKP_LEAVES_BITS_OK slots=1582 mask_equations=75 next_round=866 pending_leaf=1");
+    println!(
+        "LKP_LEAVES_BITS_OK slots={} mask_equations={} next_round={} pending_leaf=1",
+        state.next_slot,
+        state.equations.len(),
+        state.at + 1
+    );
 
     Ok(LookupLeaves {
         pending_leaf,
