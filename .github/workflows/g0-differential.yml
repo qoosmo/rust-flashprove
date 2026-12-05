@@ -44,32 +44,32 @@ jobs:
         run: |
           set -Eeuo pipefail
           git clone --filter=blob:none --no-checkout \
-            https://github.com/anthropics/FlashProve.git upstream
-          git -C upstream sparse-checkout init --cone
-          git -C upstream sparse-checkout set \
+            https://github.com/anthropics/FlashProve.git upstream-g0-reference
+          git -C upstream-g0-reference sparse-checkout init --cone
+          git -C upstream-g0-reference sparse-checkout set \
             verifier blocks prover examples/accepted-proof
-          git -C upstream checkout --detach "$UPSTREAM_SHA"
-          test "$(git -C upstream rev-parse HEAD)" = "$UPSTREAM_SHA"
+          git -C upstream-g0-reference checkout --detach "$UPSTREAM_SHA"
+          test "$(git -C upstream-g0-reference rev-parse HEAD)" = "$UPSTREAM_SHA"
 
       - name: Instrument and build C++ reference
         run: |
           set -Eeuo pipefail
-          python3 scripts/instrument_upstream_openings.py upstream
-          python3 scripts/instrument_upstream_all_chains.py upstream
-          python3 scripts/instrument_upstream_notes.py upstream
-          python3 scripts/instrument_upstream_g0.py upstream
-          (cd upstream && bash verifier/build.sh)
+          python3 scripts/instrument_upstream_openings.py upstream-g0-reference
+          python3 scripts/instrument_upstream_all_chains.py upstream-g0-reference
+          python3 scripts/instrument_upstream_notes.py upstream-g0-reference
+          python3 scripts/instrument_upstream_g0.py upstream-g0-reference
+          (cd upstream-g0-reference && bash verifier/build.sh)
 
       - name: Execute independent C++ reference
         run: |
           set -Eeuo pipefail
           mkdir -p reports/logs
-          F="$PWD/upstream/examples/accepted-proof"
+          F="$PWD/upstream-g0-reference/examples/accepted-proof"
 
           RUSTFLASH_NOTES_LOG="$PWD/reports/logs/notes" \
           RUSTFLASH_CHAINS_LOG="$PWD/reports/logs/chains" \
           RUSTFLASH_OPENINGS_LOG="$PWD/reports/logs/openings" \
-            upstream/bin/cp_verify \
+            upstream-g0-reference/bin/cp_verify \
               "$F/config" "$F/ivk" "$F/example.req" \
               "$F/example.y" "$F/example.proof" \
               -id "$(cat "$F/ID.txt")" -q \
@@ -105,7 +105,7 @@ jobs:
       - name: Execute native Rust on the same proof
         run: |
           set -Eeuo pipefail
-          F="$PWD/upstream/examples/accepted-proof"
+          F="$PWD/upstream-g0-reference/examples/accepted-proof"
 
           RUSTFLASH_G0_DUMP=1 \
             target/release/proof_walk \
