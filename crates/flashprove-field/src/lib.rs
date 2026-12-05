@@ -214,3 +214,6 @@ mod tests {
         }
     }
 }
+
+/// H821 transcript challenge sampling (not a hash chain verifier).
+pub mod transcript;
