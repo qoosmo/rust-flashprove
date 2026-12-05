@@ -271,6 +271,15 @@ fn run(args: &[String]) -> Result<(), String> {
             "G0_FOLD_HANDOFF group={} fresh_mask={} next_round={}",
             bat.group, bat.fresh_mask, bat.next_round,
         );
+
+        let folded = bat.reduce_fold(&proof, first)?;
+
+        println!(
+            "G0_CS_HANDOFF fresh={} kept={} next_round={}",
+            folded.single.fresh,
+            folded.single.kept.len(),
+            folded.next_round,
+        );
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {
