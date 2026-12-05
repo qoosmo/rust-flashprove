@@ -1,0 +1,496 @@
+//! Attention smallness geometry and U3 allocation.
+//!
+//! Upstream:
+//! verifier/src/cp_verify.cpp
+//! verifier/src/vf_attention_shape.h
+//! verifier/src/vf_attention_check.h: add, addAs
+//! verifier/src/vf_smallness_test_members.inc
+//!
+//! Revision:
+//! 9e2bdd8ff5bf9c62f18263d7dac189b0400b260c
+//!
+//! Restricted H821 reference geometry.
+//! Commitments and sample equations remain
+//! outstanding verification obligations.
+
+use std::collections::BTreeMap;
+
+use flashprove_iop::smallness::{Matrix, Plan};
+use flashprove_iop::smallness_reads::Functional;
+
+use crate::attention_reads::{A0Reads, MatrixFamily, WeightFamily};
+
+use crate::model_smallness::{self, SmallnessState};
+
+use crate::ChainWalk;
+
+pub struct Allocation {
+    pub functions: Vec<Functional>,
+    pub total: usize,
+    pub reads: usize,
+}
+
+pub struct A0Smallness {
+    pub reads: A0Reads,
+    pub allocation: Allocation,
+    pub smallness: SmallnessState,
+}
+
+fn policy(source: &[u8]) -> Result<BTreeMap<&str, usize>, String> {
+    let source = std::str::from_utf8(source).map_err(|_| "A0 SMALL: policy encoding")?;
+
+    let mut out = BTreeMap::new();
+
+    for line in source.lines() {
+        let w: Vec<_> = line.split_whitespace().collect();
+
+        if w.len() != 2 {
+            continue;
+        }
+
+        if let Ok(n) = w[1].parse::<usize>() {
+            if out.insert(w[0], n).is_some() {
+                return Err(format!("A0 SMALL: duplicate key {}", w[0]));
+            }
+        }
+    }
+
+    Ok(out)
+}
+
+pub fn geometry(
+    source: &[u8],
+    qa_rows: usize,
+    qa_columns: usize,
+    b_columns: usize,
+) -> Result<(Plan, Vec<String>), String> {
+    let p = policy(source)?;
+
+    let get = |key: &str| {
+        p.get(key)
+            .copied()
+            .ok_or_else(|| format!("A0 SMALL: missing {key}"))
+    };
+
+    for (key, expected) in [
+        ("lt", 6),
+        ("ll", 2),
+        ("H", 4),
+        ("G", 2),
+        ("dh", 128),
+        ("lB", 4),
+        ("la", 8),
+        ("lmS", 11),
+        ("NAs", 1),
+        ("lmh", 12),
+        ("lmo", 13),
+        ("lmbA", 13),
+        ("lmq", 13),
+        ("tau", 128),
+    ] {
+        if get(key)? != expected {
+            return Err(format!("A0 SMALL: unsupported {key}"));
+        }
+    }
+
+    if (qa_rows, qa_columns, b_columns) != (8192, 96, 1024) {
+        return Err("A0 SMALL: inherited geometry".into());
+    }
+
+    let t = 1_usize << get("lt")?;
+    let layers = 1_usize << get("ll")?;
+    let h = get("H")?;
+    let g = get("G")?;
+    let dh = get("dh")?;
+    let ha = h / g;
+
+    let lgk = g.trailing_zeros() as usize;
+
+    let nm = lgk + 2 * get("lt")? - 1;
+
+    let nd = lgk + get("lt")? + get("lB")?;
+
+    let as_rows = 1_usize << get("lmS")?;
+
+    let as_parts = get("NAs")?;
+
+    let score_cells = 5 * layers * ha * ((1_usize << nm) + (1_usize << nd));
+
+    let as_columns = score_cells.div_ceil(as_rows * as_parts);
+
+    let ah_rows = 1_usize << get("lmh")?;
+
+    let ao_rows = 1_usize << get("lmo")?;
+
+    let wc_h = ah_rows / t;
+
+    let wc_o = ao_rows / t;
+
+    let feat_h = layers * h * (8 + get("lt")?);
+
+    let dq = h * dh;
+
+    let feat_o = 2 * layers * dq;
+
+    let ah_columns = feat_h.div_ceil(wc_h);
+
+    let ao_columns = feat_o.div_ceil(wc_o);
+
+    let mut matrices = Vec::new();
+
+    let mut names = Vec::new();
+
+    let mut add = |name: String, rows: usize, columns: usize| {
+        names.push(name);
+
+        matrices.push(Matrix { rows, columns });
+    };
+
+    for part in 0..as_parts {
+        add(format!("as{part}"), as_rows, as_columns);
+    }
+
+    add("ah".into(), ah_rows, ah_columns);
+    add("ao".into(), ao_rows, ao_columns);
+
+    add("bA".into(), 1_usize << get("lmbA")?, b_columns);
+
+    add("qa".into(), qa_rows, qa_columns);
+
+    let plan = Plan::new(matrices, get("tau")?)?;
+
+    Ok((plan, names))
+}
+
+/// Matrix order follows attention tails:
+/// as parts, ah, ao, bA, inherited qa.
+fn family_matrix(family: MatrixFamily) -> usize {
+    match family {
+        MatrixFamily::As => 0,
+        MatrixFamily::Ah => 1,
+        MatrixFamily::Ao => 2,
+        MatrixFamily::Ba => 3,
+        MatrixFamily::Qa => 4,
+    }
+}
+
+/// Allocate the functional tables in their
+/// original insertion order.
+///
+/// Smallness equation ordering is separate:
+/// matrix ascending, functional order,
+/// segment ascending.
+pub fn allocate(plan: &Plan, families: &[WeightFamily]) -> Result<Allocation, String> {
+    if plan.matrices.len() != 5 || families.len() != 24 {
+        return Err("A0 ALLOC: unsupported inventory".into());
+    }
+
+    let mut functions = Vec::new();
+
+    let mut first = 0_usize;
+
+    let mut reads = 0_usize;
+
+    for f in families {
+        let mu = family_matrix(f.matrix);
+
+        let m = &plan.matrices[mu];
+
+        let l = f.phi.len();
+
+        if l == 0 || m.rows % l != 0 {
+            return Err(format!("A0 ALLOC: invalid run {}", f.name));
+        }
+
+        if functions.iter().any(|x: &Functional| x.name == f.name) {
+            return Err("A0 ALLOC: duplicate name".into());
+        }
+
+        let segments = m.rows / l;
+
+        let length = m
+            .columns
+            .checked_mul(segments)
+            .ok_or("A0 ALLOC: size overflow")?;
+
+        println!(
+            "A0_U3_TABLE index={} name={} matrix={} first={} length={} run={} segments={}",
+            functions.len(),
+            f.name,
+            mu,
+            first,
+            length,
+            l,
+            segments,
+        );
+
+        functions.push(Functional {
+            name: f.name.clone(),
+            matrix: mu,
+            first,
+            phi: f.phi.clone(),
+        });
+
+        first = first
+            .checked_add(length)
+            .ok_or("A0 ALLOC: offset overflow")?;
+
+        reads = reads
+            .checked_add(segments)
+            .ok_or("A0 ALLOC: read overflow")?;
+    }
+
+    // Independently enumerate the physical
+    // column/segment indices of every table.
+    let mut covered = vec![false; first];
+
+    for f in &functions {
+        let m = &plan.matrices[f.matrix];
+
+        let segments = m.rows / f.phi.len();
+
+        for c in 0..m.columns {
+            for s in 0..segments {
+                let at = f.first + c * segments + s;
+
+                let used = covered.get_mut(at).ok_or("A0 ALLOC: bounds")?;
+
+                if *used {
+                    return Err("A0 ALLOC: overlap".into());
+                }
+
+                *used = true;
+            }
+        }
+    }
+
+    if covered.iter().any(|&v| !v) {
+        return Err("A0 ALLOC: incomplete coverage".into());
+    }
+
+    Ok(Allocation {
+        functions,
+        total: first,
+        reads,
+    })
+}
+
+pub fn run(
+    proof: &[u8],
+    chain: &ChainWalk,
+    source: &[u8],
+    mut reads: A0Reads,
+) -> Result<A0Smallness, String> {
+    let a = &reads.maxima.values.scores.attention;
+
+    if a.lookup.state.at != 2557 || a.lookup.state.next_slot != 1929 {
+        return Err("A0 SMALL: invalid entry state".into());
+    }
+
+    let (plan, names) = geometry(source, 8192, 96, a.column_weights.len())?;
+
+    if plan.matrices.len() != 5
+        || plan.matrix_rows != 30720
+        || plan.matrix_columns != 1276
+        || plan.zz_columns() != 61440
+        || plan.trit_count()? != 163328
+    {
+        return Err(format!(
+            "A0 SMALL: plan rows={} columns={} zz={} trits={}",
+            plan.matrix_rows,
+            plan.matrix_columns,
+            plan.zz_columns(),
+            plan.trit_count()?,
+        ));
+    }
+
+    for (i, m) in plan.matrices.iter().enumerate() {
+        println!(
+            "A0_SMALL_MATRIX index={} name={} rows={} columns={} row_first={} column_first={} equation_first={}",
+            i,
+            names[i],
+            m.rows,
+            m.columns,
+            plan.row_first[i],
+            plan.column_first[i],
+            plan.equation_first[i],
+        );
+    }
+
+    let allocation = allocate(&plan, &reads.families)?;
+
+    if allocation.total != 34152 || allocation.reads != 838 || allocation.functions.len() != 24 {
+        return Err(format!(
+            "A0 ALLOC: inventory entries={} reads={} functions={}",
+            allocation.total,
+            allocation.reads,
+            allocation.functions.len(),
+        ));
+    }
+
+    println!(
+        "A0_U3_ALLOCATED functions={} entries={} reads={} gaps=0 overlaps=0",
+        allocation.functions.len(),
+        allocation.total,
+        allocation.reads,
+    );
+
+    let state = &mut reads.maxima.values.scores.attention.lookup.state;
+
+    let smallness = model_smallness::receive(proof, chain, state, plan, names)?;
+
+    if state.at != 2562
+        || state.next_slot != 1929
+        || smallness.first_slot != 1929
+        || smallness.trits.len() != 163328
+    {
+        return Err("A0 SMALL: final accounting".into());
+    }
+
+    println!(
+        "A0_SMALL_RNG trits={} tau={} matrix_columns={}",
+        smallness.trits.len(),
+        smallness.plan.tau,
+        smallness.plan.matrix_columns,
+    );
+
+    println!(
+        "A0_SMALL_HANDOFF entries={} reads={} slots={} next_round={}",
+        allocation.total,
+        allocation.reads,
+        state.next_slot,
+        state.at + 1,
+    );
+
+    println!("A0_U3_ALLOCATION_NATIVE=PASS");
+    println!("A0_SMALLNESS_SEND_RNG_NATIVE=PASS");
+
+    println!("A0_SMALLNESS_FOREST=PENDING");
+    println!("A0_SAMPLE_BINDING=PENDING");
+
+    Ok(A0Smallness {
+        reads,
+        allocation,
+        smallness,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flashprove_field::Ext3 as E;
+
+    const POLICY: &[u8] = b"lt 6
+ll 2
+H 4
+G 2
+dh 128
+lB 4
+la 8
+lmS 11
+NAs 1
+lmh 12
+lmo 13
+lmbA 13
+lmq 13
+tau 128
+";
+
+    fn families() -> Vec<WeightFamily> {
+        let mut f = Vec::new();
+
+        for (family, count, l) in [
+            (MatrixFamily::As, 3, 2048),
+            (MatrixFamily::Ah, 8, 64),
+            (MatrixFamily::Ao, 1, 256),
+            (MatrixFamily::Qa, 9, 256),
+            (MatrixFamily::Ba, 3, 8192),
+        ] {
+            for j in 0..count {
+                f.push(WeightFamily {
+                    name: format!("{family:?}-{j}"),
+                    matrix: family,
+                    phi: vec![E::ONE; l],
+                });
+            }
+        }
+
+        f
+    }
+
+    #[test]
+    fn exact_attention_matrix_geometry() {
+        let (p, names) = geometry(POLICY, 8192, 96, 1024).unwrap();
+
+        assert_eq!(names, ["as0", "ah", "ao", "bA", "qa"]);
+
+        let dims: Vec<_> = p.matrices.iter().map(|m| (m.rows, m.columns)).collect();
+
+        assert_eq!(
+            dims,
+            [(2048, 120), (4096, 4), (8192, 32), (8192, 1024), (8192, 96),]
+        );
+
+        assert_eq!(p.matrix_rows, 30720);
+        assert_eq!(p.matrix_columns, 1276);
+        assert_eq!(p.zz_columns(), 61440);
+        assert_eq!(p.zz_columns().next_power_of_two(), 65536);
+        assert_eq!(p.trit_count().unwrap(), 163328);
+    }
+
+    #[test]
+    fn exact_u3_allocation() {
+        let (p, _) = geometry(POLICY, 8192, 96, 1024).unwrap();
+
+        let a = allocate(&p, &families()).unwrap();
+
+        assert_eq!(a.functions.len(), 24);
+        assert_eq!(a.total, 34152);
+        assert_eq!(a.reads, 838);
+        assert_eq!(a.functions[0].first, 0);
+        assert_eq!(a.functions[1].first, 120);
+        assert_eq!(a.functions[2].first, 240);
+        assert_eq!(a.functions[3].first, 360);
+        assert_eq!(a.functions[11].first, 2408);
+        assert_eq!(a.functions[12].first, 3432);
+        assert_eq!(a.functions[21].first, 31080);
+    }
+
+    #[test]
+    fn invalid_inherited_geometry_rejected() {
+        assert!(geometry(POLICY, 4096, 96, 1024).is_err());
+
+        assert!(geometry(POLICY, 8192, 95, 1024).is_err());
+    }
+
+    #[test]
+    fn invalid_functional_run_rejected() {
+        let (p, _) = geometry(POLICY, 8192, 96, 1024).unwrap();
+
+        let mut f = families();
+
+        f[0].phi.push(E::ONE);
+
+        assert!(allocate(&p, &f).is_err());
+    }
+
+    #[test]
+    fn duplicate_functional_rejected() {
+        let (p, _) = geometry(POLICY, 8192, 96, 1024).unwrap();
+
+        let mut f = families();
+
+        f[1].name = f[0].name.clone();
+
+        assert!(allocate(&p, &f).is_err());
+    }
+
+    #[test]
+    fn duplicate_policy_rejected() {
+        let mut p = POLICY.to_vec();
+
+        p.extend_from_slice(b"lt 6\n");
+
+        assert!(geometry(&p, 8192, 96, 1024).is_err());
+    }
+}

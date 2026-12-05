@@ -355,6 +355,17 @@ fn run(args: &[String]) -> Result<(), String> {
             reads.maxima.values.scores.attention.lookup.state.next_slot,
             reads.maxima.values.scores.attention.lookup.state.at + 1,
         );
+
+        let small = flashprove_walk::attention_smallness::run(&proof, first, &policy, reads)?;
+
+        println!(
+            "A0_SMALL_STATE matrices={} trits={} entries={} reads={} next_round={}",
+            small.smallness.plan.matrices.len(),
+            small.smallness.trits.len(),
+            small.allocation.total,
+            small.allocation.reads,
+            small.reads.maxima.values.scores.attention.lookup.state.at + 1,
+        );
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {

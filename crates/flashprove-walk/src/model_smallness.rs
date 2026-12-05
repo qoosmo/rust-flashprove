@@ -223,6 +223,24 @@ pub fn run(
         plan.zz_columns()
     );
 
+    receive(proof, chain, state, plan, names)
+}
+
+/// Common SEND/RNG/SEND reception for a
+/// caller-derived smallness matrix plan.
+///
+/// This does not discharge either sample equation.
+pub fn receive(
+    proof: &[u8],
+    chain: &ChainWalk,
+    state: &mut LookupState,
+    plan: Plan,
+    names: Vec<String>,
+) -> Result<SmallnessState, String> {
+    if names.len() != plan.matrices.len() {
+        return Err("SMALLNESS: matrix name inventory".into());
+    }
+
     let at = state.at;
 
     // First: U3 commitment and sample answer.
