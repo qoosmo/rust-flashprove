@@ -308,6 +308,16 @@ fn run(args: &[String]) -> Result<(), String> {
             attention.key.rho.len(),
             attention.table.rho.len(),
         );
+
+        let attention = attention.reduce_leaves(&proof, first)?;
+
+        println!(
+            "A0_LEAF_HANDOFF slots={} equations={} next_round={} calls={}",
+            attention.lookup.state.next_slot,
+            attention.lookup.state.equations.len(),
+            attention.lookup.state.at + 1,
+            attention.call_points.len(),
+        );
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {

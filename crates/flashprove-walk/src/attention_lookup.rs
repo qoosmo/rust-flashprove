@@ -500,6 +500,432 @@ pub fn run(
     })
 }
 
+/// One attention piece evaluated at its call's key point.
+#[derive(Debug)]
+pub struct WeightedPiece {
+    pub segment: Segment,
+    pub layer: usize,
+    pub head: u64,
+    pub offset: u64,
+    pub point: Vec<E>,
+    pub weight: E,
+}
+
+#[derive(Debug)]
+pub struct AttentionCallPoint {
+    pub call: usize,
+    pub point: Vec<E>,
+    pub forest_weight: E,
+    pub pieces: Vec<WeightedPiece>,
+    pub padding_weight: E,
+}
+
+pub struct A0Leaves {
+    pub lookup: A0Lookup,
+    pub leaves: crate::lookup_leaves::LookupLeaves,
+    pub public_mles: Vec<E>,
+    pub shifted_table: E,
+    pub leaf_array_scale: E,
+    pub row_weights: Vec<E>,
+    pub column_weights: Vec<E>,
+    pub bit_row_weights: Vec<E>,
+    pub bit_column_weights: Vec<E>,
+    pub count_weights: Vec<E>,
+    pub real_keys: u64,
+    pub call_points: Vec<AttentionCallPoint>,
+}
+
+fn base(n: u64) -> Result<E, &'static str> {
+    Ok(E::from_base(
+        Fp::from_canonical(n).map_err(|_| "A0 MLE: noncanonical value")?,
+    ))
+}
+
+/// Evaluate an explicitly constructed public table.
+/// Check folding against an equality-weighted sum.
+pub fn checked_table_mle(rows: &[u64], point: &[E]) -> Result<E, &'static str> {
+    use flashprove_iop::lookup_tables::{eq_table, fold_mle};
+
+    if point.len() > 16 || rows.len() != (1_usize << point.len()) {
+        return Err("A0 MLE: table geometry");
+    }
+
+    let values = rows
+        .iter()
+        .map(|&v| base(v))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let folded = fold_mle(values.clone(), point)?;
+
+    let weights = eq_table(point)?;
+
+    let direct = values
+        .iter()
+        .zip(&weights)
+        .fold(E::ZERO, |s, (&v, &w)| s + v * w);
+
+    if folded != direct {
+        return Err("A0 MLE: independent arithmetic mismatch");
+    }
+
+    if weights.iter().copied().fold(E::ZERO, |s, v| s + v) != E::ONE {
+        return Err("A0 MLE: equality partition");
+    }
+
+    Ok(folded)
+}
+
+/// Derive the point and weight of each attention call,
+/// followed by the points and weights of its pieces.
+///
+/// Upstream forestPad:
+/// rho = zx | zy
+/// zk = zy[hi..] | zx
+/// e_c = eq(zy[..hi], first[c] >> iota[c])
+///
+/// Upstream AttentionSubProof::run:
+/// wp = eq(zk[..n-b], offset >> b)
+pub fn attention_points(
+    public: &PublicAttention,
+    rho: &[E],
+) -> Result<Vec<AttentionCallPoint>, String> {
+    let f = &public.forest;
+
+    let dt = f.dt as usize;
+    let rk = f.rk as usize;
+
+    if rho.len() != dt + rk || public.calls.len() != f.first.len() {
+        return Err("A0 POINTS: invalid forest point".into());
+    }
+
+    let zx = &rho[..dt];
+    let zy = &rho[dt..];
+
+    let mut result = Vec::new();
+
+    for (q, c) in public.calls.iter().enumerate() {
+        let iota = f.iota[q] as usize;
+
+        let hi = rk.checked_sub(iota).ok_or("A0 POINTS: invalid iota")?;
+
+        let pre = f.first[q] >> iota;
+
+        if pre >= (1_usize << hi) {
+            return Err("A0 POINTS: invalid call prefix".into());
+        }
+
+        let forest_weight = eq_index(&zy[..hi], pre);
+
+        let mut point = zy[hi..].to_vec();
+        point.extend_from_slice(zx);
+
+        if point.len() != c.n as usize {
+            return Err("A0 POINTS: call dimension".into());
+        }
+
+        let mut pieces = Vec::new();
+
+        let mut occupied = 0_u64;
+
+        let mut sum = E::ZERO;
+
+        for p in &c.pieces {
+            let b = p.bits as usize;
+
+            let prefix = point
+                .len()
+                .checked_sub(b)
+                .ok_or("A0 POINTS: invalid piece size")?;
+
+            let size = 1_u64 << p.bits;
+
+            if p.offset != occupied || p.offset % size != 0 {
+                return Err("A0 POINTS: noncanonical placement".into());
+            }
+
+            occupied = occupied
+                .checked_add(size)
+                .ok_or("A0 POINTS: offset overflow")?;
+
+            let index =
+                usize::try_from(p.offset >> p.bits).map_err(|_| "A0 POINTS: index overflow")?;
+
+            if index >= (1_usize << prefix) {
+                return Err("A0 POINTS: prefix overflow".into());
+            }
+
+            let weight = eq_index(&point[..prefix], index);
+
+            sum += weight;
+
+            pieces.push(WeightedPiece {
+                segment: p.segment,
+                layer: p.layer,
+                head: p.head,
+                offset: p.offset,
+                point: point[prefix..].to_vec(),
+                weight,
+            });
+        }
+
+        if occupied != c.total {
+            return Err("A0 POINTS: piece total".into());
+        }
+
+        let padding_weight = E::ONE - sum;
+
+        // Independently decompose the padding suffix
+        // into aligned binary intervals.
+        //
+        // No enumeration of 2^20 keys is necessary.
+        let mut at = c.total;
+
+        let end = 1_u64 << c.n;
+
+        let mut direct_padding = E::ZERO;
+
+        while at < end {
+            let remaining = end - at;
+
+            let alignment = if at == 0 { c.n } else { at.trailing_zeros() };
+
+            let bits = alignment.min(63 - remaining.leading_zeros());
+
+            let prefix = c.n - bits;
+
+            direct_padding += eq_index(&point[..prefix as usize], (at >> bits) as usize);
+
+            at += 1_u64 << bits;
+        }
+
+        if padding_weight != direct_padding {
+            return Err("A0 POINTS: padding weight mismatch".into());
+        }
+
+        result.push(AttentionCallPoint {
+            call: q,
+            point,
+            forest_weight,
+            pieces,
+            padding_weight,
+        });
+    }
+
+    // Independent check of the outer forest partition.
+    let mut outer = result.iter().fold(E::ZERO, |s, c| s + c.forest_weight);
+
+    for y in f.nt..(1_usize << rk) {
+        outer += eq_index(zy, y);
+    }
+
+    if outer != E::ONE {
+        return Err("A0 POINTS: forest partition".into());
+    }
+
+    Ok(result)
+}
+
+impl A0Lookup {
+    pub fn reduce_leaves(mut self, proof: &[u8], chain: &ChainWalk) -> Result<A0Leaves, String> {
+        use flashprove_iop::lookup_planes::{count_weights, real_key_count, PlaneWeights};
+
+        use flashprove_iop::lookup_tables::eq_table;
+
+        if self.state.at != 2396 || self.state.next_slot != 1335 || self.state.equations.len() != 71
+        {
+            return Err("A0 LEAVES: invalid entry state".into());
+        }
+
+        let f = &self.public.forest;
+
+        let kt = f.kt as usize;
+        let ck = f.ck as usize;
+        let d = f.table_variables() as usize;
+        let m = d + 5;
+
+        let lm = self.public.lmb as usize;
+
+        if d != 18 || m != 23 {
+            return Err("A0 LEAVES: reference geometry".into());
+        }
+
+        let leaves =
+            crate::lookup_leaves::run_generic(proof, chain, &mut self.state, &self.table, d)?;
+
+        if self.state.next_slot != 1427
+            || self.state.equations.len() != 72
+            || self.state.at != 2447
+            || leaves.bit_slot != 1426
+        {
+            return Err("A0 LEAVES: final accounting".into());
+        }
+
+        let point = &leaves.pending_leaf.point;
+
+        if point.len() != m || leaves.bit_point.len() != m {
+            return Err("A0 LEAVES: point inventory".into());
+        }
+
+        let call_weights = eq_table(&point[kt..kt + ck])?;
+
+        let mut public_mles = Vec::new();
+
+        let mut shifted_table = E::ZERO;
+
+        for (q, call) in self.public.calls.iter().enumerate() {
+            let k = call.k as usize;
+
+            let table = self
+                .public
+                .tables
+                .get(q)
+                .ok_or("A0 LEAVES: missing public table")?;
+
+            let value = checked_table_mle(table, &point[kt - k..kt])?;
+
+            public_mles.push(value);
+
+            shifted_table += call_weights[q] * (value + base(q as u64)? * self.theta);
+
+            println!(
+                "A0_PUBLIC_MLE call={} name={} value={:?}",
+                q, call.name, value,
+            );
+        }
+
+        if public_mles.len() != 4 {
+            return Err("A0 LEAVES: table inventory".into());
+        }
+
+        let leaves_a = self.alpha - E::ONE - shifted_table;
+
+        let leaf_array_scale = leaves.pending_leaf.array_scale * leaves_a;
+
+        println!("A0_PUBLIC_SHIFTED_TABLE={shifted_table:?}");
+
+        println!("A0_LEAVES_A={leaves_a:?}");
+
+        println!("A0_LEAF_ARRAY_SCALE={leaf_array_scale:?}");
+
+        let leaf_weights = PlaneWeights::new(point, kt, ck, lm)?;
+
+        let bit_weights = PlaneWeights::new(&leaves.bit_point, kt, ck, lm)?;
+
+        let row_weights = leaf_weights.row_weights();
+
+        let column_weights = leaf_weights.column_weights(self.public.calls.len(), ck)?;
+
+        let bit_row_weights = bit_weights.row_weights();
+
+        let bit_column_weights = bit_weights.column_weights(self.public.calls.len(), ck)?;
+
+        let count_weights = count_weights(lm)?;
+
+        for w in [
+            &row_weights,
+            &column_weights,
+            &bit_row_weights,
+            &bit_column_weights,
+        ] {
+            if w.iter().copied().fold(E::ZERO, |s, v| s + v) != E::ONE {
+                return Err("A0 PLANES: weight partition".into());
+            }
+        }
+
+        if row_weights.len() != 8192
+            || bit_row_weights.len() != 8192
+            || column_weights.len() != 1024
+            || bit_column_weights.len() != 1024
+            || count_weights.len() != 8192
+        {
+            return Err("A0 PLANES: geometry mismatch".into());
+        }
+
+        let real_keys = real_key_count(f.key_variables(), f.padding_count()?)?;
+
+        if real_keys != 492544 {
+            return Err("A0 PLANES: real key count".into());
+        }
+
+        println!(
+            "A0_PLANE_WEIGHTS rows={} columns={} count_rows={} real_keys={}",
+            row_weights.len(),
+            column_weights.len(),
+            count_weights.len(),
+            real_keys,
+        );
+
+        let call_points = attention_points(&self.public, &self.key.rho)?;
+
+        let mut total_pieces = 0_usize;
+
+        for c in &call_points {
+            total_pieces += c.pieces.len();
+
+            println!(
+                "A0_CALL_POINT call={} bits={} pieces={} forest_weight={:?} padding_weight={:?}",
+                c.call,
+                c.point.len(),
+                c.pieces.len(),
+                c.forest_weight,
+                c.padding_weight,
+            );
+
+            for p in &c.pieces {
+                println!(
+                    "A0_PIECE call={} segment={:?} layer={} head={} offset={} bits={} weight={:?}",
+                    c.call,
+                    p.segment,
+                    p.layer,
+                    p.head,
+                    p.offset,
+                    p.point.len(),
+                    p.weight,
+                );
+            }
+        }
+
+        if total_pieces != 56 {
+            return Err("A0 POINTS: reference piece inventory".into());
+        }
+
+        self.state
+            .slots
+            .require_initialized(self.state.next_slot as usize)?;
+
+        println!(
+            "A0_LEAVES_COMPLETE slots={} equations={} pending_leaf=1 bit_slot={} next_round={}",
+            self.state.next_slot,
+            self.state.equations.len(),
+            leaves.bit_slot,
+            self.state.at + 1,
+        );
+
+        println!("A0_PUBLIC_MLE_DIFFERENTIAL=4/4");
+        println!("A0_PIECE_WEIGHTS=56/56");
+        println!("A0_PADDING_WEIGHT_DIFFERENTIAL=4/4");
+        println!("A0_TABLE_LEAVES_NATIVE=PASS");
+        println!("A0_MULTIPLICITY_BITS_NATIVE=PASS");
+        println!("A0_PLANE_BINDING=PENDING");
+        println!("A0_KEY_JOIN=PENDING");
+
+        Ok(A0Leaves {
+            lookup: self,
+            leaves,
+            public_mles,
+            shifted_table,
+            leaf_array_scale,
+            row_weights,
+            column_weights,
+            bit_row_weights,
+            bit_column_weights,
+            count_weights,
+            real_keys,
+            call_points,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -596,5 +1022,47 @@ mod tests {
         c.k = 8;
 
         assert!(table(&c, &s, 7).is_err());
+    }
+
+    #[test]
+    fn exact_attention_mle() {
+        let point = [base(2).unwrap(), base(3).unwrap()];
+
+        let rows = [1_u64, 4, 9, 16];
+
+        // High-bit-first equality weights:
+        // (2, -3, -4, 6).
+        // 2 - 12 - 36 + 96 = 50.
+        assert_eq!(checked_table_mle(&rows, &point).unwrap(), base(50).unwrap(),);
+    }
+
+    #[test]
+    fn invalid_attention_mle_rejected() {
+        assert!(checked_table_mle(&[1, 2, 3], &[E::ONE; 2],).is_err());
+
+        assert!(checked_table_mle(&[u64::MAX], &[],).is_err());
+    }
+
+    #[test]
+    fn attention_tables_at_boolean_points() {
+        let softmax = softmax_table(12, 8).unwrap();
+
+        for kind in [Kind::KR, Kind::KFD, Kind::R16, Kind::WH] {
+            let c = call(kind, 8);
+
+            let (_, rows) = table(&c, &softmax, 7).unwrap();
+
+            for i in [0_usize, 255, 2307, 65535] {
+                let point: Vec<E> = (0..16)
+                    .rev()
+                    .map(|b| if (i >> b) & 1 == 0 { E::ZERO } else { E::ONE })
+                    .collect();
+
+                assert_eq!(
+                    checked_table_mle(&rows, &point).unwrap(),
+                    base(rows[i]).unwrap(),
+                );
+            }
+        }
     }
 }
