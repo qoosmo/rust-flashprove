@@ -127,3 +127,4 @@ pub mod model_access;
 pub mod model_plan;
 pub mod model_line;
 pub mod model_norm;
+pub mod weight_layout;
