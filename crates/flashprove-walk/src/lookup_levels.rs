@@ -526,6 +526,35 @@ pub fn run(
         stack_masks.constant
     );
 
+    let model_plan = flashprove_iop::model_plan::ModelPlan::reference(policy, 0)?;
+
+    let bindings =
+        crate::model_panel_bindings::run(&model_plan, &placed, &join, &tokens, &stack, &panels)?;
+
+    let a_masks = bindings.a.materialize_masks(&state.slots)?;
+
+    let b_masks = bindings.b.materialize_masks(&state.slots)?;
+
+    println!(
+        "MODEL_ENDPOINT_A array_terms={} mask_terms={} constant={:?}",
+        bindings.a.entries.len(),
+        a_masks.coefficients.len(),
+        a_masks.constant
+    );
+
+    println!(
+        "MODEL_ENDPOINT_B array_terms={} mask_terms={} constant={:?}",
+        bindings.b.entries.len(),
+        b_masks.coefficients.len(),
+        b_masks.constant
+    );
+
+    println!(
+        "MODEL_ENDPOINT_BINDINGS_READY equations=2 stack_equation=1 next_round={} next_slot={}",
+        state.at + 1,
+        state.next_slot
+    );
+
     let pending = state.slots.materialize(&leaves.pending_leaf.mask_part)?;
 
     println!(

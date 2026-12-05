@@ -1183,3 +1183,4 @@ pub mod model_lines;
 pub mod model_token;
 pub mod model_stack;
 pub mod model_panels;
+pub mod model_panel_bindings;
