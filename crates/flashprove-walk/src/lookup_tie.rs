@@ -313,6 +313,47 @@ pub fn inspect(
         "LKP_TIE_SCOPE=REAL_TRANSCRIPT_NATIVE_DIRECT_ARITHMETIC_COMPARISON_NOT_CPP_DIFFERENTIAL_OR_VERDICT"
     );
 
+    // Cross-check the generalized root-tie kernel
+    // against the established G0 implementation.
+    let generic = reconstruct_root_ties(proof, chain, 4, 8191, 32, padding)?;
+
+    if generic.next_slot != slot
+        || generic.next_index != at
+        || generic.key_root != 4
+        || generic.plane_roots != plane_roots
+        || generic.equations.len() != equations.len()
+    {
+        return Err("ROOT TIES: G0 inventory regression".into());
+    }
+
+    for (j, (old, new)) in equations.iter().zip(&generic.equations).enumerate() {
+        let a = slots.materialize(old)?;
+        let b = generic.slots.materialize(new)?;
+
+        if a.constant != b.constant || a.coefficients != b.coefficients {
+            return Err(format!("ROOT TIES: G0 coefficient mismatch at {j}"));
+        }
+    }
+
+    for bad_roots in [0, 1, 3, 31] {
+        if reconstruct_root_ties(proof, chain, 4, 8191, bad_roots, padding).is_ok() {
+            return Err("ROOT TIES: invalid geometry accepted".into());
+        }
+    }
+
+    if reconstruct_root_ties(proof, chain, 4, 186, 32, padding).is_ok() {
+        return Err("ROOT TIES: insufficient capacity accepted".into());
+    }
+
+    if reconstruct_root_ties(proof, chain, chain.rounds.len(), 8191, 32, padding).is_ok() {
+        return Err("ROOT TIES: truncated transcript accepted".into());
+    }
+
+    println!("GENERIC_ROOT_TIES_G0_EXACT=31/31");
+    println!("GENERIC_ROOT_TIES_ROOTS=32");
+    println!("GENERIC_ROOT_TIES_SLOTS=187");
+    println!("GENERIC_ROOT_TIES_NEGATIVES=PASS");
+
     crate::lookup_levels::run(
         proof,
         chain,
@@ -329,4 +370,211 @@ pub fn inspect(
         request,
         statement,
     )
+}
+
+/// Reconstructed root ties of one lookup forest.
+///
+/// The public padding factor and the number of roots
+/// must be derived from the caller's public geometry.
+///
+/// No relation here is independently discharged.
+pub struct RootTies {
+    pub slots: HiddenSlots,
+    pub equations: Vec<Affine>,
+    pub key_root: u32,
+    pub plane_roots: Vec<u32>,
+    pub next_slot: u32,
+    pub next_index: usize,
+}
+
+pub fn reconstruct_root_ties(
+    proof: &[u8],
+    chain: &ChainWalk,
+    at: usize,
+    capacity: usize,
+    roots: usize,
+    padding: E,
+) -> Result<RootTies, String> {
+    if roots < 2 || !roots.is_power_of_two() {
+        return Err("ROOT TIES: invalid root inventory".into());
+    }
+
+    let expected_slots = roots
+        .checked_sub(1)
+        .and_then(|n| n.checked_mul(6))
+        .and_then(|n| n.checked_add(1))
+        .ok_or("ROOT TIES: slot count overflow")?;
+
+    if expected_slots > capacity || expected_slots > u32::MAX as usize {
+        return Err("ROOT TIES: insufficient mask capacity".into());
+    }
+
+    let relations = roots - 1;
+
+    let expected_end = relations
+        .checked_mul(3)
+        .and_then(|n| n.checked_add(at))
+        .ok_or("ROOT TIES: transcript overflow")?;
+
+    if expected_end > chain.rounds.len() {
+        return Err("ROOT TIES: truncated transcript".into());
+    }
+
+    let mut slots = HiddenSlots::new(capacity);
+    let mut equations = Vec::with_capacity(relations);
+    let mut plane_roots = Vec::with_capacity(roots);
+
+    let mut factors = BTreeMap::<u32, E>::new();
+
+    let mut cursor = at;
+    let mut first_slot = 0_u32;
+
+    let mut previous = None;
+
+    for j in 0..relations {
+        let start = match previous {
+            Some(id) => Affine::slot(id),
+            None => Affine::constant(E::ZERO),
+        };
+
+        let shown = if j == 0 { 3 } else { 2 };
+
+        let target = slots.public_part(&start)?;
+
+        let mu = decode(round_message(
+            proof,
+            chain,
+            cursor,
+            "PSC epsilon",
+            RoundKind::Epsilon,
+            1,
+        )?)?[0];
+
+        let q = decode(round_message(
+            proof,
+            chain,
+            cursor + 1,
+            "PSC Y",
+            RoundKind::Algebraic,
+            3,
+        )?)?;
+
+        let ends = decode(round_message(
+            proof,
+            chain,
+            cursor + 2,
+            "PSC values",
+            RoundKind::Empty,
+            shown,
+        )?)?;
+
+        let eps = draw(chain, cursor, false)?;
+        let beta = draw(chain, cursor + 1, true)?;
+
+        if beta == E::ZERO {
+            return Err("ROOT TIES: zero beta".into());
+        }
+
+        // Independent evaluation of the Y polynomial.
+        let q0 = mu + eps * target;
+
+        let running = ((q[2] * beta + q[1]) * beta + q[0]) * beta + q0;
+
+        let endpoint = |v: &[E]| -> E {
+            if j == 0 {
+                v[0] - padding * v[1] * v[1] * v[2]
+            } else {
+                v[0] * v[0] * v[1]
+            }
+        };
+
+        let expected_constant = eps * endpoint(&ends) - running;
+
+        let mut channel = PscChannel::new(proof, chain, cursor)?;
+
+        let reduction = psc::reduce(&mut channel, &[], target, shown, 3, 0, |_, values| {
+            Ok(vec![endpoint(values)])
+        })?;
+
+        if reduction.ends != ends
+            || reduction.end_mask_factor != Some(beta)
+            || reduction.fresh_hp.len() != 4
+        {
+            return Err("ROOT TIES: PSC output mismatch".into());
+        }
+
+        let (row, next) = reduce_mask_only(&mut slots, first_slot, &start, &reduction)?;
+
+        let actual = slots.materialize(&row)?;
+
+        let mut expected = BTreeMap::new();
+
+        if let Some(id) = previous {
+            let factor = factors
+                .get(&id)
+                .ok_or("ROOT TIES: missing previous factor")?;
+
+            let c = eps * *factor;
+
+            if c != E::ZERO {
+                expected.insert(id, c);
+            }
+        }
+
+        let mut power = E::ONE;
+
+        for i in 0..4 {
+            expected.insert(first_slot + i, power);
+            power *= beta;
+        }
+
+        if actual.constant != expected_constant || actual.coefficients != expected {
+            return Err(format!("ROOT TIES: independent arithmetic mismatch at {j}"));
+        }
+
+        let end_first = first_slot + 4;
+
+        let (new_previous, plane_root) = if j == 0 {
+            (end_first + 1, end_first + 2)
+        } else {
+            (end_first, end_first + 1)
+        };
+
+        factors.insert(new_previous, beta);
+        factors.insert(plane_root, beta);
+
+        previous = Some(new_previous);
+
+        plane_roots.push(plane_root);
+
+        equations.push(row);
+
+        if next != first_slot + 4 + shown as u32 || channel.next_index() != cursor + 3 {
+            return Err("ROOT TIES: local accounting mismatch".into());
+        }
+
+        first_slot = next;
+        cursor = channel.next_index();
+    }
+
+    plane_roots.push(previous.ok_or("ROOT TIES: missing final root")?);
+
+    if plane_roots.len() != roots
+        || equations.len() != relations
+        || first_slot as usize != expected_slots
+        || cursor != expected_end
+    {
+        return Err("ROOT TIES: final accounting mismatch".into());
+    }
+
+    slots.require_initialized(expected_slots)?;
+
+    Ok(RootTies {
+        slots,
+        equations,
+        key_root: 4,
+        plane_roots,
+        next_slot: first_slot,
+        next_index: cursor,
+    })
 }
