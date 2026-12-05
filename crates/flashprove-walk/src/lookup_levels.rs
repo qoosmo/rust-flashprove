@@ -485,6 +485,24 @@ pub fn run(
 
     println!("MODEL_JOIN_SCOPE=ALL_LINES_RECONSTRUCTED_TOKEN_AND_STACK_PENDING");
 
+    let tokens = crate::model_token::run(proof, chain, &mut state, &key.rho)?;
+
+    // JF also subtracts the starting claim
+    // of TSC(zt).
+    partial_join
+        .hidden
+        .add_scaled(&Affine::slot(tokens.tt.claim_slot), E::ZERO - E::ONE);
+
+    println!(
+        "MODEL_STACK_INPUT_READY next_slot={} next_round={} join_array_terms={} kt_slots={}",
+        state.next_slot,
+        state.at + 1,
+        partial_join.entries.len(),
+        tokens.kt.slots.len()
+    );
+
+    println!("MODEL_TOKEN_SCOPE=PSC_RECONSTRUCTION_NORM_BINDINGS_AND_STACK_PENDING");
+
     let pending = state.slots.materialize(&leaves.pending_leaf.mask_part)?;
 
     println!(
