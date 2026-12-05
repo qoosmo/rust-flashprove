@@ -131,3 +131,5 @@ pub mod weight_layout;
 pub mod smallness;
 pub mod smallness_ties;
 pub mod smallness_reads;
+
+pub mod attention_sc;
