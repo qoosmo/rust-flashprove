@@ -31,6 +31,7 @@ pub mod ext;
 pub mod fold;
 pub mod foldeq;
 pub mod laid;
+pub mod laid_tensor;
 pub mod lin;
 pub mod mask;
 pub mod psc;
