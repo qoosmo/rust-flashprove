@@ -112,6 +112,79 @@ impl Rope {
     }
 }
 
+/// Reconstruct the public table and compare its
+/// digest against all eight statement words.
+pub fn verify_rope_digest(policy: &[u8], rope: &Rope) -> Result<[u32; 8], String> {
+    let text = std::str::from_utf8(policy).map_err(|_| "ROPE_HASH: policy encoding")?;
+
+    let mut expected = [None; 8];
+
+    for line in text.lines() {
+        let mut w = line.split_whitespace();
+
+        let Some(key) = w.next() else {
+            continue;
+        };
+
+        let Some(suffix) = key.strip_prefix("trope") else {
+            continue;
+        };
+
+        let j = suffix
+            .parse::<usize>()
+            .map_err(|_| "ROPE_HASH: digest index")?;
+
+        if j >= 8 {
+            return Err("ROPE_HASH: digest index bounds".into());
+        }
+
+        let x = w
+            .next()
+            .ok_or("ROPE_HASH: missing word")?
+            .parse::<u32>()
+            .map_err(|_| "ROPE_HASH: invalid word")?;
+
+        if expected[j].replace(x).is_some() || w.next().is_some() {
+            return Err("ROPE_HASH: duplicate or malformed word".into());
+        }
+    }
+
+    let mut target = [0_u32; 8];
+
+    for (i, x) in expected.into_iter().enumerate() {
+        target[i] = x.ok_or("ROPE_HASH: incomplete public digest")?;
+    }
+
+    let mut words = Vec::with_capacity(8192);
+
+    for sine in [false, true] {
+        for t in 0..64 {
+            for i in 0..rope.dh / 2 {
+                let x = rope.entry(true, t, i, sine)?;
+
+                words.push(u32::try_from(x + 4096).map_err(|_| "ROPE_HASH: coefficient bounds")?);
+            }
+        }
+    }
+
+    if words.len() != 8192 {
+        return Err("ROPE_HASH: table length".into());
+    }
+
+    let actual = flashprove_transcript::earlier_hash::digest(72, &words)?;
+
+    println!("MODEL_ROPE_DIGEST_EXPECTED={target:?}");
+    println!("MODEL_ROPE_DIGEST_ACTUAL={actual:?}");
+
+    if actual != target {
+        return Err("ROPE_HASH: public digest mismatch".into());
+    }
+
+    println!("MODEL_ROPE_DIGEST_OK domain=72 words=8192 bytes=32768 digest_words=8");
+
+    Ok(actual)
+}
+
 pub fn kap(rope: &Rope, enabled: bool, et: &[E], lfc: &[E]) -> Result<Vec<E>, String> {
     if et.len() != 64 || lfc.len() != rope.dh {
         return Err("ROPE: factor geometry".into());
@@ -280,6 +353,7 @@ pub fn run(inputs: DenseInputs<'_>, projection: &mut ProjectionClaims) -> Result
     }
 
     let rope = Rope::from_policy(policy)?;
+    verify_rope_digest(policy, &rope)?;
     let (ah, lfc) = heads(placed, join)?;
 
     let et = eq_table(&tokens.tt.point)?;
@@ -353,7 +427,7 @@ pub fn run(inputs: DenseInputs<'_>, projection: &mut ProjectionClaims) -> Result
         nonzero
     );
 
-    println!("MODEL_GAMMA_SCOPE=PARTIAL_EMBEDDING_AND_ROPE_DIGEST_PENDING");
+    println!("MODEL_GAMMA_SCOPE=PARTIAL_EMBEDDING_PENDING_ROPE_DIGEST_MATCHED");
 
     Ok(())
 }
@@ -423,6 +497,52 @@ mod tests {
         ] {
             assert!(Rope::from_policy(p).is_err());
         }
+    }
+
+    #[test]
+    fn exact_public_rope_digest_and_mutations() {
+        let policy = b"theta0_lo 10000\n\
+                       theta0_hi 0\n\
+                       cs 12\n\
+                       dh 128\n\
+                       trope0 2232934348\n\
+                       trope1 2156588140\n\
+                       trope2 3599599331\n\
+                       trope3 498649753\n\
+                       trope4 3675316650\n\
+                       trope5 2999201840\n\
+                       trope6 1537898906\n\
+                       trope7 2900737701\n";
+
+        let r = Rope::from_policy(policy).unwrap();
+
+        let expected = [
+            2232934348, 2156588140, 3599599331, 498649753, 3675316650, 2999201840, 1537898906,
+            2900737701,
+        ];
+
+        assert_eq!(verify_rope_digest(policy, &r).unwrap(), expected);
+
+        let text = std::str::from_utf8(policy).unwrap();
+
+        for (i, word) in expected.iter().enumerate() {
+            let mutated = text.replace(
+                &format!("trope{i} {word}"),
+                &format!("trope{i} {}", word ^ 1),
+            );
+
+            assert_eq!(
+                verify_rope_digest(mutated.as_bytes(), &r).unwrap_err(),
+                "ROPE_HASH: public digest mismatch"
+            );
+        }
+
+        let wrong_rope = Rope { theta0: 10001, ..r };
+
+        assert_eq!(
+            verify_rope_digest(policy, &wrong_rope).unwrap_err(),
+            "ROPE_HASH: public digest mismatch"
+        );
     }
 
     #[test]

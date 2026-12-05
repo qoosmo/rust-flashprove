@@ -339,3 +339,5 @@ impl Draw {
 
 #[cfg(test)]
 mod tests;
+
+pub mod earlier_hash;
