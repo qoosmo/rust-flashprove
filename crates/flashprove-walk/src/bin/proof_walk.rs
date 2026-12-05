@@ -346,6 +346,15 @@ fn run(args: &[String]) -> Result<(), String> {
             maxima.values.scores.attention.lookup.state.equations.len(),
             maxima.values.scores.attention.lookup.state.at + 1,
         );
+
+        let reads = flashprove_walk::attention_reads::run(maxima)?;
+
+        println!(
+            "A0_READ_HANDOFF families={} slots={} next_round={}",
+            reads.families.len(),
+            reads.maxima.values.scores.attention.lookup.state.next_slot,
+            reads.maxima.values.scores.attention.lookup.state.at + 1,
+        );
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {
