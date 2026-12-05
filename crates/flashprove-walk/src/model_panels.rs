@@ -243,11 +243,17 @@ fn build(
                 }
 
                 "DD" | "MR" => {
-                    let w = seg
-                        .positions
-                        .iter()
-                        .map(|&j| ej[j])
-                        .fold(E::ZERO, |a, b| a + b);
+                    // Upstream: DD uses sumE(ew),
+                    // whereas MR uses ew[0].
+                    let w = if sn == "MR" {
+                        let j = *seg.positions.first().ok_or("PANEL: empty MR segment")?;
+                        ej[j]
+                    } else {
+                        seg.positions
+                            .iter()
+                            .map(|&j| ej[j])
+                            .fold(E::ZERO, |a, b| a + b)
+                    };
 
                     b.push(
                         panel(sn, q, 1, moe.clone(), 4, vec![el[1] * w, el[3] * w]),

@@ -163,14 +163,16 @@ pub fn digit_bindings(
         return Err("SMALLNESS_CLAIMS: binding geometry".into());
     }
 
-    // One high-order call-selection coordinate,
-    // followed by seven combination-row bits
-    // and sixteen digit-column bits.
+    // Upstream forest coordinate order:
+    // key coordinates followed by tree coordinates.
     let z = &forest.key.rho;
-    let select = z[0];
+    // Upstream forest point: (zx | zy).
+    // For this forest, zx has 23 coordinates
+    // and zy contains the call-selection bit.
+    let select = z[23];
 
-    let row = eq_table(&z[1..8])?;
-    let col = eq_table(&z[8..])?;
+    let row = eq_table(&z[..7])?;
+    let col = eq_table(&z[7..23])?;
 
     let mut join = Affine::constant(forest.alpha - select * forest.theta);
 
