@@ -1204,3 +1204,5 @@ pub mod attention_lookup;
 pub mod attention_scores;
 
 pub mod attention_values;
+
+pub mod attention_maxima;
