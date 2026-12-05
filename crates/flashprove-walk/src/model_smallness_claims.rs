@@ -1,0 +1,410 @@
+//! Actual smallness equations for the first G0 segment.
+//!
+//! Upstream:
+//! vf_layers_plan.inc: nLin, nX4
+//! vf_smallness_packing.h: RADB
+//! vf_smallness_test.h: linJoin9, linBits9
+//! vf_smallness_test_members.inc: objectsF
+//!
+//! These are factorized committed-array equations.
+//! Matrix ties already include their final powers
+//! of the segment batching challenge.
+
+use flashprove_field::{Ext3 as E, Fp};
+use flashprove_iop::hidden::Affine;
+use flashprove_iop::lookup_tables::eq_table;
+use flashprove_iop::model_plan::ModelPlan;
+use flashprove_iop::smallness_ties::MatrixTie;
+
+use crate::lookup_levels::{draw_point, LookupState};
+use crate::model_smallness::SmallnessState;
+use crate::model_smallness_forest::DigitForest;
+use crate::ChainWalk;
+
+fn e(n: u64) -> E {
+    E::from_base(Fp::from_canonical(n).unwrap())
+}
+
+#[derive(Debug)]
+pub struct ClaimPlan {
+    pub ordinary: usize,
+    pub forest: usize,
+    pub bindings: usize,
+    pub ties: usize,
+    pub reads: usize,
+    pub total: usize,
+}
+
+impl ClaimPlan {
+    pub fn reference(
+        model: &ModelPlan,
+        small: &SmallnessState,
+        forest: &DigitForest,
+    ) -> Result<Self, String> {
+        let mut reads = 0_usize;
+
+        // Each table's length divided by the
+        // physical matrix width gives the total
+        // number of its row-segment reads.
+        //
+        // For af this includes every part.
+        for name in &model.order {
+            let table = model.table(name)?;
+
+            let k = if name.starts_with("af@") {
+                model.matrices[0].columns
+            } else if name.starts_with("ad@") {
+                model.matrices[1].columns
+            } else if name.starts_with("ar@") {
+                model.matrices[2].columns
+            } else if name.starts_with("qa@") {
+                model.matrices[3].columns
+            } else if name.starts_with("xbI@") || name.starts_with("xbO@") {
+                model.border.columns
+            } else if name == "b-bits-0" || name == "b-bits-1" || name == "b-pin" {
+                2048
+            } else {
+                return Err(format!("SMALLNESS_CLAIMS: unknown table {name}"));
+            };
+
+            if k == 0 || table.len % k != 0 {
+                return Err(format!("SMALLNESS_CLAIMS: read shape {name}"));
+            }
+
+            let n = (table.len / k) as usize;
+
+            reads += n;
+
+            println!(
+                "MODEL_SMALLNESS_READ_PLAN name={} entries={} columns={} reads={}",
+                name, table.len, k, n
+            );
+        }
+
+        // vf_layers_plan.inc, lin:
+        //
+        // Main forest: 75
+        // Norm product and two bindings: 3
+        // Norm TSC: 2
+        // Per instance:
+        //   shown reads: 4
+        //   carries: 9
+        //   ledger: 8
+        //   instances: 8
+        // Second TSC shown reads: 18
+        // Dense gated: 3
+        // Routed gated: 3
+        // Selectors: 2
+        // Main multiplicity planes: 3
+        // Embedding stream: 1
+        // Stack and endpoints: 3
+        // Weight merge: 1
+        let ordinary = 75 + 3 + 2 + (4 + 9 + 8) * 8 + 18 + 3 + 3 + 2 + 3 + 1 + 3 + 1;
+
+        let forest = forest.geometry.equations();
+        let bindings = 4;
+        let ties = small.plan.matrices.len();
+
+        let total = ordinary + forest + bindings + ties + reads;
+
+        if ordinary != 282 || forest != 67 || ties != 9 || reads != 1187 || total != 1549 {
+            return Err(format!(
+                "SMALLNESS_CLAIMS: planned counts ordinary={ordinary} forest={forest} ties={ties} reads={reads} total={total}"
+            ));
+        }
+
+        Ok(Self {
+            ordinary,
+            forest,
+            bindings,
+            ties,
+            reads,
+            total,
+        })
+    }
+}
+
+/// A logical factorized term on a physical
+/// committed matrix, before oracle placement.
+#[derive(Debug)]
+pub struct ArrayTerm {
+    pub array: &'static str,
+    pub first_column: usize,
+    pub rows: Vec<E>,
+    pub columns: Vec<E>,
+    pub scale: E,
+}
+
+#[derive(Debug)]
+pub struct ArrayEquation {
+    pub name: &'static str,
+    pub affine: Affine,
+    pub terms: Vec<ArrayTerm>,
+}
+
+pub struct SmallnessClaims {
+    pub chi: E,
+    pub plan: ClaimPlan,
+    pub bindings: Vec<ArrayEquation>,
+    pub ties: Vec<MatrixTie>,
+}
+
+pub fn digit_bindings(
+    forest: &DigitForest,
+    rows: usize,
+    tau: usize,
+) -> Result<Vec<ArrayEquation>, String> {
+    if rows != 65536
+        || tau != 128
+        || forest.key.rho.len() != 24
+        || forest.leaves.pending_leaf.point.len() != 16
+        || forest.leaves.bit_point.len() != 16
+    {
+        return Err("SMALLNESS_CLAIMS: binding geometry".into());
+    }
+
+    // One high-order call-selection coordinate,
+    // followed by seven combination-row bits
+    // and sixteen digit-column bits.
+    let z = &forest.key.rho;
+    let select = z[0];
+
+    let row = eq_table(&z[1..8])?;
+    let col = eq_table(&z[8..])?;
+
+    let mut join = Affine::constant(forest.alpha - select * forest.theta);
+
+    join.add_scaled(&forest.key.claim, E::ZERO - E::ONE);
+
+    let mut out = vec![ArrayEquation {
+        name: "ZZ join",
+        affine: join,
+        terms: vec![
+            ArrayTerm {
+                array: "ZZ",
+                first_column: 0,
+                rows: row.clone(),
+                columns: col.clone(),
+                scale: select - E::ONE,
+            },
+            ArrayTerm {
+                array: "ZZ",
+                first_column: rows,
+                rows: row,
+                columns: col,
+                scale: E::ZERO - select,
+            },
+        ],
+    }];
+
+    // Follow linBits9's physical point split:
+    // first five coordinates on BZ rows,
+    // remaining eleven on BZ columns.
+    let p = &forest.leaves.pending_leaf.point;
+
+    out.push(ArrayEquation {
+        name: "BZ leaves",
+        affine: forest.leaves.pending_leaf.mask_part.clone(),
+        terms: vec![ArrayTerm {
+            array: "BZ",
+            first_column: 0,
+            rows: eq_table(&p[..5])?,
+            columns: eq_table(&p[5..])?,
+            scale: forest.bit_coefficient,
+        }],
+    });
+
+    let p = &forest.leaves.bit_point;
+
+    out.push(ArrayEquation {
+        name: "BZ bits",
+        affine: Affine::slot(forest.leaves.bit_slot),
+        terms: vec![ArrayTerm {
+            array: "BZ",
+            first_column: 0,
+            rows: eq_table(&p[..5])?,
+            columns: eq_table(&p[5..])?,
+            scale: E::ZERO - E::ONE,
+        }],
+    });
+
+    out.push(ArrayEquation {
+        name: "BZ count",
+        affine: Affine::constant(E::ZERO - e(1_u64 << 24)),
+        terms: vec![ArrayTerm {
+            array: "BZ",
+            first_column: 0,
+            rows: vec![E::ONE; 32],
+            columns: (0..2048).map(|x| e(1_u64 << (x & 31))).collect(),
+            scale: E::ONE,
+        }],
+    });
+
+    Ok(out)
+}
+
+pub fn run(
+    chain: &ChainWalk,
+    state: &mut LookupState,
+    model: &ModelPlan,
+    small: &SmallnessState,
+    forest: &DigitForest,
+) -> Result<SmallnessClaims, String> {
+    if state.at != 1652 || state.next_slot != 3204 {
+        return Err("SMALLNESS_CLAIMS: transcript boundary".into());
+    }
+
+    let plan = ClaimPlan::reference(model, small, forest)?;
+
+    let chi = draw_point(chain, state.at, "BAT-sigma", 1)?[0];
+
+    if chi == E::ZERO {
+        return Err("SMALLNESS_CLAIMS: zero batching challenge".into());
+    }
+
+    state.at += 1;
+
+    let next = chain
+        .rounds
+        .get(state.at)
+        .ok_or("SMALLNESS_CLAIMS: missing REQ batch")?;
+
+    if next.name != "BAT" || next.message_bytes != 0 {
+        return Err("SMALLNESS_CLAIMS: missing REQ batch boundary".into());
+    }
+
+    println!(
+        "MODEL_SEGMENT_BATCH_OK round=1653 slots=3204 claims={} reads={} chi={chi:?}",
+        plan.total, plan.reads
+    );
+
+    let bindings = digit_bindings(forest, small.plan.matrix_rows, small.plan.tau)?;
+
+    let mut array_terms = 0_usize;
+
+    for b in &bindings {
+        let masks = state.slots.materialize(&b.affine)?;
+
+        for t in &b.terms {
+            array_terms += 1;
+
+            println!(
+                "MODEL_SMALLNESS_ARRAY name={} array={} first_column={} rows={} columns={}",
+                b.name,
+                t.array,
+                t.first_column,
+                t.rows.len(),
+                t.columns.len(),
+            );
+        }
+
+        println!(
+            "MODEL_SMALLNESS_BINDING name={} terms={} mask_terms={} constant={:?}",
+            b.name,
+            b.terms.len(),
+            masks.coefficients.len(),
+            masks.constant
+        );
+    }
+
+    let radix = e(1_u64 << 20);
+
+    let mut ties = Vec::new();
+
+    let mut digit_cells = 0_usize;
+    let mut symbol_columns = 0_usize;
+    let mut packed_rows = 0_usize;
+
+    for mu in 0..small.plan.matrices.len() {
+        let tie = MatrixTie::build(&small.plan, mu, &small.trits, chi, radix, plan.total)?;
+
+        digit_cells += tie.low_weights.len();
+        symbol_columns += tie.symbol_columns.len();
+        packed_rows += tie.symbol_rows.len();
+
+        println!(
+            "MODEL_SMALLNESS_TIE matrix={} name={} exponent={} zz_first={} digit_columns={} packed_rows={} symbol_columns={} constant={:?}",
+            mu,
+            small.names[mu],
+            tie.first_exponent,
+            tie.zz_first,
+            tie.low_weights.len(),
+            tie.symbol_rows.len(),
+            tie.symbol_columns.len(),
+            tie.constant
+        );
+
+        ties.push(tie);
+    }
+
+    if digit_cells != 65536
+        || symbol_columns != 3099
+        || packed_rows != 21849
+        || bindings.len() != 4
+        || array_terms != 5
+    {
+        return Err(format!(
+            "SMALLNESS_CLAIMS: physical dimensions digits={digit_cells} columns={symbol_columns} packed_rows={packed_rows}"
+        ));
+    }
+
+    println!(
+        "MODEL_SMALLNESS_TIES_OK matrices=9 radix=1048576 digit_cells={} packed_rows={} symbol_columns={}",
+        digit_cells,packed_rows,symbol_columns
+    );
+
+    println!("MODEL_SMALLNESS_BINDINGS_OK equations=4 array_terms=5");
+
+    println!(
+        "MODEL_SMALLNESS_CLAIMS_SCOPE=TIES_PREBATCHED_BINDINGS_UNBATCHED_ORACLE_PLACEMENT_PENDING"
+    );
+
+    Ok(SmallnessClaims {
+        chi,
+        plan,
+        bindings,
+        ties,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_packing_radix() {
+        let b = 1_u128 << 20;
+        let beta = 1_u128 << 17;
+        let p = (1_u128 << 64) - (1_u128 << 32) + 1;
+
+        assert!(b >= 4 * beta - 1);
+        assert!((4 * beta - 2) * (1 + b + b * b) < p);
+    }
+
+    #[test]
+    fn exact_packed_row_count() {
+        let rows = [8192_usize, 8192, 8192, 4096, 4096, 8192, 8192, 8192, 8192];
+
+        assert_eq!(rows.iter().sum::<usize>(), 65536);
+
+        assert_eq!(rows.iter().map(|r| r.div_ceil(3)).sum::<usize>(), 21849);
+    }
+
+    #[test]
+    fn exact_reference_claim_count() {
+        let reads = 480 + 32 + 160 + 128 + 256 + 128 + 3;
+
+        let ordinary = 75 + 3 + 2 + 21 * 8 + 18 + 3 + 3 + 2 + 3 + 1 + 3 + 1;
+
+        assert_eq!(reads, 1187);
+        assert_eq!(ordinary, 282);
+        assert_eq!(ordinary + 67 + 4 + 9 + reads, 1549);
+    }
+
+    #[test]
+    fn digit_join_call_partition() {
+        let z = e(17);
+
+        assert_eq!((z - E::ONE) + (E::ZERO - z), E::ZERO - E::ONE);
+    }
+}

@@ -1193,3 +1193,4 @@ pub mod model_embedding;
 pub mod model_weight_pending;
 pub mod model_smallness;
 pub mod model_smallness_forest;
+pub mod model_smallness_claims;

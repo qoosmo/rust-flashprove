@@ -701,6 +701,22 @@ pub fn run(
         state.next_slot
     );
 
+    let smallness_claims = crate::model_smallness_claims::run(
+        chain,
+        &mut state,
+        &model_plan,
+        &smallness,
+        &digit_forest,
+    )?;
+
+    println!(
+        "MODEL_SMALLNESS_CLAIMS_READY ties={} bindings={} planned_claims={} next_round={}",
+        smallness_claims.ties.len(),
+        smallness_claims.bindings.len(),
+        smallness_claims.plan.total,
+        state.at + 1
+    );
+
     let pending = state.slots.materialize(&leaves.pending_leaf.mask_part)?;
 
     println!(
