@@ -1198,3 +1198,5 @@ pub mod model_smallness_reads;
 pub mod model_segment_batch;
 
 pub mod model_physical_req;
+
+pub mod attention_lookup;

@@ -296,6 +296,18 @@ fn run(args: &[String]) -> Result<(), String> {
             "G1_START_HANDOFF group={} carrying={} fresh={} next_round={}",
             g1.group, g1.carrying, g1.fresh_mask, g1.next_round,
         );
+
+        let attention =
+            flashprove_walk::attention_lookup::run(&proof, first, &policy, g1.next_round)?;
+
+        println!(
+            "A0_LOOKUP_HANDOFF slots={} equations={} next_round={} key_bits={} table_bits={}",
+            attention.state.next_slot,
+            attention.state.equations.len(),
+            attention.state.at + 1,
+            attention.key.rho.len(),
+            attention.table.rho.len(),
+        );
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {
