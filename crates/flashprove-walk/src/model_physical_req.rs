@@ -223,6 +223,164 @@ pub fn append_digit_bindings(
     Ok(())
 }
 
+const ZZ_HALF: usize = 65536;
+const ZZ_COLS: usize = 2 * ZZ_HALF;
+const ZZ_ROWS: usize = 128;
+
+/// Accumulate one already-batched low/high digit
+/// window into the corresponding ZZ columns.
+fn add_digit_window(
+    columns: &mut [E],
+    half: usize,
+    first: usize,
+    low: &[E],
+    high: &[E],
+) -> Result<(), &'static str> {
+    if half.checked_mul(2) != Some(columns.len()) || low.is_empty() || low.len() != high.len() {
+        return Err("MODEL PHYSICAL: digit window shape");
+    }
+
+    let end = first
+        .checked_add(low.len())
+        .ok_or("MODEL PHYSICAL: digit window overflow")?;
+
+    if end > half {
+        return Err("MODEL PHYSICAL: digit window bounds");
+    }
+
+    for (i, (&a, &b)) in low.iter().zip(high).enumerate() {
+        columns[first + i] += a;
+        columns[half + first + i] += b;
+    }
+
+    Ok(())
+}
+
+/// Construct a ZZ virtual row whose coefficients
+/// already include their full batching powers.
+fn zz_virtual_row(
+    born: usize,
+    combination: &[E],
+    columns: Vec<E>,
+) -> Result<ReqTerm, &'static str> {
+    if combination.len() != ZZ_ROWS || columns.len() != ZZ_COLS {
+        return Err("MODEL PHYSICAL: ZZ virtual row shape");
+    }
+
+    let (scale, on_rows) = factor_rows(combination)?;
+
+    Ok(ReqTerm {
+        born,
+        array: "ZZ".into(),
+        scale,
+        on_rows,
+        on_columns: IndexWeights::written(columns),
+    })
+}
+
+/// Append the ZZ sides of the nine matrix ties
+/// and all 1187 functional reads.
+///
+/// The U3 sides of the reads are already present
+/// in the logical Batch. The symbol-tree sides
+/// of the matrix ties remain to be appended.
+///
+/// Never apply another ordinary claim power here.
+pub fn append_smallness_zz(
+    equation: &mut ReqEquation,
+    ties: &[flashprove_iop::smallness_ties::MatrixTie],
+    reads: &flashprove_iop::smallness_reads::Reads,
+    born: usize,
+) -> Result<(), &'static str> {
+    if ties.len() != 9
+        || reads.rows.len() != 1187
+        || reads.covered_entries != 167328
+        || reads.combination_weights.len() != ZZ_ROWS
+    {
+        return Err("MODEL PHYSICAL: smallness inventory");
+    }
+
+    let combination = &reads.combination_weights;
+
+    let mut tie_columns = vec![E::ZERO; ZZ_COLS];
+    let mut read_columns = vec![E::ZERO; ZZ_COLS];
+
+    let mut next = 0_usize;
+
+    for (mu, tie) in ties.iter().enumerate() {
+        if tie.matrix != mu || tie.zz_first != next || &tie.combination_weights != combination {
+            return Err("MODEL PHYSICAL: matrix tie order");
+        }
+
+        add_digit_window(
+            &mut tie_columns,
+            ZZ_HALF,
+            tie.zz_first,
+            &tie.low_weights,
+            &tie.high_weights,
+        )?;
+
+        next = next
+            .checked_add(tie.low_weights.len())
+            .ok_or("MODEL PHYSICAL: tie length overflow")?;
+    }
+
+    if next != ZZ_HALF {
+        return Err("MODEL PHYSICAL: incomplete tie coverage");
+    }
+
+    let mut previous_exponent = None;
+
+    for read in &reads.rows {
+        if let Some(previous) = previous_exponent {
+            if previous + ZZ_ROWS != read.exponent {
+                return Err("MODEL PHYSICAL: read exponent order");
+            }
+        }
+
+        previous_exponent = Some(read.exponent);
+
+        let tie = ties
+            .get(read.matrix)
+            .ok_or("MODEL PHYSICAL: read matrix bounds")?;
+
+        let end = read
+            .zz_first
+            .checked_add(read.zz_low.len())
+            .ok_or("MODEL PHYSICAL: read window overflow")?;
+
+        let matrix_end = tie
+            .zz_first
+            .checked_add(tie.low_weights.len())
+            .ok_or("MODEL PHYSICAL: matrix window overflow")?;
+
+        if read.zz_first < tie.zz_first || end > matrix_end {
+            return Err("MODEL PHYSICAL: read outside matrix");
+        }
+
+        add_digit_window(
+            &mut read_columns,
+            ZZ_HALF,
+            read.zz_first,
+            &read.zz_low,
+            &read.zz_high,
+        )?;
+    }
+
+    if previous_exponent.and_then(|x| x.checked_add(ZZ_ROWS)) != Some(reads.next_exponent) {
+        return Err("MODEL PHYSICAL: final read exponent");
+    }
+
+    // Transactional assembly.
+    let tie_term = zz_virtual_row(born, combination, tie_columns)?;
+
+    let read_term = zz_virtual_row(born, combination, read_columns)?;
+
+    equation.terms.extend([tie_term, read_term]);
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,5 +566,94 @@ mod tests {
         t.array = "UNKNOWN";
 
         assert!(digit_term(&t, 0, E::ONE).is_err());
+    }
+
+    #[test]
+    fn exact_low_high_windows() {
+        let mut c = vec![E::ZERO; 8];
+
+        add_digit_window(&mut c, 4, 1, &[e(2), e(3)], &[e(5), e(7)]).unwrap();
+
+        assert_eq!(
+            c,
+            vec![E::ZERO, e(2), e(3), E::ZERO, E::ZERO, e(5), e(7), E::ZERO]
+        );
+    }
+
+    #[test]
+    fn overlapping_reads_accumulate() {
+        let mut c = vec![E::ZERO; 8];
+
+        add_digit_window(&mut c, 4, 0, &[e(2), e(3)], &[e(5), e(7)]).unwrap();
+
+        add_digit_window(&mut c, 4, 1, &[e(11), e(13)], &[e(17), e(19)]).unwrap();
+
+        assert_eq!(
+            c,
+            vec![e(2), e(14), e(13), E::ZERO, e(5), e(24), e(19), E::ZERO]
+        );
+    }
+
+    #[test]
+    fn invalid_digit_window_is_transactional() {
+        let mut c = vec![e(3); 8];
+        let before = c.clone();
+
+        assert!(add_digit_window(&mut c, 4, 3, &[e(2), e(3)], &[e(5), e(7)],).is_err());
+
+        assert_eq!(c, before);
+
+        assert!(add_digit_window(&mut c, 4, usize::MAX, &[e(2)], &[e(5)],).is_err());
+
+        assert_eq!(c, before);
+    }
+
+    #[test]
+    fn malformed_digit_windows_rejected() {
+        let mut c = vec![E::ZERO; 8];
+
+        assert!(add_digit_window(&mut c, 4, 0, &[], &[]).is_err());
+
+        assert!(add_digit_window(&mut c, 4, 0, &[e(2)], &[e(3), e(5)]).is_err());
+
+        assert!(add_digit_window(&mut c, 3, 0, &[e(2)], &[e(3)]).is_err());
+    }
+
+    #[test]
+    fn exact_zz_virtual_row() {
+        let mut r = Vec::new();
+        let mut power = E::ONE;
+
+        for _ in 0..ZZ_ROWS {
+            r.push(power);
+            power *= e(3);
+        }
+
+        let mut c = vec![E::ZERO; ZZ_COLS];
+        c[17] = e(7);
+        c[ZZ_HALF + 17] = e(11);
+
+        let t = zz_virtual_row(0, &r, c).unwrap();
+
+        for (u, &w) in r.iter().enumerate() {
+            assert_eq!(
+                t.scale * t.on_rows.at(u as u64).unwrap() * t.on_columns.at(17).unwrap(),
+                w * e(7)
+            );
+
+            assert_eq!(
+                t.scale
+                    * t.on_rows.at(u as u64).unwrap()
+                    * t.on_columns.at((ZZ_HALF + 17) as u64).unwrap(),
+                w * e(11)
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_zz_geometry_rejected() {
+        assert!(zz_virtual_row(0, &[E::ONE; 127], vec![E::ZERO; ZZ_COLS]).is_err());
+
+        assert!(zz_virtual_row(0, &[E::ONE; 128], vec![E::ZERO; ZZ_COLS - 1]).is_err());
     }
 }
