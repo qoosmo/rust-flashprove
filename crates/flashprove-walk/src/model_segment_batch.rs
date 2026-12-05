@@ -42,6 +42,12 @@ impl Batch {
     }
 
     fn advance(&mut self) {
+        if std::env::var_os("RUSTFLASH_G0_DUMP").is_some() {
+            println!(
+                "G0_CONST_PREFIX {} {:?}",
+                self.next, self.row.hidden.constant
+            );
+        }
         self.next += 1;
         self.power *= self.chi;
     }
@@ -285,6 +291,11 @@ pub fn run(p: Inputs<'_>) -> Result<Batch, String> {
     // No verification decision reads these records.
     if std::env::var_os("RUSTFLASH_G0_DUMP").is_some() {
         println!("G0_DIFF chi {:?}", sm.chi);
+        println!("G0_RAW_CONSTANT {:?}", b.row.hidden.constant);
+        println!(
+            "G0_SETTLEMENT_SHIFT {:?}",
+            masks.constant - b.row.hidden.constant
+        );
 
         for j in 0..s.next_slot {
             let coefficient = masks.coefficients.get(&j).copied().unwrap_or(E::ZERO);

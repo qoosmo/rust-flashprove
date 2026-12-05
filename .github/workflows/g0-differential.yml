@@ -58,6 +58,7 @@ jobs:
           python3 scripts/instrument_upstream_all_chains.py upstream-g0-reference
           python3 scripts/instrument_upstream_notes.py upstream-g0-reference
           python3 scripts/instrument_upstream_g0.py upstream-g0-reference
+          python3 scripts/instrument_upstream_constants.py upstream-g0-reference
           (cd upstream-g0-reference && bash verifier/build.sh)
 
       - name: Execute independent C++ reference
@@ -128,7 +129,15 @@ jobs:
           grep -q '^SHARED_CHAIN_VERIFIED notes=45 ' \
             reports/rust-proof-walk.txt
 
+      - name: Compare public constant contributions
+        run: |
+          set -Eeuo pipefail
+          python3 scripts/compare_g0_constants.py \
+            reports/rust-proof-walk.txt reports/cpp-stderr.txt \
+            | tee reports/g0-constants.txt
+
       - name: Compare exact G0 coefficients
+        if: always()
         run: |
           set -Eeuo pipefail
           python3 scripts/compare_g0_settlement.py \
