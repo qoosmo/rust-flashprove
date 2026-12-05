@@ -33,6 +33,7 @@ pub mod foldeq;
 pub mod lin;
 pub mod mask;
 pub mod psc;
+pub mod psc_session;
 pub mod psc_rows;
 pub mod psc_product;
 pub mod psc_relations;

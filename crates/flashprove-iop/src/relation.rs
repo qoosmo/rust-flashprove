@@ -414,6 +414,18 @@ pub struct Statement {
     groups: Vec<Group>,
 }
 impl Statement {
+    pub fn checked_oracle(&self, o: OracleId) -> Result<&Oracle, StatementError> {
+        self.oracles
+            .get(o as usize)
+            .ok_or("statement: no such oracle")
+    }
+
+    pub fn checked_group(&self, g: GroupId) -> Result<&Group, StatementError> {
+        self.groups
+            .get(g as usize)
+            .ok_or("statement: no such group")
+    }
+
     pub fn new(codes: Codes) -> Self {
         Self {
             codes,
@@ -1039,6 +1051,119 @@ mod tests {
         assert!(s.add_row(g, Row::new("late", RowKind::Plain)).is_err());
         assert!(s.begin_run(g).is_err());
         s.require_all_tested().unwrap();
+    }
+
+    #[test]
+    fn psc_session_rejects_unknown_identifiers() {
+        use crate::psc_session::PscSession;
+
+        let (s, _, _) = statement();
+        let mut session = PscSession::new(s);
+
+        assert!(session.admit_masks(u32::MAX).is_err());
+        assert!(session.take_masks(u32::MAX, 1).is_err());
+        assert!(session.begin_run(u32::MAX).is_err());
+    }
+
+    #[test]
+    fn psc_session_allocation_and_closure() {
+        use crate::psc_session::PscSession;
+
+        let (s, g, [a, _, _]) = statement();
+        let mut session = PscSession::new(s);
+
+        let count = session.admit_masks(a).unwrap();
+
+        assert!(count > 0);
+
+        assert!(session.admit_masks(a).is_err());
+
+        let slots = session.take_masks(a, 1).unwrap();
+
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].oracle, a);
+        assert_eq!(session.left(a).unwrap(), count - 1);
+
+        let mut row = Row::new("PSC integration", RowKind::Plain);
+
+        row.add_unit(a, Part::Mask, u64::from(slots[0].index), E::ONE);
+
+        row.target = E::ONE;
+
+        session.add_row(g, row).unwrap();
+
+        let run = session.begin_run(g).unwrap();
+
+        assert!(run.rows.iter().any(|r| r.name == "PSC integration"));
+
+        assert_eq!(session.left(a).unwrap(), 0);
+
+        assert!(session.take_masks(a, 1).is_err());
+        assert!(session.admit_masks(a).is_err());
+        assert!(session.begin_run(g).is_err());
+
+        session.require_all_tested().unwrap();
+    }
+
+    #[test]
+    fn psc_session_rejects_unsampled_oracle() {
+        use crate::psc_session::PscSession;
+
+        let (s, _, _) = statement();
+        let mut session = PscSession::new(s);
+
+        let oracle = session.sent(shape(1, 1)).unwrap();
+
+        assert!(session.admit_masks(oracle).is_err());
+
+        session.sampled(oracle, Vec::new(), Vec::new()).unwrap();
+
+        assert!(session.admit_masks(oracle).is_ok());
+    }
+
+    #[test]
+    fn psc_session_rejects_out_of_bounds_pad() {
+        use crate::psc_session::PscSession;
+
+        let (s, _, _) = statement();
+        let mut session = PscSession::new(s);
+
+        // One mask row, two columns: indices 0 and 1.
+        let oracle = session.sent(shape(1, 1)).unwrap();
+
+        session
+            .sampled(oracle, Vec::new(), vec![(Part::Mask, 2)])
+            .unwrap();
+
+        assert_eq!(
+            session.admit_masks(oracle),
+            Err("PSC SESSION: invalid sample pad")
+        );
+
+        assert!(session.take_masks(oracle, 1).is_err());
+    }
+
+    #[test]
+    fn psc_session_excludes_send_pads() {
+        use crate::psc_session::PscSession;
+
+        let (s, _, _) = statement();
+        let mut session = PscSession::new(s);
+
+        let oracle = session.sent(shape(1, 2)).unwrap();
+
+        session
+            .sampled(oracle, Vec::new(), vec![(Part::Mask, 2)])
+            .unwrap();
+
+        assert_eq!(session.admit_masks(oracle).unwrap(), 2);
+
+        let slots = session.take_masks(oracle, 2).unwrap();
+
+        assert_eq!(slots[0].index, 0);
+        assert_eq!(slots[1].index, 1);
+
+        assert!(session.take_masks(oracle, 1).is_err());
     }
 
     #[test]
