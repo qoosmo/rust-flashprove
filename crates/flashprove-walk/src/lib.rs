@@ -1189,3 +1189,4 @@ pub mod model_semantics;
 pub mod model_weight_merge;
 pub mod model_weight_factors;
 pub mod model_weight_dense;
+pub mod model_embedding;

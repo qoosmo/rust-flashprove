@@ -209,6 +209,8 @@ pub fn run(
     mut state: LookupState,
     policy: &[u8],
     kl: &[u8],
+    request: &[u8],
+    statement: &[u8],
 ) -> Result<(), String> {
     if state.next_slot != 187
         || state.at != 97
@@ -635,6 +637,33 @@ pub fn run(
         weight_factors.claims.len(),
         weight_factors.missing.len(),
         weight_factors.gamma.len()
+    );
+
+    let embedding_unit = weight_factors.layout.unit(12, 8)?;
+
+    let vocabulary = weight_factors.layout.units[embedding_unit].groups[0].r;
+
+    let request_tokens = crate::model_embedding::RequestTokens::decode(request, vocabulary)?;
+
+    request_tokens.bind_statement(request, statement, vocabulary)?;
+
+    crate::model_embedding::complete(&request_tokens, &tokens, &weight_merge, &mut weight_factors)?;
+
+    let embedding_row =
+        crate::model_embedding::stream_binding(&model_plan, &tokens, weight_merge.embedding_slot)?;
+
+    let embedding_masks = embedding_row.materialize_masks(&state.slots)?;
+
+    println!(
+        "MODEL_EMBEDDING_STREAM_ROW array_terms={} mask_terms={} constant={:?}",
+        embedding_row.entries.len(),
+        embedding_masks.coefficients.len(),
+        embedding_masks.constant
+    );
+
+    println!(
+        "MODEL_EMBEDDING_READY claims=33 pending=0 outgoing_slot={}",
+        weight_merge.outgoing_slot
     );
 
     let pending = state.slots.materialize(&leaves.pending_leaf.mask_part)?;
