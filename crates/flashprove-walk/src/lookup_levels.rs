@@ -203,7 +203,12 @@ fn level(
     Ok(ProductClaim { rho, claim })
 }
 
-pub fn run(proof: &[u8], chain: &ChainWalk, mut state: LookupState) -> Result<(), String> {
+pub fn run(
+    proof: &[u8],
+    chain: &ChainWalk,
+    mut state: LookupState,
+    policy: &[u8],
+) -> Result<(), String> {
     if state.next_slot != 187
         || state.at != 97
         || state.equations.len() != 31
@@ -404,6 +409,51 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut state: LookupState) -> Result<()
     println!("LKP_U3_CLAIMS_OK equations=3 array_terms=6144 mask_slots=1582");
 
     println!("LKP_U3_SCOPE=LOGICAL_RELATIONS_RECONSTRUCTED_PHYSICAL_BINDING_PENDING");
+
+    let forest = crate::lookup_public::reconstruct(policy)?;
+
+    let join = flashprove_iop::lookup_join::JoinGeometry::new(&forest, &key.rho, 2, 6)?;
+
+    let mut total_columns = 0_usize;
+
+    for c in &join.calls {
+        let columns = c.column_weights()?;
+        let layers = c.layer_weights()?;
+        let tokens = c.token_weights()?;
+
+        for w in [&columns, &layers, &tokens] {
+            if w.iter().copied().fold(E::ZERO, |a, b| a + b) != E::ONE {
+                return Err("JOIN: invalid local weights".into());
+            }
+        }
+
+        total_columns += columns.len();
+
+        println!(
+            "LKP_JOIN_CALL call={} local_bits={} layers={} columns={} tokens={} factor={:?}",
+            c.call,
+            c.point.len(),
+            layers.len(),
+            columns.len(),
+            tokens.len(),
+            c.factor
+        );
+    }
+
+    let public_prefix = join.public_prefix(theta, alpha, forest.pad_key(0, theta)?);
+
+    println!("LKP_JOIN_EMPTY_WEIGHT={:?}", join.empty_weight);
+
+    println!("LKP_JOIN_PUBLIC_PREFIX={public_prefix:?}");
+
+    println!(
+        "LKP_JOIN_GEOMETRY_OK calls={} columns={} key_bits={}",
+        join.calls.len(),
+        total_columns,
+        key.rho.len()
+    );
+
+    println!("LKP_JOIN_SCOPE=PUBLIC_PREFIX_ONLY_MODEL_LINES_AND_PADDING_WEIGHTS_PENDING");
 
     let pending = state.slots.materialize(&leaves.pending_leaf.mask_part)?;
 

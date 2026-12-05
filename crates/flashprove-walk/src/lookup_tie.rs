@@ -317,5 +317,6 @@ pub fn inspect(proof: &[u8], chain: &ChainWalk, policy: &[u8]) -> Result<(), Str
             key_root: 4,
             plane_roots,
         },
+        policy,
     )
 }
