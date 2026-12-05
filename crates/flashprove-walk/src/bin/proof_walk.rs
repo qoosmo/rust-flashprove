@@ -185,7 +185,7 @@ fn run(args: &[String]) -> Result<(), String> {
             let v = it.next().ok_or(format!("{a} needs a value"))?;
             if !matches!(
                 a.as_str(),
-                "--compare-chains" | "--compare-openings" | "--list-openings"
+                "--compare-chains" | "--compare-openings" | "--list-openings" | "--psc-inventory"
             ) || compare.insert(a.clone(), v.clone()).is_some()
             {
                 return Err(format!("unknown or repeated option {a}"));
@@ -237,6 +237,21 @@ fn run(args: &[String]) -> Result<(), String> {
     let w = walk_proof(&proof, &inputs).map_err(|e| e.to_string())?;
 
     println!("NATIVE_PROOF_WALK_OK");
+    if compare.get("--psc-inventory").map(String::as_str) == Some("yes") {
+        let first = w.chains.iter()
+            .find(|c| c.label == 0x46524d01)
+            .ok_or("missing first chain")?;
+
+        let psc = flashprove_walk::psc_channel::inventory(&proof, first)
+            .map_err(|e| format!("PSC inventory: {e}"))?;
+
+        println!("PSC_NATIVE_CHANNEL instances={} x_rounds={} y_rounds={} values_rounds={} transmitted_elements={}",
+            psc.instances, psc.x_rounds, psc.y_rounds,
+            psc.values_rounds, psc.transmitted_elements);
+
+        println!("PSC_SCOPE=MESSAGE_AND_DRAW_DIAGNOSTIC_NOT_ALGEBRAIC_VERIFICATION");
+    }
+
     println!(
         "proof_bytes={} head=[0,12) stored_copy={}",
         proof.len(),

@@ -1166,3 +1166,5 @@ mod tests {
         assert!(binding_root(&path[..path.len() - 1], shape, &cfg, &seals[2]).is_err());
     }
 }
+
+pub mod psc_channel;
