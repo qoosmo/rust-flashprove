@@ -1196,3 +1196,5 @@ pub mod model_smallness_forest;
 pub mod model_smallness_claims;
 pub mod model_smallness_reads;
 pub mod model_segment_batch;
+
+pub mod model_physical_req;

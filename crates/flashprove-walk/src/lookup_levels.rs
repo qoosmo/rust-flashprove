@@ -768,6 +768,57 @@ pub fn run(
         state.at + 1
     );
 
+    // D9-C6.3b.1: first physical equation component.
+    // Reference-specific geometry, not yet authenticated
+    // through the complete native ReqLayout.
+    let physical_masks = state.slots.materialize(&segment_batch.row.hidden)?;
+
+    let physical = crate::model_physical_req::partial_equation(
+        &segment_batch.row,
+        &physical_masks,
+        0,
+        167328,
+        262144,
+        state.next_slot as usize,
+    )?;
+
+    println!(
+        "MODEL_PHYSICAL_PARTIAL terms={} masks={} target={:?}",
+        physical.terms.len(),
+        physical.on_masks.len(),
+        physical.target
+    );
+
+    let u3 = &physical.terms[0];
+
+    let mut nonzero = 0_usize;
+
+    for j in 0..262144_u64 {
+        let v = u3.on_columns.at(j)?;
+
+        let expected = segment_batch
+            .row
+            .entries
+            .get(&j)
+            .copied()
+            .unwrap_or(E::ZERO);
+
+        if v != expected {
+            return Err("MODEL PHYSICAL: U3 conversion mismatch".into());
+        }
+
+        if v != E::ZERO {
+            nonzero += 1;
+        }
+    }
+
+    println!(
+        "MODEL_PHYSICAL_U3_OK logical=167328 capacity=262144 nonzero={}",
+        nonzero
+    );
+
+    println!("MODEL_PHYSICAL_SCOPE=U3_ONLY_NOT_COMPLETE_REQ_EQUATION");
+
     let pending = state.slots.materialize(&leaves.pending_leaf.mask_part)?;
 
     println!(
