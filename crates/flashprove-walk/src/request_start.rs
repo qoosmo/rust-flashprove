@@ -6,8 +6,11 @@
 use flashprove_field::{Ext3 as E, Fp};
 use flashprove_iop::book::{OracleNotice, TreeBook};
 use flashprove_iop::code::Codes;
-use flashprove_iop::relation::Statement;
+use flashprove_iop::psc_session::PscSession;
+use flashprove_iop::relation::{GroupId, Statement};
 use flashprove_iop::req_bound::BoundRequest;
+use flashprove_iop::req_equation::{OracleBindings, ReqEquation};
+use flashprove_iop::req_layout::ReqLayout;
 use flashprove_iop::send::{self, SampleSeed};
 use flashprove_iop::shapes::OracleShape;
 use flashprove_transcript::first_query::parse_parameters;
@@ -57,7 +60,16 @@ fn extension(bytes: &[u8]) -> Result<E, String> {
     Ok(E(out))
 }
 
-pub fn inspect(proof: &[u8], chain: &ChainWalk, parameters: &[u8]) -> Result<(), String> {
+pub struct RequestState {
+    statement: Statement,
+    request: BoundRequest,
+    layout: ReqLayout,
+    book: TreeBook,
+    bindings: OracleBindings,
+    group: GroupId,
+}
+
+pub fn inspect(proof: &[u8], chain: &ChainWalk, parameters: &[u8]) -> Result<RequestState, String> {
     if chain.label != 0x46524d01 {
         return Err("REQ START: wrong chain".into());
     }
@@ -82,7 +94,12 @@ pub fn inspect(proof: &[u8], chain: &ChainWalk, parameters: &[u8]) -> Result<(),
 
     req.validate_codes(&codes).map_err(|e| e.to_string())?;
 
+    let layout = ReqLayout::parse(item("layout")?)?;
+    layout.validate(&req.request, &codes)?;
+
     let groups = req.groups().map_err(|e| e.to_string())?;
+
+    println!("REQ_LAYOUT_VALIDATED links={}", layout.links.len());
 
     let link = req.request.links.first().ok_or("REQ START: missing link")?;
 
@@ -255,5 +272,368 @@ pub fn inspect(proof: &[u8], chain: &ChainWalk, parameters: &[u8]) -> Result<(),
 
     println!("REQ_START_SCOPE=NATIVE_SAMPLE_EQUATION_RECONSTRUCTION_NOT_A_VERDICT");
 
-    Ok(())
+    let mut bindings = OracleBindings::default();
+
+    for ((m, _), &id) in link
+        .messages
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.moment == 0)
+        .zip(&ids)
+    {
+        bindings.bind(0, m, id)?;
+    }
+
+    Ok(RequestState {
+        statement: st,
+        request: req,
+        layout,
+        book,
+        bindings,
+        group,
+    })
+}
+
+impl RequestState {
+    /// Replay one later SEND from the walked transcript.
+    /// No externally assigned oracle IDs are accepted.
+    fn later(
+        &mut self,
+        proof: &[u8],
+        chain: &ChainWalk,
+        moment: u32,
+        seed_round: usize,
+    ) -> Result<(), String> {
+        let own: Vec<_> = self.request.request.links[0]
+            .messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.moment == moment)
+            .map(|(i, m)| (i, *m))
+            .collect();
+
+        if own.is_empty() {
+            return Err("REQ LATER: empty moment".into());
+        }
+
+        let notices: Vec<_> = own
+            .iter()
+            .map(|(_, m)| OracleNotice {
+                shape: m.shape,
+                leaf_class: m.leaf_class,
+            })
+            .collect();
+
+        let shapes: Vec<_> = notices.iter().map(|n| n.shape).collect();
+
+        let first_tree = self.book.trees();
+
+        let ids = self.book.enter(&mut self.statement, &notices)?;
+
+        let tree_count = self.book.trees() - first_tree;
+
+        let roots = message(proof, chain, seed_round, "SEND seed", RoundKind::Seed)?;
+
+        if roots.len() != 32 * tree_count {
+            return Err("REQ LATER: root count".into());
+        }
+
+        for (i, root) in roots.chunks_exact(32).enumerate() {
+            let recorded = chain
+                .roots
+                .get(first_tree + i)
+                .ok_or("REQ LATER: missing root")?;
+
+            if root != recorded.as_slice() {
+                return Err("REQ LATER: wrong root identity".into());
+            }
+        }
+
+        let raw = message(
+            proof,
+            chain,
+            seed_round + 1,
+            "SEND answer",
+            RoundKind::Empty,
+        )?;
+
+        let count: usize = shapes.iter().map(|s| s.answers as usize).sum();
+
+        if raw.len() != 24 * count {
+            return Err("REQ LATER: answer count".into());
+        }
+
+        let answers = raw
+            .chunks_exact(24)
+            .map(extension)
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let (bits, samples) = send::seed_shape(self.statement.codes(), &shapes);
+
+        let mut draw = chain
+            .draw(seed_round as u64)
+            .ok_or("REQ LATER: missing draw")?;
+
+        let mut seeds = Vec::new();
+
+        for _ in 0..samples {
+            let z = (0..bits)
+                .map(|_| draw.extension().map_err(|e| e.to_string()))
+                .collect::<Result<Vec<E>, String>>()?;
+
+            let beta = draw.extension_nonzero().map_err(|e| e.to_string())?;
+
+            seeds.push(SampleSeed { z, beta });
+        }
+
+        send::admit_all(&mut self.statement, &ids, &seeds, &answers)?;
+
+        for ((m, shape), id) in own.into_iter().zip(ids) {
+            self.statement.join(self.group, id, shape.life > 0)?;
+
+            self.bindings.bind(0, m, id)?;
+
+            let place = self.book.place(id).ok_or("REQ LATER: missing placement")?;
+
+            println!(
+                "G0_SEND_BINDING moment={} message={} oracle={} tree={} part={}",
+                moment, m, id, place.tree, place.part
+            );
+        }
+
+        println!(
+            "G0_SEND_MOMENT_OK moment={} seed_round={} trees={} answers={}",
+            moment,
+            seed_round,
+            tree_count,
+            answers.len()
+        );
+
+        Ok(())
+    }
+
+    /// Diagnostic G0 admission on the actual walked proof.
+    /// Layout provenance and proximity discharge remain pending.
+    pub fn admit_g0(
+        mut self,
+        proof: &[u8],
+        chain: &ChainWalk,
+        equation: &ReqEquation,
+    ) -> Result<PscSession, String> {
+        crate::model_physical_req::validate_g0_handoff(equation)?;
+
+        let send_rounds: Vec<_> = chain
+            .rounds
+            .iter()
+            .take(1653)
+            .filter(|r| r.name == "SEND seed")
+            .map(|r| r.round)
+            .collect();
+
+        if send_rounds != [1, 989, 992] {
+            return Err(format!(
+                "G0 ADMISSION: unexpected SEND sequence {send_rounds:?}"
+            ));
+        }
+
+        let last_moment = self.request.request.links[0]
+            .messages
+            .last()
+            .ok_or("G0 ADMISSION: missing messages")?
+            .moment;
+
+        if last_moment != 2 {
+            return Err("G0 ADMISSION: wrong moment count".into());
+        }
+
+        self.later(proof, chain, 1, 989)?;
+        self.later(proof, chain, 2, 992)?;
+
+        self.layout
+            .validate(&self.request.request, self.statement.codes())?;
+
+        // Reference-scope geometry check:
+        // actual array sizes are obtained from ReqLayout.
+        let expected = [
+            ("U3", 1, 167328, 1),
+            ("ZZ", 128, 131072, 2),
+            ("BZ", 32, 2048, 2),
+            ("M0", 2731, 247, 0),
+            ("M1", 2731, 247, 0),
+            ("M2", 2731, 247, 0),
+            ("M3", 1366, 160, 0),
+            ("M4", 1366, 14, 0),
+            ("M5", 2731, 2048, 0),
+            ("M6", 2731, 96, 0),
+            ("M7", 2731, 20, 0),
+            ("M8", 2731, 20, 0),
+        ];
+
+        if self.layout.links[0].len() != expected.len() {
+            return Err("G0 ADMISSION: layout inventory".into());
+        }
+
+        for (name, nr, nc, moment) in expected {
+            let a = self
+                .layout
+                .find(0, name)
+                .ok_or("G0 ADMISSION: missing layout array")?;
+
+            if a.matrix.size_i != nr || a.matrix.size_c != nc {
+                return Err(format!("G0 ADMISSION: layout geometry {name}"));
+            }
+
+            let m = &self.request.request.links[0].messages[a.message];
+
+            if m.moment != moment {
+                return Err("G0 ADMISSION: array moment mismatch".into());
+            }
+
+            let oracle = self
+                .bindings
+                .resolve(&self.request.request, 0, 0, a.message)?;
+
+            let place = self
+                .book
+                .place(oracle)
+                .ok_or("G0 ADMISSION: missing array placement")?;
+
+            println!(
+                "G0_ARRAY_BOUND name={} rows={} cols={} message={} oracle={} tree={} part={}",
+                name, nr, nc, a.message, oracle, place.tree, place.part
+            );
+        }
+
+        let masks: Vec<_> = self.request.request.links[0]
+            .messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.shape.mask_rows > 0)
+            .collect();
+
+        if masks.len() != 1 || masks[0].1.shape.mask_rows != 1 {
+            return Err("G0 ADMISSION: mask message inventory".into());
+        }
+
+        let mask_oracle = self
+            .bindings
+            .resolve(&self.request.request, 0, 0, masks[0].0)?;
+
+        let mut session = PscSession::new(self.statement);
+
+        let free = session.admit_send_masks(mask_oracle)?;
+
+        let before = session.left(mask_oracle)?;
+
+        if free != before || (free as usize) < equation.on_masks.len() {
+            return Err("G0 ADMISSION: insufficient free masks".into());
+        }
+
+        let rows_before = session.statement().checked_group(self.group)?.rows.len();
+
+        // Negative test: an unknown logical array must
+        // reject without consuming masks or adding rows.
+        let mut bad = equation.clone();
+        bad.terms[0].array = "__unknown_array__".into();
+
+        if session
+            .admit_equation(
+                &self.request.request,
+                &self.layout,
+                &self.bindings,
+                0,
+                self.group,
+                &bad,
+            )
+            .is_ok()
+        {
+            return Err("G0 ADMISSION: invalid array accepted".into());
+        }
+
+        if session.left(mask_oracle)? != before
+            || session.statement().checked_group(self.group)?.rows.len() != rows_before
+        {
+            return Err("G0 ADMISSION: failed admission mutated state".into());
+        }
+
+        println!("G0_ADMISSION_BAD_ARRAY_REJECTED=PASS");
+
+        // Positive admission using only native SEND identities.
+        session.admit_equation(
+            &self.request.request,
+            &self.layout,
+            &self.bindings,
+            0,
+            self.group,
+            equation,
+        )?;
+
+        let after = session.left(mask_oracle)?;
+
+        if before - after != equation.on_masks.len() as u32 {
+            return Err("G0 ADMISSION: mask accounting".into());
+        }
+
+        let group = session.statement().checked_group(self.group)?;
+
+        if group.rows.len() != rows_before + 1 {
+            return Err("G0 ADMISSION: row count".into());
+        }
+
+        let row = group
+            .rows
+            .last()
+            .ok_or("G0 ADMISSION: missing admitted row")?;
+
+        if row.target != equation.target || row.forms.len() != equation.terms.len() {
+            return Err("G0 ADMISSION: admitted row mismatch".into());
+        }
+
+        println!(
+            "G0_REQ_ADMITTED forms={} target={:?}",
+            row.forms.len(),
+            row.target
+        );
+
+        println!(
+            "G0_MASK_ACCOUNTING oracle={} before={} used={} after={}",
+            mask_oracle,
+            before,
+            equation.on_masks.len(),
+            after
+        );
+
+        // Negative test: repeated admission must reject.
+        if session
+            .admit_equation(
+                &self.request.request,
+                &self.layout,
+                &self.bindings,
+                0,
+                self.group,
+                equation,
+            )
+            .is_ok()
+        {
+            return Err("G0 ADMISSION: duplicate admission accepted".into());
+        }
+
+        if session.left(mask_oracle)? != after
+            || session.statement().checked_group(self.group)?.rows.len() != rows_before + 1
+        {
+            return Err("G0 ADMISSION: duplicate mutated state".into());
+        }
+
+        println!("G0_ADMISSION_DUPLICATE_REJECTED=PASS");
+
+        if session.require_all_tested().is_ok() {
+            return Err("G0 ADMISSION: untested group accepted".into());
+        }
+
+        println!("G0_UNTESTED_SESSION_REJECTED=PASS");
+        println!("G0_REQ_ADMISSION=PASS");
+        println!("G0_REQ_DISCHARGE=PENDING");
+
+        Ok(session)
+    }
 }

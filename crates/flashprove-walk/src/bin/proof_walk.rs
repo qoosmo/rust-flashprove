@@ -263,8 +263,9 @@ fn run(args: &[String]) -> Result<(), String> {
             equation.target,
         );
 
-        println!("G0_REQ_ADMISSION=PENDING");
-        println!("G0_REQ_DISCHARGE=PENDING");
+        let request_state = flashprove_walk::request_start::inspect(&proof, first, &fp)?;
+
+        let _session = request_state.admit_g0(&proof, first, &equation)?;
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {
