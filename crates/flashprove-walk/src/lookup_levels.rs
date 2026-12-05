@@ -294,6 +294,19 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut state: LookupState) -> Result<()
 
     println!("LKP_PRODUCT_SCOPE=NATIVE_EQUATION_RECONSTRUCTION_NOT_CPP_DIFFERENTIAL_OR_VERDICT");
 
+    let leaves = crate::lookup_leaves::run(proof, chain, &mut state, &table)?;
+
+    let pending = state.slots.materialize(&leaves.pending_leaf.mask_part)?;
+
+    println!(
+        "LKP_PENDING_LEAF mask_terms={} constant={:?} array_scale={:?}",
+        pending.coefficients.len(),
+        pending.constant,
+        leaves.pending_leaf.array_scale
+    );
+
+    println!("LKP_FINAL_SCOPE=ALL_LOOKUP_MASK_EQUATIONS_RECONSTRUCTED_ARRAY_BINDING_PENDING");
+
     Ok(())
 }
 
