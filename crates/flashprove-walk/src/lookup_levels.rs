@@ -208,6 +208,7 @@ pub fn run(
     chain: &ChainWalk,
     mut state: LookupState,
     policy: &[u8],
+    kl: &[u8],
 ) -> Result<(), String> {
     if state.next_slot != 187
         || state.at != 97
@@ -464,6 +465,25 @@ pub fn run(
     );
 
     println!("LKP_JOIN_SCOPE=PUBLIC_PADDING_COMPLETE_MODEL_LINES_AND_TOKEN_CLAIM_PENDING");
+
+    let model = crate::model_lines::run(policy, kl, &placed, &join)?;
+
+    let mut partial_join = flashprove_iop::lookup_u3::U3Equation::new(partial.start.clone());
+
+    partial_join.add_scaled(&model, E::ONE);
+
+    println!(
+        "MODEL_JOIN_PARTIAL array_terms={} mask_terms={} constant={:?}",
+        partial_join.entries.len(),
+        state
+            .slots
+            .materialize(&partial_join.hidden)?
+            .coefficients
+            .len(),
+        partial_join.hidden.constant
+    );
+
+    println!("MODEL_JOIN_SCOPE=ROW_TOKEN_AND_STACK_PENDING");
 
     let pending = state.slots.materialize(&leaves.pending_leaf.mask_part)?;
 

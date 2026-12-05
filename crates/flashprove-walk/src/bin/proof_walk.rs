@@ -251,7 +251,7 @@ fn run(args: &[String]) -> Result<(), String> {
             .find(|c| c.label == 0x46524d01)
             .ok_or("missing first chain")?;
 
-        flashprove_walk::lookup_tie::inspect(&proof, first, &policy)?;
+        flashprove_walk::lookup_tie::inspect(&proof, first, &policy, &scales)?;
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {

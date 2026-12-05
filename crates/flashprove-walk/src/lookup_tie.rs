@@ -69,7 +69,7 @@ fn draw(chain: &ChainWalk, at: usize, nonzero: bool) -> Result<E, String> {
     result.map_err(|e| e.to_string())
 }
 
-pub fn inspect(proof: &[u8], chain: &ChainWalk, policy: &[u8]) -> Result<(), String> {
+pub fn inspect(proof: &[u8], chain: &ChainWalk, policy: &[u8], kl: &[u8]) -> Result<(), String> {
     if chain.label != 0x46524d01 {
         return Err("TIE: wrong chain".into());
     }
@@ -318,5 +318,6 @@ pub fn inspect(proof: &[u8], chain: &ChainWalk, policy: &[u8]) -> Result<(), Str
             plane_roots,
         },
         policy,
+        kl,
     )
 }
