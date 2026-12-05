@@ -1216,3 +1216,5 @@ pub mod attention_settlement;
 pub mod attention_u3;
 
 pub mod attention_endpoints;
+
+pub mod attention_join;

@@ -462,6 +462,14 @@ fn run(args: &[String]) -> Result<(), String> {
             endpoints.ordered.missing(),
             endpoints.u3.settlement.claims.total,
         );
+
+        let endpoints = flashprove_walk::attention_join::run(endpoints)?;
+
+        println!(
+            "A0_JOIN_HANDOFF ordinary={} pending={:?}",
+            endpoints.ordered.rows.len(),
+            endpoints.ordered.missing(),
+        );
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {
