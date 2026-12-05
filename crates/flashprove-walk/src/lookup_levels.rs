@@ -410,7 +410,7 @@ pub fn run(
 
     println!("LKP_U3_SCOPE=LOGICAL_RELATIONS_RECONSTRUCTED_PHYSICAL_BINDING_PENDING");
 
-    let forest = crate::lookup_public::reconstruct(policy)?;
+    let (forest, placed) = crate::lookup_public::reconstruct_placed(policy)?;
 
     let join = flashprove_iop::lookup_join::JoinGeometry::new(&forest, &key.rho, 2, 6)?;
 
@@ -453,7 +453,17 @@ pub fn run(
         key.rho.len()
     );
 
-    println!("LKP_JOIN_SCOPE=PUBLIC_PREFIX_ONLY_MODEL_LINES_AND_PADDING_WEIGHTS_PENDING");
+    let partial =
+        crate::lookup_padding_join::run(&forest, &placed, &join, theta, alpha, &key.claim)?;
+
+    let partial_masks = state.slots.materialize(&partial.start)?;
+
+    println!(
+        "LKP_JOIN_PARTIAL_MASK_TERMS={}",
+        partial_masks.coefficients.len()
+    );
+
+    println!("LKP_JOIN_SCOPE=PUBLIC_PADDING_COMPLETE_MODEL_LINES_AND_TOKEN_CLAIM_PENDING");
 
     let pending = state.slots.materialize(&leaves.pending_leaf.mask_part)?;
 

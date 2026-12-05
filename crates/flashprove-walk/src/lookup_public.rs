@@ -8,13 +8,25 @@ use flashprove_field::{Ext3 as E, Fp};
 use flashprove_iop::lookup_forest::{CallSpec, Forest};
 
 #[derive(Debug)]
-struct PlacedCall {
-    name: String,
-    spec: CallSpec,
-    used: Vec<u8>,
+pub struct PlacedSegment {
+    pub name: String,
+    pub moe: bool,
+    pub positions: Vec<usize>,
+}
+
+#[derive(Debug)]
+pub struct PlacedCall {
+    pub name: String,
+    pub spec: CallSpec,
+    pub used: Vec<u8>,
+    pub segments: Vec<PlacedSegment>,
 }
 
 pub fn reconstruct(policy: &[u8]) -> Result<Forest, String> {
+    Ok(reconstruct_placed(policy)?.0)
+}
+
+pub fn reconstruct_placed(policy: &[u8]) -> Result<(Forest, Vec<PlacedCall>), String> {
     let source = std::str::from_utf8(policy).map_err(|_| "LOOKUP PUBLIC: policy encoding")?;
 
     let mut words = BTreeMap::<&str, u64>::new();
@@ -154,7 +166,10 @@ pub fn reconstruct(policy: &[u8]) -> Result<Forest, String> {
             return Err("LOOKUP PUBLIC: duplicate call".into());
         }
 
-        let mut chunks = Vec::<(u64, u8)>::new();
+        // size, state, segment index, original start.
+        let mut chunks = Vec::<(u64, u8, usize, usize)>::new();
+
+        let mut placed_segments = Vec::new();
         let mut total = 0_u64;
 
         for &sn in &line[3..] {
@@ -167,11 +182,30 @@ pub fn reconstruct(policy: &[u8]) -> Result<Forest, String> {
                 return Err(format!("LOOKUP PUBLIC: invalid segment {sn}"));
             }
 
-            // Same power-of-two decomposition as place().
+            let segment = placed_segments.len();
+
+            placed_segments.push(PlacedSegment {
+                name: sn.into(),
+                moe,
+                positions: vec![usize::MAX; count as usize],
+            });
+
+            let mut first = 0_usize;
+
+            // Upstream decomposes each segment
+            // before stable decreasing-size sorting.
             for b in (0..=40).rev() {
                 if (count >> b) & 1 != 0 {
-                    chunks.push((1_u64 << b, if moe { 2 } else { 1 }));
+                    let size = 1_u64 << b;
+
+                    chunks.push((size, if moe { 2 } else { 1 }, segment, first));
+
+                    first += size as usize;
                 }
+            }
+
+            if first != count as usize {
+                return Err("LOOKUP PUBLIC: chunk count".into());
             }
 
             total += count;
@@ -185,7 +219,7 @@ pub fn reconstruct(policy: &[u8]) -> Result<Forest, String> {
         let mut used = vec![0_u8; columns];
         let mut at = 0_usize;
 
-        for (size, state) in chunks {
+        for (size, state, segment, first) in chunks {
             let end = at + size as usize;
 
             if at % size as usize != 0 {
@@ -193,6 +227,11 @@ pub fn reconstruct(policy: &[u8]) -> Result<Forest, String> {
             }
 
             used[at..end].fill(state);
+
+            for x in 0..size as usize {
+                placed_segments[segment].positions[first + x] = at + x;
+            }
+
             at = end;
         }
 
@@ -230,6 +269,7 @@ pub fn reconstruct(policy: &[u8]) -> Result<Forest, String> {
             name: name.into(),
             spec,
             used,
+            segments: placed_segments,
         });
     }
 
@@ -290,7 +330,7 @@ pub fn reconstruct(policy: &[u8]) -> Result<Forest, String> {
         forest.padding_count()?
     );
 
-    Ok(forest)
+    Ok((forest, placed))
 }
 
 pub fn factor(policy: &[u8], theta: E, alpha: E) -> Result<E, String> {
