@@ -1858,7 +1858,92 @@ fn run(args: &[String]) -> Result<(), String> {
 
         println!("A1_LIVE_SESSION_PRESERVED=PASS");
         println!("A1_LOOKUP_LEAVES_NATIVE=PASS");
-        println!("A1_SCORES=PENDING");
+
+        let scores = flashprove_walk::attention_scores::run(&proof, first, attention)?;
+
+        if scores.attention.lookup.context != context
+            || scores.attention.lookup.state.next_slot != 1548
+            || scores.attention.lookup.state.equations.len() != 72
+            || scores.attention.lookup.state.at + 1 != 5677
+        {
+            return Err("A1 SCORE: invalid handoff".into());
+        }
+
+        println!(
+            "A1_SCORE_STATE slots={} equations={} next_round={}",
+            scores.attention.lookup.state.next_slot,
+            scores.attention.lookup.state.equations.len(),
+            scores.attention.lookup.state.at + 1,
+        );
+
+        let values = flashprove_walk::attention_values::run(&proof, first, scores)?;
+
+        if values.scores.attention.lookup.context != context
+            || values.scores.attention.lookup.state.next_slot != 1686
+            || values.scores.attention.lookup.state.equations.len() != 72
+            || values.scores.attention.lookup.state.at + 1 != 5709
+        {
+            return Err("A1 VALUES: invalid handoff".into());
+        }
+
+        println!(
+            "A1_VALUE_STATE slots={} equations={} next_round={}",
+            values.scores.attention.lookup.state.next_slot,
+            values.scores.attention.lookup.state.equations.len(),
+            values.scores.attention.lookup.state.at + 1,
+        );
+
+        let maxima = flashprove_walk::attention_maxima::run(&proof, first, values)?;
+
+        let state = &maxima.values.scores.attention.lookup.state;
+
+        if maxima.values.scores.attention.lookup.context != context
+            || state.next_slot != 1929
+            || state.equations.len() != 72
+            || state.at + 1 != 5760
+        {
+            return Err("A1 MAXIMA: invalid handoff".into());
+        }
+
+        state.slots.require_initialized(state.next_slot as usize)?;
+
+        let round = first.rounds.get(state.at).ok_or("A1: missing U3 SEND")?;
+
+        if round.name != "SEND seed" || round.round != 5760 {
+            return Err("A1: invalid U3 SEND boundary".into());
+        }
+
+        if group3.session.left(25)? != 8191
+            || group3
+                .session
+                .statement()
+                .checked_group(group3.group)?
+                .rows
+                .len()
+                != 1529
+        {
+            return Err("A1: session mutated before REQ admission".into());
+        }
+
+        if lin_pending.matrix_rows() != 59392
+            || lin_pending.target() != weight_merge.fvp
+            || weight_merge.outgoing_slot != 2004
+        {
+            return Err("A1: pending G1 LIN functional lost".into());
+        }
+
+        println!(
+            "A1_ARITHMETIC_HANDOFF group={} model_group={} slots={} equations={} next_round={}",
+            context.request_group(),
+            context.model_group(),
+            state.next_slot,
+            state.equations.len(),
+            state.at + 1,
+        );
+
+        println!("A1_U3_SEND_BOUNDARY=PASS");
+        println!("A1_ARITHMETIC_NATIVE=PASS");
+        println!("A1_SMALLNESS=PENDING");
 
         println!("A1_REQ_EQUATION=PENDING");
 

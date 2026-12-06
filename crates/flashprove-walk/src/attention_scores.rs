@@ -259,6 +259,7 @@ impl ScoreGeometry {
 /// Several upstream trRead calls can occupy a
 /// single physical transcript message.
 fn read_prefix(
+    context: crate::attention_lookup::AttentionContext,
     proof: &[u8],
     chain: &ChainWalk,
     state: &mut LookupState,
@@ -299,8 +300,12 @@ fn read_prefix(
     state.next_slot += count as u32;
 
     println!(
-        "A0_SCORE_PREFIX round={} first={} count={} next_slot={}",
-        r.round, first, count, state.next_slot,
+        "{}_SCORE_PREFIX round={} first={} count={} next_slot={}",
+        context.name(),
+        r.round,
+        first,
+        count,
+        state.next_slot,
     );
 
     Ok(first)
@@ -345,9 +350,14 @@ fn piece_weights(
 }
 
 pub fn run(proof: &[u8], chain: &ChainWalk, mut attention: A0Leaves) -> Result<A0Scores, String> {
+    let context = attention.lookup.context;
+
     let state = &mut attention.lookup.state;
 
-    if state.at != 2447 || state.next_slot != 1427 || state.equations.len() != 72 {
+    if state.at != context.arithmetic_at(2447)?
+        || state.next_slot != 1427
+        || state.equations.len() != 72
+    {
         return Err("A0 SCORE: invalid entry state".into());
     }
 
@@ -422,7 +432,7 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut attention: A0Leaves) -> Result<A
                 // KR RD: 3
                 // KFD FM: 7
                 // epsilon hiding sum: 1
-                let first = read_prefix(proof, chain, state, 3 * kr.len() + 7)?;
+                let first = read_prefix(context, proof, chain, state, 3 * kr.len() + 7)?;
 
                 for (j, (call, seg, point, pieces)) in kr.drain(..).enumerate() {
                     planes.push(PlaneClaim {
@@ -439,7 +449,7 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut attention: A0Leaves) -> Result<A
 
                 first + 6
             } else {
-                read_prefix(proof, chain, state, 7)?
+                read_prefix(context, proof, chain, state, 7)?
             };
 
             let variables = shape.variables();
@@ -501,8 +511,7 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut attention: A0Leaves) -> Result<A
                 planes: 5,
             });
 
-            println!(
-                "A0_SCORE_SC3 segment={segment:?} vars={} pairs={} first_slot={} endpoint_first={} next_slot={} next_round={} mask_terms={} constant={:?}",
+            println!("{}_SCORE_SC3 segment={segment:?} vars={} pairs={} first_slot={} endpoint_first={} next_slot={} next_round={} mask_terms={} constant={:?}", context.name(),
                 variables,
                 np,
                 first_slot,
@@ -533,7 +542,7 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut attention: A0Leaves) -> Result<A
     if planes.len() != 4
         || scores.len() != 2
         || state.next_slot != 1548
-        || state.at != 2474
+        || state.at != context.arithmetic_at(2474)?
         || state.equations.len() != 72
     {
         return Err(format!(
@@ -550,7 +559,8 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut attention: A0Leaves) -> Result<A
 
     for p in &planes {
         println!(
-            "A0_SCORE_PLANE call={} segment={:?} first={} planes={} pieces={} point_bits={}",
+            "{}_SCORE_PLANE call={} segment={:?} first={} planes={} pieces={} point_bits={}",
+            context.name(),
             p.call,
             p.segment,
             p.first_slot,
@@ -561,16 +571,17 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut attention: A0Leaves) -> Result<A
     }
 
     println!(
-        "A0_SCORE_HANDOFF planes={} sumchecks={} slots={} next_round={}",
+        "{}_SCORE_HANDOFF planes={} sumchecks={} slots={} next_round={}",
+        context.name(),
         planes.len(),
         scores.len(),
         state.next_slot,
         state.at + 1,
     );
 
-    println!("A0_KR_CLAIMS_NATIVE=PASS");
-    println!("A0_KFD_SC3_NATIVE=PASS");
-    println!("A0_SCORE_ARRAY_TIES=PENDING");
+    println!("{}_KR_CLAIMS_NATIVE=PASS", context.name());
+    println!("{}_KFD_SC3_NATIVE=PASS", context.name());
+    println!("{}_SCORE_ARRAY_TIES=PENDING", context.name());
 
     Ok(A0Scores {
         attention,

@@ -61,7 +61,12 @@ fn powers(x: E, count: usize) -> Vec<E> {
         .collect()
 }
 
-fn point(chain: &ChainWalk, state: &mut LookupState, count: usize) -> Result<Vec<E>, String> {
+fn point(
+    context: crate::attention_lookup::AttentionContext,
+    chain: &ChainWalk,
+    state: &mut LookupState,
+    count: usize,
+) -> Result<Vec<E>, String> {
     let r = chain
         .rounds
         .get(state.at)
@@ -79,7 +84,12 @@ fn point(chain: &ChainWalk, state: &mut LookupState, count: usize) -> Result<Vec
 
     state.at += 1;
 
-    println!("A0_MAX_ZERO round={} coordinates={}", r.round, point.len(),);
+    println!(
+        "{}_MAX_ZERO round={} coordinates={}",
+        context.name(),
+        r.round,
+        point.len(),
+    );
 
     Ok(point)
 }
@@ -87,6 +97,7 @@ fn point(chain: &ChainWalk, state: &mut LookupState, count: usize) -> Result<Vec
 /// BAT-sigma may carry hidden values preceding
 /// the actual challenge in the same round.
 fn batch(
+    context: crate::attention_lookup::AttentionContext,
     proof: &[u8],
     chain: &ChainWalk,
     state: &mut LookupState,
@@ -136,8 +147,12 @@ fn batch(
     state.at += 1;
 
     println!(
-        "A0_MAX_BATCH round={} prefix={} first={} count={} challenge={x:?}",
-        r.round, shown, first, count,
+        "{}_MAX_BATCH round={} prefix={} first={} count={} challenge={x:?}",
+        context.name(),
+        r.round,
+        shown,
+        first,
+        count,
     );
 
     Ok((first, powers(x, count)))
@@ -206,15 +221,19 @@ pub fn selected_key_sum(
     Ok(sum)
 }
 
-fn inspect_sc3(state: &LookupState, name: &str, sc: &Sc3) -> Result<(), String> {
+fn inspect_sc3(
+    context: crate::attention_lookup::AttentionContext,
+    state: &LookupState,
+    name: &str,
+    sc: &Sc3,
+) -> Result<(), String> {
     let row = state.slots.materialize(&sc.row)?;
 
     if row.coefficients.is_empty() || row.coefficients.keys().any(|&j| j >= state.next_slot) {
         return Err("A0 MAX: invalid SC3 affine row".into());
     }
 
-    println!(
-        "A0_MAX_SC3 name={} vars={} pairs={} hp_first={} end_first={} slots={} next_round={} mask_terms={} constant={:?}",
+    println!("{}_MAX_SC3 name={} vars={} pairs={} hp_first={} end_first={} slots={} next_round={} mask_terms={} constant={:?}", context.name(),
         name,
         sc.point.len(),
         sc.pairs,
@@ -230,6 +249,8 @@ fn inspect_sc3(state: &LookupState, name: &str, sc: &Sc3) -> Result<(), String> 
 }
 
 pub fn run(proof: &[u8], chain: &ChainWalk, mut values: A0Values) -> Result<A0Maxima, String> {
+    let context = values.scores.attention.lookup.context;
+
     let g = &values.scores.attention.lookup.public.geometry;
 
     let lt = g.lt as usize;
@@ -248,13 +269,16 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut values: A0Values) -> Result<A0Ma
 
     let state = &mut values.scores.attention.lookup.state;
 
-    if state.at != 2506 || state.next_slot != 1686 || state.equations.len() != 72 {
+    if state.at != context.arithmetic_at(2506)?
+        || state.next_slot != 1686
+        || state.equations.len() != 72
+    {
         return Err("A0 MAX: invalid entry state".into());
     }
 
     // ZERO:
     // tg | ti | tk | tbg | tbi.
-    let points = point(chain, state, 2 * lgk + 2 * lt + 4)?;
+    let points = point(context, chain, state, 2 * lgk + 2 * lt + 4)?;
 
     let tg = points[..lgk].to_vec();
 
@@ -268,7 +292,7 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut values: A0Values) -> Result<A0Ma
 
     // Maximum values, then the first
     // batching challenge.
-    let (maxima_first, om) = batch(proof, chain, state, np, np)?;
+    let (maxima_first, om) = batch(context, proof, chain, state, np, np)?;
 
     let mut start_f = Affine::default();
 
@@ -276,7 +300,7 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut values: A0Values) -> Result<A0Ma
         start_f.add_scaled(&Affine::slot(maxima_first + b as u32), w);
     }
 
-    if state.next_slot != 1694 || state.at != 2508 {
+    if state.next_slot != 1694 || state.at != context.arithmetic_at(2508)? {
         return Err("A0 MAX: attainment entry".into());
     }
 
@@ -311,11 +335,11 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut values: A0Values) -> Result<A0Ma
 
     state.at = channel.next_index();
 
-    if state.next_slot != 1755 || state.at != 2525 {
+    if state.next_slot != 1755 || state.at != context.arithmetic_at(2525)? {
         return Err("A0 MAX: attainment boundary".into());
     }
 
-    inspect_sc3(state, "F", &attained)?;
+    inspect_sc3(context, state, "F", &attained)?;
 
     let ri = &attained.point[..lt];
 
@@ -324,7 +348,7 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut values: A0Values) -> Result<A0Ma
     // SCD starts from the batched B endpoints
     // of SC3-F. No standalone selected-key
     // array is assumed to exist.
-    let (_, om4) = batch(proof, chain, state, np, 0)?;
+    let (_, om4) = batch(context, proof, chain, state, np, 0)?;
 
     let mut start_d = Affine::default();
 
@@ -372,7 +396,7 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut values: A0Values) -> Result<A0Ma
 
     state.at = channel.next_index();
 
-    if state.next_slot != 1877 || state.at != 2542 {
+    if state.next_slot != 1877 || state.at != context.arithmetic_at(2542)? {
         return Err("A0 MAX: SCD boundary".into());
     }
 
@@ -382,8 +406,7 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut values: A0Values) -> Result<A0Ma
         return Err("A0 MAX: invalid SCD row".into());
     }
 
-    println!(
-        "A0_MAX_SCD vars={} degree_y={} endpoints={} hp_first={} end_first={} slots={} next_round={} mask_terms={} constant={:?}",
+    println!("{}_MAX_SCD vars={} degree_y={} endpoints={} hp_first={} end_first={} slots={} next_round={} mask_terms={} constant={:?}", context.name(),
         selected.point.len(),
         shape.degree_y,
         selected.endpoints,
@@ -398,7 +421,7 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut values: A0Values) -> Result<A0Ma
     // Index Booleanity:
     // the two endpoint maps are tied later
     // to bit and bit-minus-one.
-    let (_, om5) = batch(proof, chain, state, np, 0)?;
+    let (_, om5) = batch(context, proof, chain, state, np, 0)?;
 
     let mut bit_weights = Vec::new();
 
@@ -432,7 +455,10 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut values: A0Values) -> Result<A0Ma
 
     state.at = channel.next_index();
 
-    if state.next_slot != 1929 || state.at != 2557 || state.equations.len() != 72 {
+    if state.next_slot != 1929
+        || state.at != context.arithmetic_at(2557)?
+        || state.equations.len() != 72
+    {
         return Err(format!(
             "A0 MAX: final inventory slots={} equations={} next_round={}",
             state.next_slot,
@@ -441,7 +467,7 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut values: A0Values) -> Result<A0Ma
         ));
     }
 
-    inspect_sc3(state, "H", &bits)?;
+    inspect_sc3(context, state, "H", &bits)?;
 
     let next = chain
         .rounds
@@ -471,17 +497,18 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut values: A0Values) -> Result<A0Ma
     }
 
     println!(
-        "A0_MAX_HANDOFF sc3=2 scd=1 endpoints={} slots={} next_round={}",
+        "{}_MAX_HANDOFF sc3=2 scd=1 endpoints={} slots={} next_round={}",
+        context.name(),
         4 * np + selected.endpoints,
         state.next_slot,
         state.at + 1,
     );
 
-    println!("A0_MAX_ATTAINED_NATIVE=PASS");
-    println!("A0_SELECTED_KEY_NATIVE=PASS");
-    println!("A0_INDEX_BOOLEANITY_NATIVE=PASS");
-    println!("A0_MAX_ARRAY_TIES=PENDING");
-    println!("A0_SMALLNESS=PENDING");
+    println!("{}_MAX_ATTAINED_NATIVE=PASS", context.name());
+    println!("{}_SELECTED_KEY_NATIVE=PASS", context.name());
+    println!("{}_INDEX_BOOLEANITY_NATIVE=PASS", context.name());
+    println!("{}_MAX_ARRAY_TIES=PENDING", context.name());
+    println!("{}_SMALLNESS=PENDING", context.name());
 
     Ok(A0Maxima {
         values,

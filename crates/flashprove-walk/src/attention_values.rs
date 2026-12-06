@@ -124,6 +124,7 @@ fn segment(attention: &A0Leaves, wanted: Segment) -> Result<WeightedSegment, Str
 }
 
 fn prefix(
+    context: crate::attention_lookup::AttentionContext,
     proof: &[u8],
     chain: &ChainWalk,
     state: &mut LookupState,
@@ -167,14 +168,22 @@ fn prefix(
     state.next_slot += count as u32;
 
     println!(
-        "A0_VALUE_PREFIX round={} first={} count={} next_slot={}",
-        r.round, first, count, state.next_slot,
+        "{}_VALUE_PREFIX round={} first={} count={} next_slot={}",
+        context.name(),
+        r.round,
+        first,
+        count,
+        state.next_slot,
     );
 
     Ok(first)
 }
 
-fn batch(chain: &ChainWalk, state: &mut LookupState) -> Result<E, String> {
+fn batch(
+    context: crate::attention_lookup::AttentionContext,
+    chain: &ChainWalk,
+    state: &mut LookupState,
+) -> Result<E, String> {
     let r = chain
         .rounds
         .get(state.at)
@@ -193,7 +202,11 @@ fn batch(chain: &ChainWalk, state: &mut LookupState) -> Result<E, String> {
 
     state.at += 1;
 
-    println!("A0_VALUE_BATCH round={} gamma={gamma:?}", r.round,);
+    println!(
+        "{}_VALUE_BATCH round={} gamma={gamma:?}",
+        context.name(),
+        r.round,
+    );
 
     Ok(gamma)
 }
@@ -267,11 +280,13 @@ fn run_sc3(
     proof: &[u8],
     chain: &ChainWalk,
     state: &mut LookupState,
-    name: &str,
+    diagnostic: (crate::attention_lookup::AttentionContext, &str),
     start: u32,
     shape: Sc3Shape,
     weights: impl FnOnce(&[E]) -> Result<Vec<E>, &'static str>,
 ) -> Result<Sc3, String> {
+    let (context, name) = diagnostic;
+
     let first = state.next_slot;
 
     let mut channel = PscChannel::new(proof, chain, state.at)?;
@@ -295,8 +310,7 @@ fn run_sc3(
         return Err("A0 VALUES: invalid affine reduction".into());
     }
 
-    println!(
-        "A0_VALUE_SC3 name={} vars={} pairs={} start={} hp_first={} end_first={} next_slot={} next_round={} mask_terms={} constant={:?}",
+    println!("{}_VALUE_SC3 name={} vars={} pairs={} start={} hp_first={} end_first={} next_slot={} next_round={} mask_terms={} constant={:?}", context.name(),
         name,
         sc.point.len(),
         sc.pairs,
@@ -313,6 +327,8 @@ fn run_sc3(
 }
 
 pub fn run(proof: &[u8], chain: &ChainWalk, mut scores: A0Scores) -> Result<A0Values, String> {
+    let context = scores.attention.lookup.context;
+
     let a = &scores.attention;
 
     let g = &a.lookup.public.geometry;
@@ -373,13 +389,16 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut scores: A0Scores) -> Result<A0Va
 
     let state = &mut scores.attention.lookup.state;
 
-    if state.at != 2474 || state.next_slot != 1548 || state.equations.len() != 72 {
+    if state.at != context.arithmetic_at(2474)?
+        || state.next_slot != 1548
+        || state.equations.len() != 72
+    {
         return Err("A0 VALUES: invalid entry state".into());
     }
 
     // Step 5: five WL claims, lt IX claims,
     // two WH claims, followed by SC3 epsilon.
-    let first = prefix(proof, chain, state, 5 + lt + 2)?;
+    let first = prefix(context, proof, chain, state, 5 + lt + 2)?;
 
     let acc = first;
     let zo = first + 1;
@@ -398,7 +417,7 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut scores: A0Scores) -> Result<A0Va
         proof,
         chain,
         state,
-        "E",
+        (context, "E"),
         zo,
         Sc3Shape {
             variables: lgk + lt,
@@ -413,15 +432,15 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut scores: A0Scores) -> Result<A0Va
         },
     )?;
 
-    if state.next_slot != 1601 || state.at != 2484 {
+    if state.next_slot != 1601 || state.at != context.arithmetic_at(2484)? {
         return Err("A0 VALUES: output boundary".into());
     }
 
     // Step 6: numerator and denominator
     // are combined with one public challenge.
-    let gamma = batch(chain, state)?;
+    let gamma = batch(context, chain, state)?;
 
-    let combined = prefix(proof, chain, state, 2)?;
+    let combined = prefix(context, proof, chain, state, 2)?;
 
     let zihi = &ziw[..lnt];
 
@@ -433,7 +452,7 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut scores: A0Scores) -> Result<A0Va
         proof,
         chain,
         state,
-        "VPM",
+        (context, "VPM"),
         combined,
         Sc3Shape {
             variables: lgk + 2 * lnt - 1 + lb,
@@ -466,7 +485,7 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut scores: A0Scores) -> Result<A0Va
         proof,
         chain,
         state,
-        "VPD",
+        (context, "VPD"),
         combined + 1,
         Sc3Shape {
             variables: lgk + lnt + lb,
@@ -483,7 +502,10 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut scores: A0Scores) -> Result<A0Va
 
     // The following round belongs to the
     // maximum-attainment / index-bit protocol.
-    if state.next_slot != 1686 || state.at != 2506 || state.equations.len() != 72 {
+    if state.next_slot != 1686
+        || state.at != context.arithmetic_at(2506)?
+        || state.equations.len() != 72
+    {
         return Err(format!(
             "A0 VALUES: final state slots={} equations={} next_round={}",
             state.next_slot,
@@ -517,26 +539,28 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut scores: A0Scores) -> Result<A0Va
     let materialized = state.slots.materialize(&balance)?;
 
     println!(
-        "A0_VALUE_BALANCE constant={:?} masks={}",
+        "{}_VALUE_BALANCE constant={:?} masks={}",
+        context.name(),
         materialized.constant,
         materialized.coefficients.len(),
     );
 
-    println!("A0_VALUE_WJV={wjv:?}");
+    println!("{}_VALUE_WJV={wjv:?}", context.name());
 
     println!(
-        "A0_VALUE_HANDOFF sumchecks=3 endpoints={} slots={} next_round={}",
+        "{}_VALUE_HANDOFF sumchecks=3 endpoints={} slots={} next_round={}",
+        context.name(),
         6 * np,
         state.next_slot,
         state.at + 1,
     );
 
-    println!("A0_OUTPUT_SC3_NATIVE=PASS");
-    println!("A0_VPM_SC3_NATIVE=PASS");
-    println!("A0_VPD_SC3_NATIVE=PASS");
+    println!("{}_OUTPUT_SC3_NATIVE=PASS", context.name());
+    println!("{}_VPM_SC3_NATIVE=PASS", context.name());
+    println!("{}_VPD_SC3_NATIVE=PASS", context.name());
 
-    println!("A0_VALUE_ARRAY_TIES=PENDING");
-    println!("A0_MAXIMA_REDUCTION=PENDING");
+    println!("{}_VALUE_ARRAY_TIES=PENDING", context.name());
+    println!("{}_MAXIMA_REDUCTION=PENDING", context.name());
 
     Ok(A0Values {
         scores,
