@@ -2911,10 +2911,52 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("IOPP_ALL_CS_NATIVE=PASS");
             println!("IOPP_ALL_FOLDS_NATIVE=PASS");
 
-            let terminal_session =
+            let (terminal_session,terminal_book) =
                 base.verify_iopp_base(&proof,first)?;
 
             println!("IOPP_LIVE_BASE_NATIVE=PASS");
+
+            let index_masks =
+                terminal_session.statement()
+                    .checked_oracle(4)?;
+
+            if !index_masks.sampled
+                || index_masks.shape.main_rows != 0
+                || index_masks.shape.mask_rows != 1
+                || index_masks.shape.mask_code != Some(10)
+                || !index_masks.groups.is_empty()
+                || index_masks.spent_as_mask
+            {
+                return Err(
+                    "LIN: invalid index-mask handoff".into()
+                );
+            }
+
+            let index_place =
+                terminal_book.place(4)
+                    .ok_or("LIN: missing index-mask placement")?;
+
+            if index_place.tree != 1
+                || index_place.part != 0
+                || terminal_book.trees() != 21
+            {
+                return Err(
+                    "LIN: incorrect first context book".into()
+                );
+            }
+
+            println!(
+                "LIN_LIVE_CONTEXT trees={} index_masks=4 tree={} part={} samples={}",
+                terminal_book.trees(),
+                index_place.tree,
+                index_place.part,
+                index_masks.sample_rows.len(),
+            );
+
+            println!("LIN_INDEX_MASK_HANDOFF=PASS");
+            println!("LIN_FIRST_CONTEXT_PRESERVED=PASS");
+
+
 
             match terminal_session.require_all_tested() {
                 Ok(()) => {

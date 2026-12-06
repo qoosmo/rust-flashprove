@@ -10974,7 +10974,7 @@ impl IoppBat {
         self,
         proof: &[u8],
         chain: &ChainWalk,
-    ) -> Result<PscSession,String> {
+    ) -> Result<(PscSession,TreeBook),String> {
 
         let IoppBat {
             mut session,
@@ -11729,7 +11729,7 @@ impl IoppBat {
         println!("IOPP_BASE_NATIVE=PASS");
         println!("MAIN_REQ_TERMINAL_RELATION=DISCHARGED");
 
-        Ok(session)
+        Ok((session,book))
     }
 }
 
