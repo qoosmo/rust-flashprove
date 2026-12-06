@@ -3393,7 +3393,121 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("LIN_PREMATURE_SETTLEMENT_REJECTED=PASS");
             println!("LIN_W_ADMISSION=PASS");
             println!("LIN_FIRST_LIVE_HANDOFF=PASS");
-            println!("LIN_SECOND_CHAIN_AUTHENTICATION=PENDING");
+
+            let lin_shared =
+                flashprove_walk::shared_chain::verify_shared_context(
+                    &proof,
+                    &w,
+                    &sp,
+                    &ss,
+                )?;
+
+            // LIN's first and shared contexts must
+            // be bound to the same public shape.
+            if lin_first.shape.to_bytes()
+                != lin_shared.shape.to_bytes()
+            {
+                return Err(
+                    "LIN: first/shared shape mismatch".into()
+                );
+            }
+
+            let p1 =
+                flashprove_transcript::first_query
+                    ::parse_parameters(&fp)
+                    .map_err(|e|e.to_string())?;
+
+            let p3 =
+                flashprove_transcript::first_query
+                    ::parse_parameters(&sp)
+                    .map_err(|e|e.to_string())?;
+
+            for name in [
+                "codes",
+                "the test on the table",
+            ] {
+                let a = p1.items.iter()
+                    .filter(|i|i.name==name)
+                    .collect::<Vec<_>>();
+
+                let b = p3.items.iter()
+                    .filter(|i|i.name==name)
+                    .collect::<Vec<_>>();
+
+                if a.len()!=1
+                    || b.len()!=1
+                    || a[0].value != b[0].value
+                {
+                    return Err(format!(
+                        "LIN: public mismatch {name}"
+                    ));
+                }
+            }
+
+            let a =
+                flashprove_walk::parse_items(&fs_)
+                    .map_err(|e|e.to_string())?;
+
+            let b =
+                flashprove_walk::parse_items(&ss)
+                    .map_err(|e|e.to_string())?;
+
+            let a = a.iter()
+                .filter(|i|i.name=="table")
+                .collect::<Vec<_>>();
+
+            let b = b.iter()
+                .filter(|i|i.name=="table")
+                .collect::<Vec<_>>();
+
+            if a.len()!=1
+                || b.len()!=1
+                || a[0].value != b[0].value
+            {
+                return Err(
+                    "LIN: table binding mismatch".into()
+                );
+            }
+
+            lin_shared.statement
+                .require_all_tested()?;
+
+            let omega =
+                lin_shared.statement
+                    .checked_oracle(lin_shared.omega)?;
+
+            if !omega.sampled
+                || lin_shared.psi.len()
+                    != lin_first.shape.k_col() as usize
+            {
+                return Err(
+                    "LIN: shared context geometry".into()
+                );
+            }
+
+            println!(
+                "LIN_SHARED_HANDOFF omega={} psi={} notes={}",
+                lin_shared.omega,
+                lin_shared.psi.len(),
+                lin_shared.notes.len(),
+            );
+
+            println!(
+                "LIN_FIRST_SHARED_PUBLIC_MATCH=PASS"
+            );
+
+            println!(
+                "LIN_FIRST_SHARED_TABLE_MATCH=PASS"
+            );
+
+            println!(
+                "LIN_SHARED_CONTEXT_INTEGRATION=PASS"
+            );
+
+            println!(
+                "LIN_SECOND_CHAIN_AUTHENTICATION=PENDING"
+            );
+
 
 
             println!("MAIN_REQ_LIFECYCLE_AUDIT=PENDING");

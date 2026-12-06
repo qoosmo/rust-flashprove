@@ -19,12 +19,43 @@ pub type Note = (usize, &'static str, E);
 
 /// The shared chain's notes; `Err` if a check rejects or the proof does not have the
 /// expected shape. `shared_parameters`, `shared_statement`: the shared chain's first query.
+
+/// Shared LIN state returned only after the
+/// complete shared proximity verification.
+pub struct SharedLinContext {
+    pub statement: flashprove_iop::relation::Statement,
+    pub book: flashprove_iop::book::TreeBook,
+    pub shape: flashprove_iop::shapes::LinShape,
+    pub psi: Vec<E>,
+    pub omega: u32,
+    pub root: [u8;32],
+    pub seal: [u8;32],
+    pub notes: Vec<Note>,
+}
+
+/// Preserve the existing diagnostic API.
 pub fn shared_chain_notes(
     proof: &[u8],
     w: &ProofWalk,
     shared_parameters: &[u8],
     shared_statement: &[u8],
-) -> Result<Vec<Note>, String> {
+) -> Result<Vec<Note>,String> {
+    Ok(
+        verify_shared_context(
+            proof,
+            w,
+            shared_parameters,
+            shared_statement,
+        )?.notes
+    )
+}
+
+pub fn verify_shared_context(
+    proof: &[u8],
+    w: &ProofWalk,
+    shared_parameters: &[u8],
+    shared_statement: &[u8],
+) -> Result<SharedLinContext,String> {
     let shared = w
         .chains
         .iter()
@@ -509,6 +540,14 @@ pub fn shared_chain_notes(
                 fold::fold_shape_check(st, &fs)?;
                 fold::fold_row_check(st, &fs, &row)?;
                 let eps = ext(shared.draw(eps_round).ok_or("no eps draw")?.extension())?;
+
+                st.spend_as_mask(fresh)?;
+
+                println!(
+                    "LIN_SHARED_MASK_SPENT kind=FOLD oracle={}",
+                    fresh,
+                );
+
                 let single = fold::fold_output(st, &fs, row, fresh, eps, &gamma, fold_t);
                 let seed_round = eps_round + si.k as u64 + 1;
                 cs_round = seed_round + 1;
@@ -582,6 +621,15 @@ pub fn shared_chain_notes(
             let mut c = row.c.clone();
             c.fix_low(&[E::ZERO], 1, E::ONE);
             let star = fresh;
+
+            st.spend_as_mask(star)?;
+
+            println!(
+                "LIN_SHARED_MASK_SPENT kind=BASE oracle={}",
+                star,
+            );
+
+
             let code = codes.base[sl.code as usize];
             let zk = codes.mask[sl.mask_code as usize];
             let (lam_round, base_round) = (cs_round + 1, cs_round + 2);
@@ -641,6 +689,15 @@ pub fn shared_chain_notes(
                     return Err("BASE: the encoding of the masked message differs from the opened symbols at a listed position".into());
                 }
             }
+
+            println!(
+                "LIN_SHARED_BASE_AUTHENTICATION group={} round={} positions={} encodings={}",
+                t.group,
+                base_round,
+                rec.draw_list.len(),
+                2*rec.draw_list.len(),
+            );
+
             Ok(notes)
         };
         let tu = Test {
@@ -676,7 +733,152 @@ pub fn shared_chain_notes(
             }
         }
         all.sort_by_key(|n| n.0);
+
+        // The shared statement must have no
+        // unresolved sampled-oracle obligations.
+        st.require_all_tested()?;
+
+        let omega_state =
+            st.checked_oracle(omega_id)?;
+
+        if !omega_state.sampled
+            || omega_state.groups.is_empty()
+            || omega_state.spent_as_mask
+            || omega_state.shape != shape.omega
+            || omega_state.sample_rows.len()
+                != shape.omega.answers as usize
+        {
+            return Err(
+                "LIN SHARED: invalid Omega handoff".into()
+            );
+        }
+
+        // Validate all shared mask-only riders.
+        let mut spent = Vec::new();
+
+        for id in 0_u32.. {
+            let o = match st.checked_oracle(id) {
+                Ok(o)=>o,
+                Err(_)=>break,
+            };
+
+            if o.shape.answers == 0 {
+                if o.sampled || !o.spent_as_mask {
+                    return Err(format!(
+                        "LIN SHARED: unused masking oracle {id}"
+                    ));
+                }
+
+                spent.push(id);
+            }
+
+            println!(
+                "LIN_SHARED_ORACLE id={} sampled={} spent={} groups={:?}",
+                id,
+                o.sampled,
+                o.spent_as_mask,
+                o.groups,
+            );
+        }
+
+        let place = book.place(omega_id)
+            .ok_or("LIN SHARED: Omega has no placement")?;
+
+        let omega_root = *shared.roots
+            .get(place.tree as usize)
+            .ok_or("LIN SHARED: Omega has no root")?;
+
+        let seal = shared.seal
+            .ok_or("LIN SHARED: missing seal")?;
+
+        let mut groups = 0_usize;
+
+        for id in 0_u32.. {
+            let g = match st.checked_group(id) {
+                Ok(g)=>g,
+                Err(_)=>break,
+            };
+
+            if !g.in_run {
+                return Err(
+                    "LIN SHARED: group not tested".into()
+                );
+            }
+
+            groups += 1;
+        }
+
+        println!(
+            "LIN_SHARED_OMEGA oracle={} tree={} part={} main_at={} samples={}",
+            omega_id,
+            place.tree,
+            place.part,
+            place.main_at,
+            omega_state.sample_rows.len(),
+        );
+
+        println!(
+            "LIN_SHARED_OMEGA_ROOT={}",
+            omega_root.iter()
+                .map(|b|format!("{b:02x}"))
+                .collect::<String>(),
+        );
+
+        println!(
+            "LIN_SHARED_SEAL={}",
+            seal.iter()
+                .map(|b|format!("{b:02x}"))
+                .collect::<String>(),
+        );
+
+        for (j,&v) in psi.iter().enumerate() {
+            println!(
+                "LIN_SHARED_PSI index={} value={:?}",
+                j,v,
+            );
+        }
+
+        println!(
+            "LIN_SHARED_SAMPLE_TARGET={:?}",
+            omega_state.sample_rows[0].target,
+        );
+
+        println!(
+            "LIN_SHARED_SPENT_MASK_IDS={:?}",
+            spent,
+        );
+
+        println!(
+            "LIN_SHARED_GROUPS_TESTED={}/{}",
+            groups,groups,
+        );
+
+        println!(
+            "LIN_SHARED_NOTES={}",
+            all.len(),
+        );
+
+        println!(
+            "LIN_SHARED_MASK_LIFECYCLE=PASS"
+        );
+
+        println!(
+            "LIN_SHARED_ALL_TESTED=PASS"
+        );
+
+        println!(
+            "LIN_SHARED_CONTEXT_AUTHENTICATED=PASS"
+        );
+
+        Ok(SharedLinContext {
+            statement: st,
+            book,
+            shape,
+            psi,
+            omega: omega_id,
+            root: omega_root,
+            seal,
+            notes: all,
+        })
     }
-    all.sort_by_key(|n| n.0);
-    Ok(all)
 }
