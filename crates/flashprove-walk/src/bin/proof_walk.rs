@@ -2956,6 +2956,59 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("LIN_INDEX_MASK_HANDOFF=PASS");
             println!("LIN_FIRST_CONTEXT_PRESERVED=PASS");
 
+            for round in 8022_usize..=8037 {
+                let rec = first.rounds.get(round-1)
+                    .ok_or("LIN: missing first-chain round")?;
+
+                if rec.round != round as u64 {
+                    return Err(
+                        "LIN: incorrect round index".into()
+                    );
+                }
+
+                println!(
+                    "LIN_BATT_ROUND round={} name={} kind={:?} bytes={} offset={}",
+                    round,
+                    rec.name,
+                    rec.kind,
+                    rec.message_bytes,
+                    rec.message_offset,
+                );
+            }
+
+            println!("LIN_BATT_ROUND_INVENTORY=PASS");
+
+            let index_oracle =
+                terminal_session.statement()
+                    .checked_oracle(4)?;
+
+            let index_code_id =
+                index_oracle.shape.mask_code
+                    .ok_or("LIN: missing index-mask code")?;
+
+            let index_code =
+                terminal_session.statement()
+                    .codes()
+                    .mask
+                    .get(index_code_id as usize)
+                    .ok_or("LIN: invalid index-mask code")?;
+
+            println!(
+                "LIN_INDEX_MASK_CODE id={} ell={} r={} log_n={} pads={:?}",
+                index_code_id,
+                index_code.ell,
+                index_code.r,
+                index_code.log_n,
+                index_oracle.pad,
+            );
+
+            println!(
+                "LIN_INDEX_MASK_SAMPLE_TARGET={:?}",
+                index_oracle.sample_rows[0].target,
+            );
+
+
+
 
 
             match terminal_session.require_all_tested() {
