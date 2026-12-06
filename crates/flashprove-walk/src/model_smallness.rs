@@ -185,9 +185,52 @@ pub fn run(
     policy: &[u8],
     b_columns: usize,
 ) -> Result<SmallnessState, String> {
-    if chain.label != 0x46524d01 || state.at != 988 || state.next_slot != 2006 {
-        return Err("SMALLNESS: invalid initial state".into());
+    if state.at != 988 {
+        return Err("SMALLNESS: G0 transcript boundary".into());
     }
+
+    run_group(proof, chain, state, model, policy, b_columns, 0)
+}
+
+/// Feed-forward smallness entry.
+///
+/// The matrix geometry is shared. G1 has no
+/// embedding scalar in its local mask inventory.
+pub fn run_group(
+    proof: &[u8],
+    chain: &ChainWalk,
+    state: &mut LookupState,
+    model: &ModelPlan,
+    policy: &[u8],
+    b_columns: usize,
+    model_group: usize,
+) -> Result<SmallnessState, String> {
+    if model_group >= 2 {
+        return Err("SMALLNESS: invalid model group".into());
+    }
+
+    let expected_slot = 2006_u32 - model_group as u32;
+
+    let expected_u3 = 167328_u64 - 640 * model_group as u64;
+
+    if chain.label != 0x46524d01
+        || state.next_slot != expected_slot
+        || state.equations.len() != 77
+        || model.total != expected_u3
+    {
+        return Err("SMALLNESS: initial segment geometry".into());
+    }
+
+    let has_embedding = model.table("xbI@Z_E").is_ok();
+
+    if has_embedding != (model_group == 0) {
+        return Err("SMALLNESS: embedding allocation mismatch".into());
+    }
+
+    let start_at = state.at;
+    let start_slot = state.next_slot;
+
+    state.slots.require_initialized(start_slot as usize)?;
 
     let (plan, names) = geometry(model, policy, b_columns)?;
 
@@ -223,7 +266,33 @@ pub fn run(
         plan.zz_columns()
     );
 
-    receive(proof, chain, state, plan, names)
+    let result = receive(proof, chain, state, plan, names)?;
+
+    if state.at != start_at + 5
+        || state.next_slot != start_slot
+        || result.first_slot != start_slot
+        || state.equations.len() != 77
+        || result.trits.len() != 396672
+    {
+        return Err("SMALLNESS: relative accounting mismatch".into());
+    }
+
+    println!(
+        "FF_SMALLNESS model_group={} start_round={} next_round={} first_slot={} matrices={} rows={} columns={} trits={} tau={} zz_columns={} u3_length={}",
+        model_group,
+        start_at + 1,
+        state.at + 1,
+        result.first_slot,
+        result.plan.matrices.len(),
+        result.plan.matrix_rows,
+        result.plan.matrix_columns,
+        result.trits.len(),
+        result.plan.tau,
+        result.plan.zz_columns(),
+        model.total,
+    );
+
+    Ok(result)
 }
 
 /// Common SEND/RNG/SEND reception for a

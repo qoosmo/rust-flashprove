@@ -1078,7 +1078,124 @@ fn run(args: &[String]) -> Result<(), String> {
         println!("G1_WEIGHT_FACTORS_NATIVE=PASS");
         println!("G1_WEIGHT_PENDING_NATIVE=PASS");
         println!("G1_WEIGHT_LIN_DISCHARGE=PENDING");
-        println!("G1_SMALLNESS=PENDING");
+
+        // Smallness test: derive the matrix inventory
+        // from G1's model plan, not G0's U3 allocation.
+        let smallness = flashprove_walk::model_smallness::run_group(
+            &proof,
+            first,
+            &mut lookup.state,
+            &model_plan,
+            &policy,
+            2048,
+            model_group,
+        )?;
+
+        if lookup.state.at + 1 != 4196
+            || lookup.state.next_slot != 2005
+            || smallness.first_slot != 2005
+            || smallness.plan.matrices.len() != 9
+            || smallness.plan.matrix_rows != 65536
+            || smallness.plan.matrix_columns != 3099
+            || smallness.plan.zz_columns() != 131072
+            || smallness.trits.len() != 396672
+        {
+            return Err("G1 SMALLNESS: handoff geometry".into());
+        }
+
+        if smallness.names != ["af0", "af1", "af2", "ad0", "ar", "b", "qa", "xbO", "xbI"] {
+            return Err("G1 SMALLNESS: matrix order".into());
+        }
+
+        println!(
+    "G1_SMALLNESS_HANDOFF matrices={} rows={} columns={} trits={} first_slot={} next_round={}",
+    smallness.plan.matrices.len(),
+    smallness.plan.matrix_rows,
+    smallness.plan.matrix_columns,
+    smallness.trits.len(),
+    smallness.first_slot,
+    lookup.state.at + 1,
+);
+
+        println!("G1_SMALLNESS_NATIVE=PASS");
+
+        // Reuse the exact digit-forest kernel that
+        // already serves G0 and A0.
+        let digit_forest = flashprove_walk::model_smallness_forest::run(
+            &proof,
+            first,
+            &mut lookup.state,
+            &smallness,
+            &policy,
+        )?;
+
+        let geometry = digit_forest.geometry;
+
+        if geometry.dt != 23
+            || geometry.rk != 1
+            || geometry.nt != 2
+            || geometry.v != 24
+            || geometry.d != 11
+            || geometry.real_per_call != 8388608
+            || geometry.padded_per_call != 8388608
+            || geometry.padding_per_call != 0
+            || geometry.equations() != 67
+            || geometry.slots() != 1198
+            || digit_forest.first_equation != 77
+            || digit_forest.first_slot != 2005
+            || lookup.state.equations.len() != 144
+            || lookup.state.next_slot != 3203
+            || lookup.state.at + 1 != 4855
+        {
+            return Err("G1 DIGIT_FOREST: inventory mismatch".into());
+        }
+
+        if digit_forest.key.rho.len() != 24
+            || digit_forest.leaves.pending_leaf.point.len() != 16
+            || digit_forest.leaves.bit_point.len() != 16
+        {
+            return Err("G1 DIGIT_FOREST: point dimensions".into());
+        }
+
+        // With no padded keys the correction is
+        // the multiplicative identity.
+        let digit_padding = flashprove_walk::model_smallness_forest::padding_factor(
+            &geometry,
+            digit_forest.theta,
+            digit_forest.alpha,
+        );
+
+        if digit_padding != flashprove_field::Ext3::ONE {
+            return Err("G1 DIGIT_FOREST: nontrivial padding".into());
+        }
+
+        println!(
+    "G1_DIGIT_FOREST_GEOMETRY dt={} rk={} nt={} v={} d={} real_per_call={} padding_per_call={}",
+    geometry.dt,
+    geometry.rk,
+    geometry.nt,
+    geometry.v,
+    geometry.d,
+    geometry.real_per_call,
+    geometry.padding_per_call,
+);
+
+        println!(
+    "G1_DIGIT_FOREST_HANDOFF group={} first_slot={} forest_slots={} next_slot={} first_equation={} forest_equations={} equations={} next_round={}",
+    lookup.group,
+    digit_forest.first_slot,
+    geometry.slots(),
+    lookup.state.next_slot,
+    digit_forest.first_equation,
+    geometry.equations(),
+    lookup.state.equations.len(),
+    lookup.state.at + 1,
+);
+
+        println!("G1_DIGIT_PADDING_IDENTITY=PASS");
+        println!("G1_DIGIT_FOREST_NATIVE=PASS");
+        println!("G1_DIGIT_BINDINGS=PENDING");
+        println!("G1_FUNCTIONAL_READS=PENDING");
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {
