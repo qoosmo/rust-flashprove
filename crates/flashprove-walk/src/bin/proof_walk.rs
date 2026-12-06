@@ -518,6 +518,29 @@ fn run(args: &[String]) -> Result<(), String> {
             "GROUP2_START_HANDOFF group={} carrying={} fresh={} next_round={}",
             group2.group, group2.carrying, group2.fresh_mask, group2.next_round,
         );
+
+        // Group 2 is the second feed-forward segment.
+        let mask_capacity = group2.session.left(16)? as usize;
+
+        let lookup = flashprove_walk::lookup_tie::begin_feed_forward(
+            &proof,
+            first,
+            &policy,
+            group2.group as usize,
+            group2.next_round,
+            mask_capacity,
+        )?;
+
+        println!(
+            "G1_ROOT_TIE_HANDOFF group={} slots={} relations={} next_round={}",
+            lookup.group,
+            lookup.state.next_slot,
+            lookup.state.equations.len(),
+            lookup.state.at + 1,
+        );
+
+        println!("G1_ROOT_TIES_NATIVE=PASS");
+        println!("G1_LOOKUP_LEVELS=PENDING");
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {

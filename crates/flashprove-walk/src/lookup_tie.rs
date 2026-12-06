@@ -372,6 +372,131 @@ pub fn inspect(
     )
 }
 
+/// Entry state for a feed-forward lookup segment.
+///
+/// Transcript indices are absolute.
+/// Hidden-slot indices are local to the segment.
+pub struct FeedForwardLookup {
+    pub group: usize,
+    pub theta: E,
+    pub alpha: E,
+    pub padding: E,
+    pub forest: flashprove_iop::lookup_forest::Forest,
+    pub placed: Vec<crate::lookup_public::PlacedCall>,
+    pub state: crate::lookup_levels::LookupState,
+}
+
+/// Reconstruct the public lookup forest and its
+/// masked root relations.
+///
+/// No reference coefficients or notes are imported.
+pub fn begin_feed_forward(
+    proof: &[u8],
+    chain: &ChainWalk,
+    policy: &[u8],
+    group: usize,
+    first_round: usize,
+    capacity: usize,
+) -> Result<FeedForwardLookup, String> {
+    if chain.label != 0x46524d01 {
+        return Err("FF LOOKUP: wrong chain".into());
+    }
+
+    if group != 0 && group != 2 {
+        return Err("FF LOOKUP: unsupported group".into());
+    }
+
+    let at = first_round
+        .checked_sub(1)
+        .ok_or("FF LOOKUP: invalid round")?;
+
+    if capacity == 0 {
+        return Err("FF LOOKUP: empty mask capacity".into());
+    }
+
+    round_message(proof, chain, at, "LKP shift", RoundKind::Algebraic, 0)?;
+
+    round_message(proof, chain, at + 1, "LKP", RoundKind::Algebraic, 0)?;
+
+    let theta = draw(chain, at, false)?;
+    let alpha = draw(chain, at + 1, false)?;
+
+    let (forest, placed) = crate::lookup_public::reconstruct_placed(policy)?;
+
+    let padding = forest.padding_factor(theta, alpha)?;
+
+    // The full plane-root inventory is determined
+    // by the padded forest's tree dimension.
+    let roots = 2_usize
+        .checked_shl(forest.rk)
+        .ok_or("FF LOOKUP: root inventory overflow")?;
+
+    let ties = reconstruct_root_ties(proof, chain, at + 2, capacity, roots, padding)?;
+
+    let expected_relations = roots - 1;
+
+    let expected_slots = 6 * expected_relations + 1;
+
+    let expected_index = at + 2 + 3 * expected_relations;
+
+    if ties.equations.len() != expected_relations
+        || ties.plane_roots.len() != roots
+        || ties.next_slot as usize != expected_slots
+        || ties.next_index != expected_index
+    {
+        return Err("FF LOOKUP: root accounting".into());
+    }
+
+    ties.slots.require_initialized(expected_slots)?;
+
+    println!(
+        "FF_LOOKUP_ENTRY group={} first_round={} capacity={} roots={}",
+        group, first_round, capacity, roots,
+    );
+
+    println!(
+        "FF_LOOKUP_GEOMETRY group={} dt={} nt={} rk={} v={} d={}",
+        group,
+        forest.dt,
+        forest.nt,
+        forest.rk,
+        forest.key_variables(),
+        forest.table_variables(),
+    );
+
+    println!(
+        "FF_LOOKUP_CHALLENGES group={} theta={:?} alpha={:?} padding={:?}",
+        group, theta, alpha, padding,
+    );
+
+    println!(
+        "FF_ROOT_TIES group={} relations={} slots={} next_round={}",
+        group,
+        ties.equations.len(),
+        ties.next_slot,
+        ties.next_index + 1,
+    );
+
+    let state = crate::lookup_levels::LookupState {
+        slots: ties.slots,
+        equations: ties.equations,
+        next_slot: ties.next_slot,
+        at: ties.next_index,
+        key_root: ties.key_root,
+        plane_roots: ties.plane_roots,
+    };
+
+    Ok(FeedForwardLookup {
+        group,
+        theta,
+        alpha,
+        padding,
+        forest,
+        placed,
+        state,
+    })
+}
+
 /// Reconstructed root ties of one lookup forest.
 ///
 /// The public padding factor and the number of roots
