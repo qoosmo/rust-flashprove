@@ -2339,9 +2339,329 @@ impl HeadCoveredWeights {
     }
 }
 
+/// All five-limb normalization ledger relations.
+pub struct HeadLedgerBindings {
+    pub endpoints: HeadEndpointBindings,
+    pub equations: Vec<(&'static str, U3Equation)>,
+}
+
+fn head_slot(slot: u32) -> U3Equation {
+    U3Equation::new(flashprove_iop::hidden::Affine::slot(slot))
+}
+
+fn head_constant(value: E) -> U3Equation {
+    U3Equation::new(flashprove_iop::hidden::Affine::constant(value))
+}
+
+fn head_norm_row(first: u64) -> Result<flashprove_iop::model_norm::NormRow, String> {
+    use flashprove_iop::model_norm::NormRow;
+
+    if !matches!(first, 6016 | 6144 | 6272) {
+        return Err("H LEDGER: invalid table".into());
+    }
+
+    let digits = (0..99)
+        .map(|j| {
+            let mut a = head_constant(head_base(128));
+
+            a.add_entry(first + j, E::ONE);
+
+            a
+        })
+        .collect();
+
+    Ok(NormRow::from_digits(digits)?)
+}
+
+fn head_norm_parameters(policy: &[u8]) -> Result<(u64, u64), String> {
+    let text = std::str::from_utf8(policy).map_err(|_| "H LEDGER: policy encoding")?;
+
+    let read = |name: &str| -> Result<u64, String> {
+        let mut values = text.lines().filter_map(|l| {
+            let mut w = l.split_whitespace();
+
+            if w.next() == Some(name) {
+                Some(w.collect::<Vec<_>>())
+            } else {
+                None
+            }
+        });
+
+        let v = values
+            .next()
+            .ok_or_else(|| format!("H LEDGER: missing {name}"))?;
+
+        if v.len() != 1 || values.next().is_some() {
+            return Err(format!("H LEDGER: duplicate or malformed {name}"));
+        }
+
+        v[0].parse::<u64>()
+            .map_err(|_| format!("H LEDGER: malformed {name}"))
+    };
+
+    let mf = read("MF")?;
+    let kf = read("KF")?;
+
+    let lo = read("epsF_lo")?;
+    let hi = read("epsF_hi")?;
+
+    if lo > u32::MAX as u64 || hi > u32::MAX as u64 {
+        return Err("H LEDGER: epsilon encoding".into());
+    }
+
+    let eps = lo | (hi << 32);
+
+    if !(24..=47).contains(&mf)
+        || !(17..=32).contains(&kf)
+        || kf + 14 < mf
+        || eps == 0
+        || eps >= 1_u64 << 48
+        || read("xl")? != 5
+    {
+        return Err("H LEDGER: unsafe norm parameters".into());
+    }
+
+    Ok((mf, eps))
+}
+
+impl HeadEndpointBindings {
+    pub fn bind_ledger(self, policy: &[u8]) -> Result<HeadLedgerBindings, String> {
+        let norm = &self.covered.functional.bindings.digits.small.norm;
+
+        let state = &norm.planes.lookup.state;
+
+        if state.at + 1 != 7968
+            || state.next_slot != 2854
+            || state.equations.len() != 145
+            || self.equations.len() != 4
+            || norm.ledger.end_first != 1598
+            || norm.reciprocal.end_first != 1618
+            || norm.convolution_first != 1531
+            || norm.products_first != 1575
+        {
+            return Err("H LEDGER: invalid entry".into());
+        }
+
+        let (mf, eps) = head_norm_parameters(policy)?;
+
+        let q = head_norm_row(6016)?;
+        let r = head_norm_row(6144)?;
+        let n = head_norm_row(6272)?;
+
+        let mut equations = Vec::new();
+
+        // Four endpoint bindings:
+        // a, b, Rlo, Rhi at r_tV.
+        for (j, (name, value)) in [
+            ("ledger-end-a", &r.a),
+            ("ledger-end-b", &r.b),
+            ("ledger-end-rlo", &r.rlo),
+            ("ledger-end-rhi", &r.rhi),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut a = head_slot(norm.ledger.end_first + j as u32);
+
+            a.add_scaled(value, E::ZERO - E::ONE);
+
+            equations.push((name, a));
+        }
+
+        // Nine carry equations:
+        // W_s + c_s - Dg_s - 256*c_(s+1).
+        for (j, name) in [
+            "carry-0", "carry-1", "carry-2", "carry-3", "carry-4", "carry-5", "carry-6", "carry-7",
+            "carry-8",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut a = head_slot(norm.convolution_first + j as u32);
+
+            a.add_scaled(&q.carries[j], E::ONE);
+
+            a.add_scaled(&q.digits[j], E::ZERO - E::ONE);
+
+            a.add_scaled(&q.carries[j + 1], E::ZERO - head_base(256));
+
+            equations.push((name, a));
+        }
+
+        let p: Vec<_> = (0..7).map(|j| head_slot(norm.products_first + j)).collect();
+
+        // E0: P1 - Blo - 2^23 Bhi.
+        let mut a = p[1].clone();
+
+        a.add_scaled(&q.blo, E::ZERO - E::ONE);
+
+        a.add_scaled(&q.bhi, E::ZERO - head_base(1 << 23));
+
+        equations.push(("ledger-E0", a));
+
+        // E1:
+        // Vlo + eps - P0 - 2^25 Blo - l1 + 2^48 kappa.
+        let mut a = q.vlo.clone();
+
+        a.hidden.constant += head_base(eps);
+
+        a.add_scaled(&p[0], E::ZERO - E::ONE);
+
+        a.add_scaled(&q.blo, E::ZERO - head_base(1 << 25));
+
+        a.add_scaled(&q.l1, E::ZERO - E::ONE);
+
+        a.add_scaled(&q.kappa, head_base(1_u64 << 48));
+
+        equations.push(("ledger-E1", a));
+
+        // E2: Vhi - Bhi - P2 - kappa.
+        let mut a = q.vhi.clone();
+
+        a.add_scaled(&q.bhi, E::ZERO - E::ONE);
+        a.add_scaled(&p[2], E::ZERO - E::ONE);
+        a.add_scaled(&q.kappa, E::ZERO - E::ONE);
+
+        equations.push(("ledger-E2", a));
+
+        // E3: l1 + h1 - 2 sigma.
+        let mut a = q.l1.clone();
+
+        a.add_scaled(&q.h1, E::ONE);
+
+        a.add_scaled(&q.sigma, E::ZERO - head_base(2));
+
+        equations.push(("ledger-E3", a));
+
+        // R1: P4 + P5 - q1.
+        let mut a = p[4].clone();
+
+        a.add_scaled(&p[5], E::ONE);
+        a.add_scaled(&q.q1, E::ZERO - E::ONE);
+
+        equations.push(("ledger-R1", a));
+
+        // R2: P6 = 0.
+        equations.push(("ledger-R2", p[6].clone()));
+
+        // R3:
+        // 2^(MF+1) + sigma - s0 - 2 P3
+        // - 2^25 q1 - 2 rr.
+        let mut a = head_constant(head_base(1_u64 << (mf + 1)));
+
+        a.add_scaled(&q.sigma, E::ONE);
+        a.add_scaled(&q.s0, E::ZERO - E::ONE);
+
+        a.add_scaled(&p[3], E::ZERO - head_base(2));
+
+        a.add_scaled(&q.q1, E::ZERO - head_base(1 << 25));
+
+        a.add_scaled(&q.rr, E::ZERO - head_base(2));
+
+        equations.push(("ledger-R3", a));
+
+        // R4: rr + rq - sigma + 1.
+        let mut a = q.rr.clone();
+
+        a.add_scaled(&q.rq, E::ONE);
+
+        a.add_scaled(&q.sigma, E::ZERO - E::ONE);
+
+        a.hidden.constant += E::ONE;
+
+        equations.push(("ledger-R4", a));
+
+        // Reciprocal endpoint at rt_N.
+        let mut a = head_slot(norm.reciprocal.end_first);
+
+        a.add_scaled(&n.reciprocal, E::ZERO - E::ONE);
+
+        equations.push(("reciprocal-ledger-binding", a));
+
+        if equations.len() != 22 {
+            return Err("H LEDGER: equation inventory".into());
+        }
+
+        for (name, a) in &equations {
+            let m = a.materialize_masks(&state.slots)?;
+
+            if m.coefficients.keys().any(|&j| j >= state.next_slot)
+                || a.entries.keys().any(|&j| {
+                    !(6016..6115).contains(&j)
+                        && !(6144..6243).contains(&j)
+                        && !(6272..6371).contains(&j)
+                })
+            {
+                return Err(format!("H LEDGER: invalid support {name}"));
+            }
+
+            for (&j, &v) in &a.entries {
+                println!("H_LEDGER_U3 name={} index={} value={:?}", name, j, v,);
+            }
+
+            for (&j, &v) in &m.coefficients {
+                println!("H_LEDGER_MASK name={} index={} value={:?}", name, j, v,);
+            }
+
+            println!(
+                "H_LEDGER_EQUATION name={} entries={} masks={} constant={:?}",
+                name,
+                a.entries.len(),
+                m.coefficients.len(),
+                m.constant,
+            );
+        }
+
+        println!("H_LEDGER_PARAMETERS mf={mf} epsilon={eps}");
+
+        println!("H_LEDGER_INVENTORY endpoints=4 carries=9 lines=8 reciprocal=1 total=22");
+
+        println!("H_LEDGER_NATIVE=PASS");
+
+        Ok(HeadLedgerBindings {
+            endpoints: self,
+            equations,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn head_ledger_row_indices() {
+        let r = head_norm_row(6272).unwrap();
+
+        assert_eq!(r.reciprocal.entries.len(), 6);
+
+        for j in 0..6_u64 {
+            assert_eq!(
+                r.reciprocal.entries[&(6272 + 80 + j)],
+                head_base(1_u64 << (8 * j)),
+            );
+        }
+
+        assert_eq!(r.carries[9].entries[&(6272 + 9)], E::ONE,);
+
+        assert!(head_norm_row(6273).is_err());
+    }
+
+    #[test]
+    fn head_ledger_policy_rejects_invalid_parameters() {
+        let policy = b"MF 43\nKF 30\nepsF_lo 1\nepsF_hi 0\nxl 5\n";
+
+        assert_eq!(head_norm_parameters(policy).unwrap(), (43, 1),);
+
+        let mut bad = policy.to_vec();
+        bad.extend_from_slice(b"MF 43\n");
+
+        assert!(head_norm_parameters(&bad).is_err());
+
+        assert!(head_norm_parameters(b"MF 48\nKF 32\nepsF_lo 1\nepsF_hi 0\nxl 5\n").is_err());
+
+        assert!(head_norm_parameters(b"MF 43\nKF 30\nepsF_lo 0\nepsF_hi 0\nxl 5\n").is_err());
+    }
 
     #[test]
     fn head_stream_five_limb_indexing() {

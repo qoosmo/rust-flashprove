@@ -2626,8 +2626,19 @@ fn run(args: &[String]) -> Result<(), String> {
             }
 
             println!("H_ENDPOINT_BINDINGS_CONNECTED=PASS");
-            println!("H_LEDGER_ENDPOINTS=PENDING");
-            println!("H_LEDGER_CARRIES=PENDING");
+
+            let head_ledger = head_endpoints.bind_ledger(&policy)?;
+
+            if head_ledger.equations.len() != 22 || head.session.left(31)? != 8191 {
+                return Err("H LEDGER: invalid handoff".into());
+            }
+
+            println!("H_LEDGER_CONNECTED=PASS");
+            println!("H_LEDGER_ENDPOINTS_NATIVE=PASS");
+            println!("H_LEDGER_CARRIES_NATIVE=PASS");
+            println!("H_LEDGER_LINES_NATIVE=PASS");
+            println!("H_LOGIT_ENDPOINT_BINDING=PENDING");
+
             println!("H_NORM_ENDPOINT_BINDINGS=PENDING");
 
             println!("H_TOKEN_PROOF=PENDING");
