@@ -380,6 +380,7 @@ impl VectorLay {
 pub struct Oracle {
     pub shape: OracleShape,
     pub sampled: bool,
+    pub spent_as_mask: bool,
     pub sample_rows: Vec<Row>,
     pub pad: Vec<(Part, u64)>,
     pub groups: Vec<GroupId>,
@@ -527,6 +528,7 @@ impl Statement {
         self.oracles.push(Oracle {
             shape,
             sampled: false,
+            spent_as_mask: false,
             sample_rows: Vec::new(),
             pad: Vec::new(),
             groups: Vec::new(),
@@ -736,6 +738,35 @@ impl Statement {
         Ok(RunInput { layout, rows })
     }
     /// `require_all_tested`.
+
+    /// Upstream Statement::spend_as_mask.
+    ///
+    /// An unsampled oracle can mask exactly one
+    /// FOLD or BASE operation.
+    pub fn spend_as_mask(
+        &mut self,
+        id: OracleId,
+    ) -> Result<(), &'static str> {
+        let o = self.oracles.get_mut(id as usize)
+            .ok_or("statement: no such oracle message")?;
+
+        if o.sampled || o.shape.answers != 0 {
+            return Err(
+                "statement: a masking oracle is never sampled"
+            );
+        }
+
+        if o.spent_as_mask {
+            return Err(
+                "statement: a masking oracle serves one block only"
+            );
+        }
+
+        o.spent_as_mask = true;
+
+        Ok(())
+    }
+
     pub fn require_all_tested(&self) -> Result<(), StatementError> {
         if self.groups.iter().any(|g| !g.in_run) {
             return Err("statement: the protocol ends with a group that has not been tested");

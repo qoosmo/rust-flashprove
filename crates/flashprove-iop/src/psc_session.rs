@@ -351,6 +351,15 @@ impl PscSession {
         Ok(run)
     }
 
+
+    /// One-time consumption of a FOLD or BASE rider.
+    pub fn spend_as_mask(
+        &mut self,
+        oracle: OracleId,
+    ) -> Result<(), &'static str> {
+        self.statement.spend_as_mask(oracle)
+    }
+
     pub fn require_all_tested(&self) -> Result<(), &'static str> {
         self.statement.require_all_tested()
     }

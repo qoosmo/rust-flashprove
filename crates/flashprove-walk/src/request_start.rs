@@ -866,7 +866,7 @@ pub struct G0Fold {
 }
 
 impl G0Bat {
-    pub fn reduce_fold(self, proof: &[u8], chain: &ChainWalk) -> Result<G0Fold, String> {
+    pub fn reduce_fold(mut self, proof: &[u8], chain: &ChainWalk) -> Result<G0Fold, String> {
         use flashprove_iop::fold;
 
         let k = self.fold_shape.layout.k;
@@ -973,6 +973,8 @@ impl G0Bat {
                 next_record.round, next_record.name
             ));
         }
+
+        spend_live_mask(&mut self.session, self.fresh_mask, "FOLD")?;
 
         let st = self.session.statement();
 
@@ -2712,7 +2714,7 @@ pub struct A0Fold {
 }
 
 impl A0Bat {
-    pub fn reduce_fold(self, proof: &[u8], chain: &ChainWalk) -> Result<A0Fold, String> {
+    pub fn reduce_fold(mut self, proof: &[u8], chain: &ChainWalk) -> Result<A0Fold, String> {
         use flashprove_iop::fold;
 
         let k = self.fold_shape.layout.k;
@@ -2823,6 +2825,8 @@ impl A0Bat {
                 next_record.round, next_record.name
             ));
         }
+
+        spend_live_mask(&mut self.session, self.fresh_mask, "FOLD")?;
 
         let st = self.session.statement();
 
@@ -4505,7 +4509,7 @@ pub struct Group2Fold {
 }
 
 impl Group2Bat {
-    pub fn reduce_group2_fold(self, proof: &[u8], chain: &ChainWalk) -> Result<Group2Fold, String> {
+    pub fn reduce_group2_fold(mut self, proof: &[u8], chain: &ChainWalk) -> Result<Group2Fold, String> {
         use flashprove_iop::fold;
 
         let k = self.fold_shape.layout.k;
@@ -4623,6 +4627,8 @@ impl Group2Bat {
                 next_record.round, next_record.name
             ));
         }
+
+        spend_live_mask(&mut self.session, self.fresh_mask, "FOLD")?;
 
         let st = self.session.statement();
 
@@ -6371,7 +6377,7 @@ pub struct A1Fold {
 }
 
 impl A1Bat {
-    pub fn reduce_a1_fold(self, proof: &[u8], chain: &ChainWalk) -> Result<A1Fold, String> {
+    pub fn reduce_a1_fold(mut self, proof: &[u8], chain: &ChainWalk) -> Result<A1Fold, String> {
         use flashprove_iop::fold;
 
         let k = self.fold_shape.layout.k;
@@ -6488,6 +6494,8 @@ impl A1Bat {
                 next_record.round, next_record.name
             ));
         }
+
+        spend_live_mask(&mut self.session, self.fresh_mask, "FOLD")?;
 
         let st = self.session.statement();
 
@@ -8560,7 +8568,7 @@ pub struct HeadFold {
 
 impl HeadBat {
     pub fn reduce_head_fold(
-        self,
+        mut self,
         proof: &[u8],
         chain: &ChainWalk,
     ) -> Result<HeadFold, String> {
@@ -8702,6 +8710,8 @@ impl HeadBat {
                 "H FOLD: invalid next SEND record".into()
             );
         }
+
+        spend_live_mask(&mut self.session, self.fresh_mask, "FOLD")?;
 
         let st = self.session.statement();
 
@@ -9843,7 +9853,7 @@ impl IoppStart {
 
 impl IoppBat {
     pub fn reduce_iopp_fold(
-        self,
+        mut self,
         proof: &[u8],
         chain: &ChainWalk,
     ) -> Result<IoppFold, String> {
@@ -9872,6 +9882,8 @@ impl IoppBat {
                 "IOPP FOLD: inconsistent stage".into()
             );
         }
+
+        spend_live_mask(&mut self.session, self.fresh_mask, "FOLD")?;
 
         let st = self.session.statement();
 
@@ -10965,7 +10977,7 @@ impl IoppBat {
     ) -> Result<PscSession,String> {
 
         let IoppBat {
-            session,
+            mut session,
             book,
             request,
             group,
@@ -10998,6 +11010,41 @@ impl IoppBat {
                 "BASE: invalid terminal relation".into()
             );
         }
+
+
+        spend_live_mask(
+            &mut session,
+            fresh_mask,
+            "BASE",
+        )?;
+
+        let err = session
+            .spend_as_mask(carrying)
+            .err()
+            .ok_or(
+                "BASE: sampled oracle accepted as mask"
+            )?;
+
+        if err !=
+            "statement: a masking oracle is never sampled"
+        {
+            return Err(
+                "BASE: incorrect sampled-mask rejection".into()
+            );
+        }
+
+        println!(
+            "MAIN_REQ_SAMPLED_MASK_REJECTED oracle={}",
+            carrying,
+        );
+
+        if session.spend_as_mask(u32::MAX).is_ok() {
+            return Err(
+                "BASE: unknown mask accepted".into()
+            );
+        }
+
+        println!("MAIN_REQ_UNKNOWN_MASK_REJECTED=PASS");
 
         let st = session.statement();
 
@@ -11615,6 +11662,67 @@ impl IoppBat {
             started_count,
         );
 
+
+        let mut spent = Vec::new();
+
+        for id in 0_u32.. {
+            let o = match st.checked_oracle(id) {
+                Ok(o) => o,
+                Err(_) => break,
+            };
+
+            println!(
+                "MAIN_REQ_MASK_STATE oracle={} sampled={} answers={} spent={}",
+                id,
+                o.sampled,
+                o.shape.answers,
+                o.spent_as_mask,
+            );
+
+            if o.spent_as_mask {
+                if o.sampled
+                    || o.shape.answers != 0
+                    || !o.groups.is_empty()
+                {
+                    return Err(
+                        "LIFECYCLE: invalid spent mask".into()
+                    );
+                }
+
+                spent.push(id);
+            }
+
+            if o.shape.answers == 0
+                && !o.sampled
+                && o.groups.is_empty()
+                && !o.spent_as_mask
+            {
+                return Err(format!(
+                    "LIFECYCLE: unused mask oracle {}",
+                    id,
+                ));
+            }
+        }
+
+        if spent != ungrouped_unsampled {
+            return Err(
+                "LIFECYCLE: incomplete mask consumption".into()
+            );
+        }
+
+        println!(
+            "MAIN_REQ_SPENT_MASK_IDS={:?}",
+            spent,
+        );
+
+        println!(
+            "MAIN_REQ_MASK_CONSUMPTION={}/{}",
+            spent.len(),
+            ungrouped_unsampled.len(),
+        );
+
+        println!("MAIN_REQ_MASK_LIFECYCLE=PASS");
+
         println!("MAIN_REQ_MEMBERSHIP_CONSISTENCY=PASS");
         println!("MAIN_REQ_LIFECYCLE_INVENTORY=COMPLETE");
 
@@ -11623,4 +11731,50 @@ impl IoppBat {
 
         Ok(session)
     }
+}
+
+/// Consume a masking oracle at its actual operation.
+fn spend_live_mask(
+    session: &mut PscSession,
+    oracle: u32,
+    kind: &str,
+) -> Result<(), String> {
+    session.spend_as_mask(oracle)?;
+
+    if !session.statement()
+        .checked_oracle(oracle)?
+        .spent_as_mask
+    {
+        return Err(
+            "MASK: missing consumption state".into()
+        );
+    }
+
+    println!(
+        "MAIN_REQ_MASK_SPENT kind={} oracle={}",
+        kind,
+        oracle,
+    );
+
+    let err = session
+        .spend_as_mask(oracle)
+        .err()
+        .ok_or(
+            "MASK: duplicate consumption accepted"
+        )?;
+
+    if err !=
+        "statement: a masking oracle serves one block only"
+    {
+        return Err(
+            "MASK: incorrect reuse rejection".into()
+        );
+    }
+
+    println!(
+        "MAIN_REQ_MASK_REUSE_REJECTED oracle={}",
+        oracle,
+    );
+
+    Ok(())
 }
