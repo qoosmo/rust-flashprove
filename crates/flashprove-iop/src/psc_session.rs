@@ -207,6 +207,22 @@ impl PscSession {
         Ok(ids)
     }
 
+
+    /// Import already authenticated sample claims.
+    /// No new mask capacity is admitted here.
+    pub fn sampled_elsewhere(
+        &mut self,
+        mine: u32,
+        from: &crate::relation::Statement,
+        theirs: u32,
+    ) -> Result<(), &'static str> {
+        self.statement.sampled_elsewhere(
+            mine,
+            from,
+            theirs,
+        )
+    }
+
     pub fn statement(&self) -> &Statement {
         &self.statement
     }

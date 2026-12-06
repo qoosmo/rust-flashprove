@@ -3504,6 +3504,134 @@ fn run(args: &[String]) -> Result<(), String> {
                 "LIN_SHARED_CONTEXT_INTEGRATION=PASS"
             );
 
+
+            let shared_chain = w.chains.iter()
+                .find(|c|c.label==0x46524d03)
+                .ok_or("LIN: missing shared chain")?;
+
+            let second_chain = w.chains.iter()
+                .find(|c|c.label==0x46524d04)
+                .ok_or("LIN: missing second chain")?;
+
+            let lin_second =
+                flashprove_walk::model_weight_pending
+                    ::admit_lin_second(
+                        &mut terminal_session,
+                        &mut terminal_book,
+                        &lin_first,
+                        &lin_shared,
+                        first,
+                        shared_chain,
+                        second_chain,
+                    )?;
+
+            if lin_second.omega != 47
+                || lin_second.group != 10
+                || lin_second.fresh_mask != 46
+                || lin_second.origin.local_tree != 22
+                || terminal_book.trees() != 23
+            {
+                return Err(
+                    "LIN: unexpected second-chain geometry".into()
+                );
+            }
+
+            for rec in &second_chain.rounds {
+                println!(
+                    "LIN_SECOND_ROUND round={} name={} kind={:?} bytes={}",
+                    rec.round,
+                    rec.name,
+                    rec.kind,
+                    rec.message_bytes,
+                );
+            }
+
+            for rec in &second_chain.openings {
+                println!(
+                    "LIN_SECOND_OPENING round={} tree={} width={} draws={} distinct={} root={} run={}",
+                    rec.after_round,
+                    rec.tree,
+                    rec.width,
+                    rec.draw_list.len(),
+                    rec.list.len(),
+                    rec.root.iter()
+                        .map(|b|format!("{b:02x}"))
+                        .collect::<String>(),
+                    rec.run.iter()
+                        .map(|b|format!("{b:02x}"))
+                        .collect::<String>(),
+                );
+            }
+
+            // Verify the exact three origin bindings
+            // of the first CS opening set.
+            let expected = [
+                (1_u32,first.roots[1],first.run),
+                (21_u32,first.roots[21],first.run),
+                (
+                    lin_second.origin.tree,
+                    lin_second.origin.root,
+                    lin_second.origin.run,
+                ),
+            ];
+
+            for (tree,root,run) in expected {
+                let count = second_chain.openings.iter()
+                    .filter(|o|
+                        o.after_round==7
+                        && o.tree==tree
+                        && o.root==root
+                        && o.run==run
+                    )
+                    .count();
+
+                if count!=1 {
+                    return Err(
+                        "LIN: first CS provenance mismatch".into()
+                    );
+                }
+            }
+
+            for (round,tree,root_index) in [
+                (14_u64,23_u32,0_usize),
+                (16_u64,24_u32,1_usize),
+            ] {
+                let root = second_chain.roots
+                    .get(root_index)
+                    .ok_or("LIN: missing second root")?;
+
+                let count = second_chain.openings.iter()
+                    .filter(|o|
+                        o.after_round==round
+                        && o.tree==tree
+                        && o.root==*root
+                        && o.run==second_chain.run
+                    )
+                    .count();
+
+                if count!=1 {
+                    return Err(
+                        "LIN: new commitment provenance".into()
+                    );
+                }
+            }
+
+            if second_chain.openings.len()!=5 {
+                return Err(
+                    "LIN: unexpected opening inventory".into()
+                );
+            }
+
+            if terminal_session.require_all_tested().is_ok() {
+                return Err(
+                    "LIN: premature final acceptance".into()
+                );
+            }
+
+            println!("LIN_SECOND_OPENING_PROVENANCE=5/5");
+            println!("LIN_SECOND_NATIVE_HANDOFF=PASS");
+            println!("LIN_SECOND_IOPP_AUTHENTICATION=PENDING");
+
             println!(
                 "LIN_SECOND_CHAIN_AUTHENTICATION=PENDING"
             );

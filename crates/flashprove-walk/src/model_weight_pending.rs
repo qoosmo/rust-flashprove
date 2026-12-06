@@ -1216,3 +1216,511 @@ pub fn admit_lin_first(
         shape,
     })
 }
+
+
+
+/// Provenance of the adopted commitment.
+/// The local book number is not the Merkle
+/// tree number used in the originating chain.
+#[derive(Debug,Clone,Copy)]
+pub struct LinTreeOrigin {
+    pub local_tree: u32,
+    pub chain: u64,
+    pub tree: u32,
+    pub root: [u8;32],
+    pub run: [u8;32],
+}
+
+pub struct LinSecondLive {
+    pub omega: u32,
+    pub group: u32,
+    pub fresh_mask: u32,
+    pub origin: LinTreeOrigin,
+}
+
+pub fn admit_lin_second(
+    session: &mut flashprove_iop::psc_session::PscSession,
+    book: &mut flashprove_iop::book::TreeBook,
+    first: &LinFirstLive,
+    shared: &crate::shared_chain::SharedLinContext,
+    first_chain: &crate::ChainWalk,
+    shared_chain: &crate::ChainWalk,
+    second_chain: &crate::ChainWalk,
+) -> Result<LinSecondLive,String> {
+    use flashprove_iop::book::OracleNotice;
+
+    use flashprove_iop::relation::{
+        Part,
+        Row,
+        RowKind,
+        VectorLay,
+    };
+
+    use flashprove_iop::tensor::Tensor;
+
+    if first_chain.label != 0x46524d01
+        || shared_chain.label != 0x46524d03
+        || second_chain.label != 0x46524d04
+    {
+        return Err(
+            "LIN SECOND: incorrect chain labels".into()
+        );
+    }
+
+    if first.shape.to_bytes()
+        != shared.shape.to_bytes()
+        || first.shape.own_split_needed()
+        || first.split.is_some()
+    {
+        return Err(
+            "LIN SECOND: unsupported or mismatched shape".into()
+        );
+    }
+
+    if first_chain.configuration
+        != shared_chain.configuration
+        || first_chain.configuration
+        != second_chain.configuration
+    {
+        return Err(
+            "LIN SECOND: configuration mismatch".into()
+        );
+    }
+
+    if first_chain.seal.is_none()
+        || shared_chain.seal != Some(shared.seal)
+    {
+        return Err(
+            "LIN SECOND: seal mismatch".into()
+        );
+    }
+
+    shared.statement.require_all_tested()?;
+
+    let theirs = shared.omega;
+
+    let source =
+        shared.statement.checked_oracle(theirs)?;
+
+    if !source.sampled
+        || source.spent_as_mask
+        || source.shape != first.shape.omega
+        || source.shape.mask_rows != 0
+    {
+        return Err(
+            "LIN SECOND: invalid Omega source".into()
+        );
+    }
+
+    let source_place =
+        shared.book.place(theirs)
+            .ok_or("LIN SECOND: source placement")?;
+
+    let source_tree =
+        shared.book.tree(source_place.tree);
+
+    if source_tree.parts != vec![theirs] {
+        return Err(
+            "LIN SECOND: Omega does not own its tree".into()
+        );
+    }
+
+    let source_root = shared_chain.roots
+        .get(source_place.tree as usize)
+        .ok_or("LIN SECOND: missing source root")?;
+
+    if *source_root != shared.root {
+        return Err(
+            "LIN SECOND: source root mismatch".into()
+        );
+    }
+
+    // Reserve the local tree number, as upstream
+    // TreeBook::enter followed by adopt does.
+    let local_tree = book.trees() as u32;
+
+    let ids = session.enter_send(
+        book,
+        &[OracleNotice {
+            shape: source.shape,
+            leaf_class: first.shape.omega_leaf_class,
+        }],
+    )?;
+
+    if ids.len() != 1
+        || book.trees() != local_tree as usize+1
+    {
+        return Err(
+            "LIN SECOND: adoption reservation".into()
+        );
+    }
+
+    let omega = ids[0];
+
+    let mine_tree = book.tree(local_tree);
+
+    if mine_tree.parts != vec![omega]
+        || mine_tree.log_n != source_tree.log_n
+        || mine_tree.log_n_zk != source_tree.log_n_zk
+        || mine_tree.main_symbols != source_tree.main_symbols
+        || mine_tree.mask_symbols != source_tree.mask_symbols
+    {
+        return Err(
+            "LIN SECOND: adopted tree geometry".into()
+        );
+    }
+
+    session.sampled_elsewhere(
+        omega,
+        &shared.statement,
+        theirs,
+    )?;
+
+    // Sampling is a one-time transition.
+    if session.sampled_elsewhere(
+        omega,
+        &shared.statement,
+        theirs,
+    ).is_ok() {
+        return Err(
+            "LIN SECOND: duplicate sample adoption".into()
+        );
+    }
+
+    let adopted =
+        session.statement().checked_oracle(omega)?;
+
+    if adopted.pad != source.pad
+        || adopted.sample_rows.len()
+            != source.sample_rows.len()
+    {
+        return Err(
+            "LIN SECOND: sample geometry differs".into()
+        );
+    }
+
+    let mut sample_coefficients = 0_usize;
+
+    let bits = session.statement()
+        .table_bits(omega,Part::Main);
+
+    for (a,b) in adopted.sample_rows.iter()
+        .zip(source.sample_rows.iter())
+    {
+        if a.target != b.target {
+            return Err(
+                "LIN SECOND: sample target differs".into()
+            );
+        }
+
+        for j in 0..(1_u64<<bits) {
+            if a.coefficient(omega,Part::Main,j)
+                != b.coefficient(theirs,Part::Main,j)
+            {
+                return Err(format!(
+                    "LIN SECOND: sample coefficient {j}"
+                ));
+            }
+
+            if a.coefficient(theirs,Part::Main,j)
+                != E::ZERO
+            {
+                return Err(
+                    "LIN SECOND: stale source oracle ID".into()
+                );
+            }
+
+            sample_coefficients += 1;
+        }
+    }
+
+    println!(
+        "LIN_OMEGA_SAMPLE_COEFFICIENTS={}/{}",
+        sample_coefficients,
+        sample_coefficients,
+    );
+
+    println!(
+        "LIN_OMEGA_DUPLICATE_ADOPTION_REJECTED=PASS"
+    );
+
+    println!(
+        "LIN_OMEGA_SAMPLE_ADOPTION=PASS"
+    );
+
+    let origin = LinTreeOrigin {
+        local_tree,
+        chain: shared_chain.label,
+        tree: source_place.tree,
+        root: *source_root,
+        run: shared_chain.run,
+    };
+
+    // The opening reader has already performed
+    // the Merkle checks. Select by the authenticated
+    // root and originating run, never by tree alone.
+    let opening = second_chain.openings.iter()
+        .filter(|o|
+            !o.stored
+            && o.after_round == 7
+            && o.tree == origin.tree
+            && o.root == origin.root
+            && o.run == origin.run
+        )
+        .collect::<Vec<_>>();
+
+    if opening.len() != 1 {
+        return Err(
+            "LIN SECOND: ambiguous Omega opening".into()
+        );
+    }
+
+    let rec = opening[0];
+
+    if rec.width != source_tree.main_width() as usize {
+        return Err(
+            "LIN SECOND: Omega opening width".into()
+        );
+    }
+
+    println!(
+        "LIN_OMEGA_ORIGIN local_tree={} origin_chain={:08x} origin_tree={} oracle={}",
+        local_tree,
+        origin.chain,
+        origin.tree,
+        omega,
+    );
+
+    println!(
+        "LIN_OMEGA_OPENING draws={} distinct={} width={}",
+        rec.draw_list.len(),
+        rec.list.len(),
+        rec.width,
+    );
+
+    println!("LIN_OMEGA_ROOT_RUN_BINDING=PASS");
+
+    // No split: join Omega to the original LIN group.
+    session.join(first.group,omega,false)?;
+
+    let st = session.statement();
+
+    let ol = VectorLay::of(
+        st.codes(),
+        &first.shape.omega,
+        first.shape.omega_rows_high,
+    );
+
+    let wl = VectorLay::of(
+        st.codes(),
+        &first.shape.w,
+        first.shape.w_rows_high,
+    );
+
+    if first.claim.weights.len()
+        != first.shape.matrix_rows as usize
+        || shared.psi.len()
+            != first.shape.k_col() as usize
+    {
+        return Err(
+            "LIN SECOND: Dot geometry".into()
+        );
+    }
+
+    let row_count = first.shape.matrix_rows;
+    let col_count = 1_u64<<first.shape.k_col();
+
+    let mut dot = Row::new(
+        "LIN: the row weights on Omega against W at the shared point",
+        RowKind::Plain,
+    );
+
+    // A written-out representation of the exact
+    // physical Omega functional. Padded entries
+    // remain zero. This uses the canonical layout,
+    // not an assumed consecutive vector ordering.
+    for (y,&v) in first.claim.weights.iter().enumerate() {
+        if v != E::ZERO {
+            dot.add_unit(
+                omega,
+                Part::Main,
+                ol.index(y as u64),
+                v,
+            );
+        }
+    }
+
+    dot.add(
+        first.w,
+        Part::Main,
+        wl.on_table(
+            Tensor::eq(
+                &shared.psi,
+                E::ZERO-E::ONE,
+            )
+        ),
+    );
+
+    if dot.target != E::ZERO {
+        return Err(
+            "LIN SECOND: nonzero Dot target".into()
+        );
+    }
+
+    // Independently audit every physical entry.
+    // Materialize the sparse units once: avoid
+    // scanning 58,120 units for each coefficient.
+    let mut physical =
+        vec![E::ZERO;1_usize<<ol.bits()];
+
+    for u in &dot.units {
+        if u.oracle != omega
+            || u.part != Part::Main
+        {
+            return Err(
+                "LIN SECOND: invalid Omega coefficient".into()
+            );
+        }
+
+        physical[u.index as usize] += u.coeff;
+    }
+
+    for (j,&actual) in physical.iter().enumerate() {
+        let y = ol.entry_at(j as u64);
+
+        let expected = if y < row_count {
+            first.claim.weights[y as usize]
+        } else {
+            E::ZERO
+        };
+
+        if actual != expected {
+            return Err(format!(
+                "LIN SECOND: Omega coefficient {j}"
+            ));
+        }
+    }
+
+    for j in 0..(1_u64<<wl.bits()) {
+        let col = wl.entry_at(j);
+
+        let expected = if col < col_count {
+            shared.psi.iter()
+                .enumerate()
+                .fold(
+                    E::ZERO-E::ONE,
+                    |a,(i,&z)| {
+                        a*if (col>>i)&1==1 {
+                            z
+                        } else {
+                            E::ONE-z
+                        }
+                    },
+                )
+        } else {
+            E::ZERO
+        };
+
+        // W is represented by one tensor.
+        let actual = dot.terms.iter()
+            .filter(|t|
+                t.oracle == first.w
+                && t.part == Part::Main
+            )
+            .fold(E::ZERO,|a,t|a+t.v.at(j));
+
+        if actual != expected {
+            return Err(format!(
+                "LIN SECOND: W coefficient {j}"
+            ));
+        }
+    }
+
+    println!(
+        "LIN_DOT_OMEGA0={:?}",
+        physical[ol.index(0) as usize],
+    );
+
+    println!(
+        "LIN_DOT_W1={:?}",
+        dot.coefficient(
+            first.w,
+            Part::Main,
+            wl.index(1),
+        ),
+    );
+
+    println!(
+        "LIN_DOT_OMEGA_COEFFICIENTS={}/{}",
+        physical.len(),
+        physical.len(),
+    );
+
+    println!(
+        "LIN_DOT_W_COEFFICIENTS={}/{}",
+        1_u64<<wl.bits(),
+        1_u64<<wl.bits(),
+    );
+
+    println!("LIN_DOT_TARGET={:?}",dot.target);
+
+    // Convert the dense physical Omega coefficients
+    // to one run before admission. This avoids
+    // retaining tens of thousands of individual units.
+    dot.units.clear();
+
+    dot.add_run(
+        flashprove_iop::relation::Run::own(
+            omega,
+            Part::Main,
+            0,
+            1,
+            physical,
+        )
+    );
+
+    session.add_row(first.group,dot)?;
+
+    let g = session.statement()
+        .checked_group(first.group)?;
+
+    if g.in_run
+        || g.members != vec![4,first.w,omega]
+        || g.rows.len() != 2
+    {
+        return Err(
+            "LIN SECOND: invalid Dot group".into()
+        );
+    }
+
+    let fresh_mask = first.fresh_mask
+        .ok_or("LIN SECOND: missing FOLD rider")?;
+
+    let fresh = session.statement()
+        .checked_oracle(fresh_mask)?;
+
+    if fresh.sampled || fresh.spent_as_mask {
+        return Err(
+            "LIN SECOND: invalid FOLD rider".into()
+        );
+    }
+
+    println!(
+        "LIN_SECOND_GROUP group={} members={:?} plain_rows={} fresh_mask={}",
+        first.group,
+        g.members,
+        g.rows.len(),
+        fresh_mask,
+    );
+
+    println!("LIN_DOT_PHYSICAL_RECONSTRUCTION=PASS");
+    println!("LIN_DOT_ROW_ADMISSION=PASS");
+    println!("LIN_OMEGA_ADOPTION=PASS");
+
+    Ok(LinSecondLive {
+        omega,
+        group: first.group,
+        fresh_mask,
+        origin,
+    })
+}
