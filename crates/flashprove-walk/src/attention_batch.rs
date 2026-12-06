@@ -68,7 +68,9 @@ pub struct A0Batch {
     pub target: E,
 }
 
-pub fn run(endpoints: A0Endpoints) -> Result<A0Batch, String> {
+pub fn run(
+    endpoints: A0Endpoints,
+) -> Result<(A0Batch, flashprove_iop::req_equation::ReqEquation), String> {
     let a = &endpoints.u3.settlement;
 
     let state = &a
@@ -237,7 +239,7 @@ pub fn run(endpoints: A0Endpoints) -> Result<A0Batch, String> {
     println!("A0_PHYSICAL_EXACT_DIFFERENTIAL=PENDING");
     println!("A0_REQ_DISCHARGE=PENDING");
 
-    Ok(result)
+    Ok((result, eq))
 }
 
 #[cfg(test)]

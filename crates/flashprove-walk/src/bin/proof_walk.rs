@@ -471,13 +471,20 @@ fn run(args: &[String]) -> Result<(), String> {
             endpoints.ordered.missing(),
         );
 
-        let attention_batch = flashprove_walk::attention_batch::run(endpoints)?;
+        let (attention_batch, equation) = flashprove_walk::attention_batch::run(endpoints)?;
 
         println!(
             "A0_BATCH_HANDOFF claims={} masks={} target={:?}",
             attention_batch.batch.next,
             attention_batch.masks.coefficients.len(),
             attention_batch.target,
+        );
+
+        let admitted = g1.admit_a0(&proof, first, &equation)?;
+
+        println!(
+            "A0_BAT_HANDOFF group={} carrying={} fresh={} next_round={}",
+            admitted.group, admitted.carrying, admitted.fresh_mask, admitted.next_round,
         );
     }
 
