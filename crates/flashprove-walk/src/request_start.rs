@@ -3339,6 +3339,508 @@ impl A0Fold {
     }
 }
 
+/// Live feed-forward segment G1 (request group 2).
+/// Carries outstanding relations from G0 and A0.
+pub struct Group2Start {
+    pub session: PscSession,
+    pub book: TreeBook,
+    pub request: BoundRequest,
+    pub layout: ReqLayout,
+    pub bindings: OracleBindings,
+    pub group: GroupId,
+    pub carrying: u32,
+    pub fresh_mask: u32,
+    pub next_round: usize,
+}
+
+impl A0CsSymbols {
+    pub fn admit_group2(self, proof: &[u8], chain: &ChainWalk) -> Result<Group2Start, String> {
+        use flashprove_iop::cs;
+        use flashprove_iop::relation::{Part, RowKind};
+
+        let A0CsSymbols {
+            folded,
+            draws,
+            symbols,
+            seed_round,
+            loc_round,
+        } = self;
+
+        let A0Fold {
+            mut session,
+            mut book,
+            request,
+            layout,
+            bindings: old_bindings,
+            single,
+            ..
+        } = folded;
+
+        if seed_round != 3205 || loc_round != 3206 {
+            return Err("GROUP2 CS: unexpected reference boundary".into());
+        }
+
+        let groups = request.groups().map_err(|e| e.to_string())?;
+
+        let plan = groups.get(2).ok_or("GROUP2 CS: missing group plan")?;
+
+        let link = request
+            .request
+            .links
+            .get(2)
+            .ok_or("GROUP2 CS: missing link")?;
+
+        if link.plain != 0 {
+            return Err("GROUP2 CS: unsupported plain prefix".into());
+        }
+
+        let carrying_shape = plan.carrying.ok_or("GROUP2 CS: missing carrying shape")?;
+
+        if carrying_shape.main_rows != 2 || carrying_shape.mask_rows != 0 || plan.kept.len() != 1 {
+            return Err("GROUP2 CS: unexpected target geometry".into());
+        }
+
+        // Request CS-sigma:
+        // g's first row stores the folded main message.
+        // Its second row stores masks, random tails,
+        // and old sample pad entries.
+        let target = cs::SwitchTarget {
+            shape: carrying_shape,
+            main: cs::Cut {
+                part: Part::Main,
+                bits: 0,
+                first_row: 0,
+            },
+            rest: cs::Cut {
+                part: Part::Main,
+                bits: 0,
+                first_row: 1,
+            },
+        };
+
+        let parts = cs::switch_parts_kept(session.statement(), &single)?;
+
+        let rest = cs::SwitchPlaces::new(session.statement().codes(), &target)?;
+
+        if parts.length > rest.len() {
+            return Err("GROUP2 CS: rest capacity exceeded".into());
+        }
+
+        println!(
+            "GROUP2_CS_REST length={} capacity={} kept_tails={} old_pads={}",
+            parts.length,
+            rest.len(),
+            parts.kept_tail_at.len(),
+            parts.old_pad_at.len(),
+        );
+
+        if parts.kept_tail_at.len() != 1 || parts.old_pad_at.len() != 1 {
+            return Err("GROUP2 CS: rest inventory mismatch".into());
+        }
+
+        let old_kept = cs::switch_kept(&single);
+
+        // Derive old identities from logical origins.
+        let mut planned_old = Vec::new();
+
+        for k in &plan.kept {
+            let id = old_bindings.resolve(&request.request, 1, k.origin.link, k.origin.message)?;
+
+            planned_old.push(id);
+        }
+
+        if planned_old != old_kept || old_kept != [9] {
+            return Err("GROUP2 CS: kept origin order mismatch".into());
+        }
+
+        let own: Vec<_> = link
+            .messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.moment == 0)
+            .collect();
+
+        // Upstream switch_verify SEND order:
+        // carrying oracle, kept copies, own messages,
+        // then the new group's closing FOLD mask.
+        let mut notices = vec![OracleNotice {
+            shape: carrying_shape,
+            leaf_class: 0,
+        }];
+
+        for k in &plan.kept {
+            notices.push(OracleNotice {
+                shape: k.shape,
+                leaf_class: k.leaf_class,
+            });
+        }
+
+        for (_, m) in &own {
+            notices.push(OracleNotice {
+                shape: m.shape,
+                leaf_class: m.leaf_class,
+            });
+        }
+
+        notices.push(OracleNotice {
+            shape: OracleShape {
+                code: None,
+                main_rows: 0,
+                main_deg: 1,
+                mask_rows: 1_u64 << plan.h,
+                mask_code: Some(request.request.mask_code),
+                answers: 0,
+            },
+            leaf_class: 0,
+        });
+
+        let shapes: Vec<_> = notices.iter().map(|n| n.shape).collect();
+
+        let first_tree = book.trees();
+
+        let ids = session.enter_send(&mut book, &notices)?;
+
+        let roots = message(proof, chain, seed_round, "SEND seed", RoundKind::Seed)?;
+
+        let new_trees = book.trees() - first_tree;
+
+        if roots.len() != 32 * new_trees {
+            return Err("GROUP2 SEND: root count mismatch".into());
+        }
+
+        for (i, root) in roots.chunks_exact(32).enumerate() {
+            let committed = chain
+                .roots
+                .get(first_tree + i)
+                .ok_or("GROUP2 SEND: missing commitment")?;
+
+            if root != committed.as_slice() {
+                return Err("GROUP2 SEND: commitment mismatch".into());
+            }
+        }
+
+        // AnswersRound::THE_CALLERS:
+        // SEND answers are contained in the LOC round.
+        let loc = chain
+            .rounds
+            .get(loc_round - 1)
+            .ok_or("GROUP2 SEND: missing LOC round")?;
+
+        if loc.name != "LOC" || loc.round != loc_round as u64 {
+            return Err("GROUP2 SEND: incorrect LOC boundary".into());
+        }
+
+        let end = loc
+            .message_offset
+            .checked_add(loc.message_bytes)
+            .ok_or("GROUP2 SEND: message overflow")?;
+
+        let raw = proof
+            .get(loc.message_offset..end)
+            .ok_or("GROUP2 SEND: truncated LOC message")?;
+
+        let expected_answers: usize = shapes.iter().map(|s| s.answers as usize).sum();
+
+        if raw.len() != expected_answers * 24 {
+            return Err(format!(
+                "GROUP2 SEND: answer bytes {} expected {}",
+                raw.len(),
+                expected_answers * 24
+            ));
+        }
+
+        let answers = raw
+            .chunks_exact(24)
+            .map(extension)
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let (bits, samples) = send::seed_shape(session.statement().codes(), &shapes);
+
+        let mut draw = chain
+            .draw(seed_round as u64)
+            .ok_or("GROUP2 SEND: missing seed challenge")?;
+
+        let mut seeds = Vec::new();
+
+        for _ in 0..samples {
+            let z = (0..bits)
+                .map(|_| draw.extension().map_err(|e| e.to_string()))
+                .collect::<Result<Vec<_>, _>>()?;
+
+            let beta = draw.extension_nonzero().map_err(|e| e.to_string())?;
+
+            seeds.push(SampleSeed { z, beta });
+        }
+
+        session.admit_send(&ids, &seeds, &answers)?;
+
+        println!(
+            "GROUP2_SEND_OK oracles={} trees={} answers={} seed_bits={}",
+            ids.len(),
+            new_trees,
+            answers.len(),
+            bits,
+        );
+
+        for &id in &ids {
+            let place = book.place(id).ok_or("GROUP2 SEND: missing placement")?;
+
+            let oracle = session.statement().checked_oracle(id)?;
+
+            println!(
+                "GROUP2_SEND_ORACLE id={} tree={} part={} main_rows={} mask_rows={} samples={}",
+                id,
+                place.tree,
+                place.part,
+                oracle.shape.main_rows,
+                oracle.shape.mask_rows,
+                oracle.sample_rows.len(),
+            );
+        }
+
+        if ids.len() != notices.len() || ids.len() < 3 {
+            return Err("GROUP2 CS: SEND oracle inventory".into());
+        }
+
+        let carrying = ids[0];
+
+        if carrying != 14 {
+            return Err("GROUP2 CS: carrying identity".into());
+        }
+
+        let mut transfers = Vec::new();
+
+        // A new binding map for the current segment.
+        // The historical identities are not reused.
+        let mut bindings = OracleBindings::default();
+
+        for (i, k) in plan.kept.iter().enumerate() {
+            let old = planned_old[i];
+            let new = ids[i + 1];
+
+            transfers.push(cs::KeptTransfer {
+                old,
+                new,
+                kept_again: k.kept_again,
+            });
+
+            bindings.bind(k.origin.link, k.origin.message, new)?;
+
+            let resolved =
+                bindings.resolve(&request.request, 2, k.origin.link, k.origin.message)?;
+
+            if resolved != new || old == new {
+                return Err("GROUP2 CS: invalid rebinding".into());
+            }
+
+            println!(
+                "GROUP2_KEPT_REBOUND born={} message={} old={} new={} kept_again={}",
+                k.origin.link, k.origin.message, old, new, k.kept_again,
+            );
+        }
+
+        let group = session.new_group(
+            "request link 2",
+            request.request.code,
+            request.request.mask_code,
+        )?;
+
+        if group != 2 {
+            return Err("GROUP2 CS: wrong destination group".into());
+        }
+
+        session.join(group, carrying, false)?;
+
+        for t in &transfers {
+            session.join(group, t.new, t.kept_again)?;
+        }
+
+        let own_start = 1 + transfers.len();
+
+        for (i, &(m, shape)) in own.iter().enumerate() {
+            let id = ids[own_start + i];
+
+            session.join(group, id, shape.life > 0)?;
+
+            bindings.bind(2, m, id)?;
+
+            if shape.shape.mask_rows > 0 {
+                let free = session.admit_send_masks(id)?;
+
+                println!("GROUP2_MASK_LEDGER oracle={} free={}", id, free,);
+            }
+        }
+
+        let fresh_mask = ids[own_start + own.len()];
+
+        if session
+            .statement()
+            .checked_group(group)?
+            .members
+            .contains(&fresh_mask)
+        {
+            return Err("GROUP2 CS: fresh mask is a group member".into());
+        }
+
+        // Negative test: missing kept transfer.
+        if cs::switch_rows_kept(
+            session.statement(),
+            &single,
+            &target,
+            carrying,
+            &[],
+            &draws,
+            &symbols,
+        )
+        .is_ok()
+        {
+            return Err("GROUP2 CS: missing kept transfer accepted".into());
+        }
+
+        // Negative test: transfer to an old oracle.
+        let mut bad = transfers.clone();
+
+        bad[0].new = bad[0].old;
+
+        if cs::switch_rows_kept(
+            session.statement(),
+            &single,
+            &target,
+            carrying,
+            &bad,
+            &draws,
+            &symbols,
+        )
+        .is_ok()
+        {
+            return Err("GROUP2 CS: old-oracle transfer accepted".into());
+        }
+
+        println!("GROUP2_CS_BAD_TRANSFERS_REJECTED=PASS");
+
+        let rows = cs::switch_rows_kept(
+            session.statement(),
+            &single,
+            &target,
+            carrying,
+            &transfers,
+            &draws,
+            &symbols,
+        )?;
+
+        if draws.len() != 218
+            || symbols.len() != draws.len()
+            || symbols.iter().any(|y| y.len() != 4)
+        {
+            return Err("GROUP2 CS: opened symbol inventory".into());
+        }
+
+        let sample_count: usize = transfers
+            .iter()
+            .map(|t| session.statement().oracle(t.old).sample_rows.len())
+            .sum();
+
+        let plain_count = 1 + sample_count;
+
+        let generator_count = draws.len() * 4;
+
+        if sample_count != 1 || rows.len() != plain_count + generator_count || rows.len() != 874 {
+            return Err("GROUP2 CS: carried row inventory mismatch".into());
+        }
+
+        if rows[0].target != single.target {
+            return Err("GROUP2 CS: folded target was lost".into());
+        }
+
+        if rows[..plain_count].iter().any(|r| r.kind != RowKind::Plain)
+            || rows[plain_count..]
+                .iter()
+                .any(|r| r.kind != RowKind::Generator)
+        {
+            return Err("GROUP2 CS: row ordering mismatch".into());
+        }
+
+        // Verify all old kept sample targets.
+        let mut index = 1;
+
+        for t in &transfers {
+            for sample in &session.statement().oracle(t.old).sample_rows {
+                if rows[index].target != sample.target {
+                    return Err("GROUP2 CS: old sample target lost".into());
+                }
+
+                index += 1;
+            }
+        }
+
+        // Compare every generator target against
+        // the reconstructed opened symbol.
+        for (i, y) in symbols.iter().enumerate() {
+            for (j, &v) in y.iter().enumerate() {
+                let at = plain_count + i * 4 + j;
+
+                if rows[at].target != v {
+                    return Err("GROUP2 CS: generator target mismatch".into());
+                }
+            }
+        }
+
+        println!(
+            "GROUP2_CS_ROWS plain={} old_samples={} generators={} total={}",
+            plain_count,
+            sample_count,
+            generator_count,
+            rows.len(),
+        );
+
+        // Statement::add_row validates coefficient
+        // geometry and group membership.
+        for row in rows {
+            session.add_row(group, row)?;
+        }
+
+        let gr = session.statement().checked_group(group)?;
+
+        if gr.rows.len() != plain_count + generator_count || gr.in_run {
+            return Err("GROUP2 CS: invalid admitted group".into());
+        }
+
+        if session.require_all_tested().is_ok() {
+            return Err("GROUP2 CS: outstanding group accepted".into());
+        }
+
+        println!(
+            "GROUP2_CS_CARRIED_TARGET={},{},{}",
+            single.target.0[0].value(),
+            single.target.0[1].value(),
+            single.target.0[2].value(),
+        );
+
+        println!(
+            "GROUP2_CS_GENERATOR_TARGETS={}/{}",
+            generator_count, generator_count,
+        );
+
+        println!("GROUP2_CS_OLD_SAMPLE_TARGETS=1/1");
+        println!("GROUP2_CS_UNTESTED_REJECTED=PASS");
+        println!("GROUP2_CS_ADMISSION=PASS");
+        println!("GROUP2_REQ_EQUATION=PENDING");
+        println!("GROUP2_PROXIMITY_DISCHARGE=PENDING");
+
+        Ok(Group2Start {
+            session,
+            book,
+            request,
+            layout,
+            bindings,
+            group,
+            carrying,
+            fresh_mask,
+            next_round: loc_round + 1,
+        })
+    }
+}
+
 #[cfg(test)]
 mod cs_opening_tests {
     use super::*;
