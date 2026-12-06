@@ -41,6 +41,8 @@ impl ClaimPlan {
         small: &SmallnessState,
         forest: &DigitForest,
     ) -> Result<Self, String> {
+        let has_embedding = model.table("xbI@Z_E").is_ok();
+
         let mut reads = 0_usize;
 
         // Each table's length divided by the
@@ -99,7 +101,8 @@ impl ClaimPlan {
         // Embedding stream: 1
         // Stack and endpoints: 3
         // Weight merge: 1
-        let ordinary = 75 + 3 + 2 + (4 + 9 + 8) * 8 + 18 + 3 + 3 + 2 + 3 + 1 + 3 + 1;
+        let ordinary =
+            75 + 3 + 2 + (4 + 9 + 8) * 8 + 18 + 3 + 3 + 2 + 3 + usize::from(has_embedding) + 3 + 1;
 
         let forest = forest.geometry.equations();
         let bindings = 4;
@@ -107,11 +110,33 @@ impl ClaimPlan {
 
         let total = ordinary + forest + bindings + ties + reads;
 
-        if ordinary != 282 || forest != 67 || ties != 9 || reads != 1187 || total != 1549 {
+        let (expected_ordinary, expected_reads, expected_total) = if has_embedding {
+            (282, 1187, 1549)
+        } else {
+            (281, 1155, 1516)
+        };
+
+        if ordinary != expected_ordinary
+            || forest != 67
+            || ties != 9
+            || reads != expected_reads
+            || total != expected_total
+        {
             return Err(format!(
                 "SMALLNESS_CLAIMS: planned counts ordinary={ordinary} forest={forest} ties={ties} reads={reads} total={total}"
             ));
         }
+
+        println!(
+            "FF_CLAIM_PLAN embedding={} ordinary={} forest={} bindings={} ties={} reads={} total={}",
+            usize::from(has_embedding),
+            ordinary,
+            forest,
+            bindings,
+            ties,
+            reads,
+            total,
+        );
 
         Ok(Self {
             ordinary,
@@ -302,9 +327,38 @@ pub fn run(
     small: &SmallnessState,
     forest: &DigitForest,
 ) -> Result<SmallnessClaims, String> {
-    if state.at != 1652 || state.next_slot != 3204 {
-        return Err("SMALLNESS_CLAIMS: transcript boundary".into());
+    if state.at != 1652 {
+        return Err("SMALLNESS_CLAIMS: G0 transcript boundary".into());
     }
+
+    run_group(chain, state, model, small, forest, 0)
+}
+
+/// Shared final batching challenge and smallness
+/// equations for either feed-forward segment.
+pub fn run_group(
+    chain: &ChainWalk,
+    state: &mut LookupState,
+    model: &ModelPlan,
+    small: &SmallnessState,
+    forest: &DigitForest,
+    model_group: usize,
+) -> Result<SmallnessClaims, String> {
+    if model_group >= 2 {
+        return Err("SMALLNESS_CLAIMS: invalid group".into());
+    }
+
+    let expected_slots = 3204_u32 - model_group as u32;
+
+    if state.next_slot != expected_slots
+        || state.equations.len() != 144
+        || forest.first_slot + forest.geometry.slots() as u32 != expected_slots
+        || model.table("xbI@Z_E").is_ok() != (model_group == 0)
+    {
+        return Err("SMALLNESS_CLAIMS: segment geometry".into());
+    }
+
+    let start_at = state.at;
 
     let plan = ClaimPlan::reference(model, small, forest)?;
 
@@ -326,8 +380,11 @@ pub fn run(
     }
 
     println!(
-        "MODEL_SEGMENT_BATCH_OK round=1653 slots=3204 claims={} reads={} chi={chi:?}",
-        plan.total, plan.reads
+        "MODEL_SEGMENT_BATCH_OK round={} slots={} claims={} reads={} chi={chi:?}",
+        start_at + 1,
+        state.next_slot,
+        plan.total,
+        plan.reads
     );
 
     let bindings = digit_bindings(forest, small.plan.matrix_rows, small.plan.tau)?;
@@ -409,6 +466,23 @@ pub fn run(
 
     println!(
         "MODEL_SMALLNESS_CLAIMS_SCOPE=TIES_PREBATCHED_BINDINGS_UNBATCHED_ORACLE_PLACEMENT_PENDING"
+    );
+
+    if state.at != start_at + 1 || state.next_slot != expected_slots || state.equations.len() != 144
+    {
+        return Err("SMALLNESS_CLAIMS: cursor accounting".into());
+    }
+
+    println!(
+        "FF_SMALLNESS_CLAIMS model_group={} round={} next_round={} slots={} claims={} bindings={} terms={} ties={}",
+        model_group,
+        start_at + 1,
+        state.at + 1,
+        state.next_slot,
+        plan.total,
+        bindings.len(),
+        array_terms,
+        ties.len(),
     );
 
     Ok(SmallnessClaims {

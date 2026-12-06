@@ -195,7 +195,22 @@ pub fn inventory(
     small: &Plan,
     points: &Points<'_>,
 ) -> Result<Vec<Functional>, String> {
-    if model.order.len() != 21 || model.total != 167328 || small.matrices.len() != 9 {
+    let has_embedding = model.table("xbI@Z_E").is_ok();
+
+    let model_group = usize::from(!has_embedding);
+
+    let expected_families = 21 - model_group;
+
+    let expected_functions = 31 - model_group;
+
+    let expected_entries = 167328_u64 - 640 * model_group as u64;
+
+    if model.order.len() != expected_families
+        || model.total != expected_entries
+        || small.matrices.len() != 9
+        || (has_embedding && points.tokens.ze.len() != 8)
+        || (!has_embedding && !points.tokens.ze.is_empty())
+    {
         return Err("MODEL_READS: reference inventory shape".into());
     }
 
@@ -233,11 +248,23 @@ pub fn inventory(
         );
     }
 
-    if next != model.total as usize || functions.len() != 31 {
+    if next != model.total as usize || functions.len() != expected_functions {
         return Err("MODEL_READS: incomplete inventory".into());
     }
 
-    println!("MODEL_FUNCTIONAL_INVENTORY_OK families=21 functions=31 entries=167328");
+    println!(
+        "MODEL_FUNCTIONAL_INVENTORY_OK families={} functions={} entries={}",
+        expected_families, expected_functions, model.total,
+    );
+
+    println!(
+        "FF_FUNCTIONAL_INVENTORY model_group={} families={} functions={} entries={} embedding={}",
+        model_group,
+        expected_families,
+        expected_functions,
+        model.total,
+        usize::from(has_embedding),
+    );
 
     Ok(functions)
 }
@@ -249,6 +276,14 @@ pub fn run(
     points: Points<'_>,
 ) -> Result<Reads, String> {
     let functions = inventory(model, &small.plan, &points)?;
+
+    let has_embedding = model.table("xbI@Z_E").is_ok();
+
+    let model_group = usize::from(!has_embedding);
+
+    let expected_reads = if has_embedding { 1187 } else { 1155 };
+
+    let expected_entries = model.total as usize;
 
     let reads = smallness_reads::build(
         &small.plan,
@@ -285,9 +320,9 @@ pub fn run(
     }
 
     if reads.rows.len() != claims.plan.reads
-        || reads.rows.len() != 1187
-        || reads.covered_entries != 167328
-        || entry_count.iter().sum::<usize>() != 167328
+        || reads.rows.len() != expected_reads
+        || reads.covered_entries != expected_entries
+        || entry_count.iter().sum::<usize>() != expected_entries
         || reads.combination_weights.len() != 128
     {
         return Err("MODEL_READS: coverage accounting".into());
@@ -316,10 +351,24 @@ pub fn run(
     );
 
     println!(
-        "MODEL_FUNCTIONAL_READS_OK functions=31 reads=1187 entries=167328 gaps=0 overlaps=0 zero_weights=0"
+        "MODEL_FUNCTIONAL_READS_OK functions={} reads={} entries={} gaps=0 overlaps=0 zero_weights=0",
+        functions.len(),
+        reads.rows.len(),
+        reads.covered_entries,
     );
 
     println!("MODEL_FUNCTIONAL_SCOPE=ALL_READ_EQUATIONS_CONSTRUCTED_PHYSICAL_BINDING_PENDING");
+
+    println!(
+        "FF_FUNCTIONAL_READS model_group={} functions={} reads={} entries={} first_exponent={} next_exponent={} step={}",
+        model_group,
+        functions.len(),
+        reads.rows.len(),
+        reads.covered_entries,
+        first,
+        reads.next_exponent,
+        small.plan.step,
+    );
 
     Ok(reads)
 }

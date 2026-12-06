@@ -1194,8 +1194,134 @@ fn run(args: &[String]) -> Result<(), String> {
 
         println!("G1_DIGIT_PADDING_IDENTITY=PASS");
         println!("G1_DIGIT_FOREST_NATIVE=PASS");
-        println!("G1_DIGIT_BINDINGS=PENDING");
-        println!("G1_FUNCTIONAL_READS=PENDING");
+
+        // The embedding table is absent, but its
+        // underlying border matrix remains committed.
+        if model_plan.border.columns != 20 {
+            return Err("G1 CLAIMS: unexpected border width".into());
+        }
+
+        let smallness_claims = flashprove_walk::model_smallness_claims::run_group(
+            first,
+            &mut lookup.state,
+            &model_plan,
+            &smallness,
+            &digit_forest,
+            model_group,
+        )?;
+
+        let claim_plan = &smallness_claims.plan;
+
+        if claim_plan.ordinary != 281
+            || claim_plan.forest != 67
+            || claim_plan.bindings != 4
+            || claim_plan.ties != 9
+            || claim_plan.reads != 1155
+            || claim_plan.total != 1516
+            || lookup.state.next_slot != 3203
+            || lookup.state.at + 1 != 4856
+        {
+            return Err("G1 CLAIMS: settlement inventory".into());
+        }
+
+        let mut digit_terms = 0;
+
+        for (i, row) in smallness_claims.bindings.iter().enumerate() {
+            let masks = lookup.state.slots.materialize(&row.affine)?;
+
+            digit_terms += row.terms.len();
+
+            println!(
+                "G1_DIGIT_BINDING id={} terms={} mask_terms={} constant={:?}",
+                i,
+                row.terms.len(),
+                masks.coefficients.len(),
+                masks.constant,
+            );
+
+            for term in &row.terms {
+                let expected = match term.array {
+                    "ZZ" => (128, 65536),
+                    "BZ" => (32, 2048),
+                    _ => return Err("G1 CLAIMS: unknown digit array".into()),
+                };
+
+                if term.rows.len() != expected.0 || term.columns.len() != expected.1 {
+                    return Err("G1 CLAIMS: digit factor geometry".into());
+                }
+            }
+        }
+
+        if digit_terms != 5 || smallness_claims.ties.len() != 9 {
+            return Err("G1 CLAIMS: incomplete digit or tie inventory".into());
+        }
+
+        println!("G1_DIGIT_BINDINGS_NATIVE=PASS");
+        println!("G1_MATRIX_TIES_NATIVE=PASS");
+
+        let functional_reads = flashprove_walk::model_smallness_reads::run(
+            &model_plan,
+            &smallness,
+            &smallness_claims,
+            flashprove_walk::model_smallness_reads::Points {
+                key: &products.key.rho,
+                tokens: &tokens,
+                gated: &gated,
+                bits0: &planes.rows0,
+                bits1: &planes.rows1,
+                pin: &planes.counts,
+            },
+        )?;
+
+        if functional_reads.rows.len() != 1155
+            || functional_reads.covered_entries != 166688
+            || functional_reads.combination_weights.len() != 128
+        {
+            return Err("G1 READS: incomplete inventory".into());
+        }
+
+        // Independently inventory every physical U3
+        // address appearing in the read equations.
+        let mut seen = vec![false; 166688];
+
+        for row in &functional_reads.rows {
+            for &index in &row.u3_indices {
+                let entry = seen
+                    .get_mut(index)
+                    .ok_or("G1 READS: U3 index out of bounds")?;
+
+                if *entry {
+                    return Err("G1 READS: duplicate U3 index".into());
+                }
+
+                *entry = true;
+            }
+        }
+
+        if seen.iter().any(|&v| !v) {
+            return Err("G1 READS: uncovered U3 index".into());
+        }
+
+        println!("G1_U3_READ_COVERAGE=PASS");
+
+        println!(
+    "G1_SETTLEMENT_HANDOFF group={} ordinary={} forest={} bindings={} ties={} reads={} claims={} slots={} u3_length={} next_round={}",
+    lookup.group,
+    claim_plan.ordinary,
+    claim_plan.forest,
+    claim_plan.bindings,
+    claim_plan.ties,
+    claim_plan.reads,
+    claim_plan.total,
+    lookup.state.next_slot,
+    functional_reads.covered_entries,
+    lookup.state.at + 1,
+);
+
+        println!("G1_SETTLEMENT_CHI={:?}", smallness_claims.chi,);
+
+        println!("G1_FUNCTIONAL_READS_NATIVE=PASS");
+        println!("G1_ORDERED_SETTLEMENT=PENDING");
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {
