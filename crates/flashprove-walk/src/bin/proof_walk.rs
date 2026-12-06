@@ -2727,6 +2727,30 @@ fn run(args: &[String]) -> Result<(), String> {
             );
 
             println!("H_LIVE_REQ_ADMISSION_NATIVE=PASS");
+
+            let head_bat = admitted.batch_head(&proof, first)?;
+
+            if head_bat.group != 4
+                || head_bat.fresh_mask != 32
+                || head_bat.next_round != 7985
+                || head_bat.fold_shape.layout.k != 8
+            {
+                return Err("H BAT: invalid FOLD handoff".into());
+            }
+
+            println!(
+                "H_FOLD_HANDOFF group={} fresh={} next_round={} k={} h={} kept={} masks={}",
+                head_bat.group,
+                head_bat.fresh_mask,
+                head_bat.next_round,
+                head_bat.fold_shape.layout.k,
+                head_bat.fold_shape.layout.h,
+                head_bat.row.kept.len(),
+                head_bat.row.d.len(),
+            );
+
+            println!("H_LIVE_BAT_NATIVE=PASS");
+
             println!("H_CPP_DIFFERENTIAL=PENDING");
             println!("H_BAT_DISCHARGE=PENDING");
 
