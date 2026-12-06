@@ -51,9 +51,22 @@ impl Batch {
         Ok(batch)
     }
 
+    pub fn feed_forward(chi: E, model_group: usize) -> Result<Self, String> {
+        let mut batch = Self::new(chi)?;
+
+        batch.diagnostic_prefix = match model_group {
+            0 => "G0",
+            1 => "G1",
+            _ => return Err("SEGMENT_BATCH: invalid model group".into()),
+        };
+
+        Ok(batch)
+    }
+
     fn advance(&mut self) {
         let enabled = match self.diagnostic_prefix {
             "A0" => std::env::var_os("RUSTFLASH_A0_DUMP").is_some(),
+            "G1" => std::env::var_os("RUSTFLASH_G1_DUMP").is_some(),
             _ => std::env::var_os("RUSTFLASH_G0_DUMP").is_some(),
         };
 
@@ -130,6 +143,23 @@ pub struct Inputs<'a> {
     pub outgoing_slot: u32,
 }
 
+pub struct GroupInputs<'a> {
+    pub state: &'a LookupState,
+    pub semantics: &'a SemanticRows,
+    pub gated: &'a [U3Equation; 6],
+    pub planes: [&'a U3Equation; 3],
+    pub embedding: Option<&'a U3Equation>,
+    pub digit_forest: &'a DigitForest,
+    pub smallness: &'a SmallnessClaims,
+    pub reads: &'a Reads,
+    pub stack: &'a U3Equation,
+    pub endpoint_a: &'a U3Equation,
+    pub endpoint_b: &'a U3Equation,
+    pub merge: &'a Affine,
+    pub outgoing_slot: u32,
+    pub model_group: usize,
+}
+
 pub fn check_free_slot(
     a: &Affine,
     slots: &HiddenSlots,
@@ -168,19 +198,67 @@ pub fn check_free_slot(
 }
 
 pub fn run(p: Inputs<'_>) -> Result<Batch, String> {
+    run_group(GroupInputs {
+        state: p.state,
+        semantics: p.semantics,
+        gated: p.gated,
+        planes: p.planes,
+        embedding: Some(p.embedding),
+        digit_forest: p.digit_forest,
+        smallness: p.smallness,
+        reads: p.reads,
+        stack: p.stack,
+        endpoint_a: p.endpoint_a,
+        endpoint_b: p.endpoint_b,
+        merge: p.merge,
+        outgoing_slot: p.outgoing_slot,
+        model_group: 0,
+    })
+}
+
+/// Ordered settlement shared by G0 and G1.
+///
+/// The optional embedding relation is a genuine
+/// protocol branch, not a zero-valued placeholder.
+pub fn run_group(p: GroupInputs<'_>) -> Result<Batch, String> {
+    if p.model_group >= 2 {
+        return Err("SEGMENT_BATCH: invalid model group".into());
+    }
+
+    let g = p.model_group;
+    let has_embedding = g == 0;
+
+    if p.embedding.is_some() != has_embedding {
+        return Err("SEGMENT_BATCH: embedding branch mismatch".into());
+    }
+
+    let expected_slots = 3204_u32 - g as u32;
+    let expected_outgoing = 2005_u32 - g as u32;
+    let expected_total = 1549 - 33 * g;
+    let expected_reads = 1187 - 32 * g;
+    let expected_u3 = 167328_u64 - 640 * g as u64;
+
     let s = p.state;
     let f = p.digit_forest;
     let sm = p.smallness;
     let sem = p.semantics;
     let one = E::ONE;
 
-    if s.at != 1653
-        || s.next_slot != 3204
-        || p.outgoing_slot != 2005
+    if s.at != 1653 + 3202 * g
+        || s.next_slot != expected_slots
+        || p.outgoing_slot != expected_outgoing
         || s.equations.len() != 144
         || f.first_equation != 77
-        || sm.plan.total != 1549
-        || p.reads.rows.len() != 1187
+        || sm.plan.total != expected_total
+        || sm.plan.ordinary != 282 - g
+        || sm.plan.forest != 67
+        || sm.plan.bindings != 4
+        || sm.plan.ties != 9
+        || sm.plan.reads != expected_reads
+        || sm.bindings.len() != 4
+        || sm.ties.len() != 9
+        || p.reads.rows.len() != expected_reads
+        || p.reads.covered_entries as u64 != expected_u3
     {
         return Err(format!(
             "SEGMENT_BATCH: initial inventory equations={} digit_start={} slots={} round={}",
@@ -191,7 +269,7 @@ pub fn run(p: Inputs<'_>) -> Result<Batch, String> {
         ));
     }
 
-    let mut b = Batch::new(sm.chi)?;
+    let mut b = Batch::feed_forward(sm.chi, g)?;
 
     for row in &s.equations[..75] {
         b.affine(row);
@@ -245,15 +323,17 @@ pub fn run(p: Inputs<'_>) -> Result<Batch, String> {
         b.equation(row, one);
     }
 
-    b.equation(p.embedding, one);
+    if let Some(embedding) = p.embedding {
+        b.equation(embedding, one);
+    }
 
-    b.boundary(278, "ordinary-prefix")?;
+    b.boundary(278 - g, "ordinary-prefix")?;
 
     for row in &s.equations[f.first_equation..] {
         b.affine(row);
     }
 
-    b.boundary(345, "digit-forest")?;
+    b.boundary(345 - g, "digit-forest")?;
 
     // Keep array terms in SmallnessClaims.
     // Their ordinary claim indices start here.
@@ -261,7 +341,7 @@ pub fn run(p: Inputs<'_>) -> Result<Batch, String> {
         b.affine(&row.affine);
     }
 
-    b.boundary(349, "digit-bindings")?;
+    b.boundary(349 - g, "digit-bindings")?;
 
     // Already batched with the final leadF
     // exponent. Never multiply by power again.
@@ -269,13 +349,13 @@ pub fn run(p: Inputs<'_>) -> Result<Batch, String> {
         b.prebatched_constant(row.constant);
     }
 
-    b.boundary(358, "matrix-ties")?;
+    b.boundary(358 - g, "matrix-ties")?;
 
     for row in &p.reads.rows {
         b.prebatched_read(row);
     }
 
-    b.boundary(1545, "functional-reads")?;
+    b.boundary(expected_total - 4, "functional-reads")?;
 
     b.equation(p.stack, one);
 
@@ -286,13 +366,31 @@ pub fn run(p: Inputs<'_>) -> Result<Batch, String> {
 
     b.affine(p.merge);
 
-    b.boundary(1549, "weight-merge")?;
+    b.boundary(expected_total, "weight-merge")?;
 
-    if b.row.entries.keys().any(|&j| j >= 167328) {
+    if b.row.entries.keys().any(|&j| j >= expected_u3) {
         return Err("SEGMENT_BATCH: U3 address bounds".into());
     }
 
     let masks = check_free_slot(&b.row.hidden, &s.slots, s.next_slot, p.outgoing_slot)?;
+
+    if g == 1
+        && (b.row.entries.len() as u64 != expected_u3
+            || b.row.entries.values().any(|&v| v == E::ZERO))
+    {
+        return Err("SEGMENT_BATCH: incomplete G1 U3 support".into());
+    }
+
+    println!(
+        "FF_ORDERED_SETTLEMENT model_group={} claims={} slots={} masks={} free={} u3={} next_round={}",
+        g,
+        b.next,
+        s.next_slot,
+        masks.coefficients.len(),
+        p.outgoing_slot,
+        b.row.entries.len(),
+        s.at + 1,
+    );
 
     println!(
         "MODEL_SEGMENT_AFFINE_BATCH_OK claims={} hidden_slots={} mask_coefficients={} u3_coefficients={}",
@@ -304,7 +402,7 @@ pub fn run(p: Inputs<'_>) -> Result<Batch, String> {
 
     // Test-only differential export.
     // No verification decision reads these records.
-    if std::env::var_os("RUSTFLASH_G0_DUMP").is_some() {
+    if g == 0 && std::env::var_os("RUSTFLASH_G0_DUMP").is_some() {
         println!("G0_DIFF chi {:?}", sm.chi);
         println!("G0_RAW_CONSTANT {:?}", b.row.hidden.constant);
         println!(
@@ -320,6 +418,33 @@ pub fn run(p: Inputs<'_>) -> Result<Batch, String> {
 
         println!("G0_DIFF constant {:?}", masks.constant);
         println!("G0_DIFF target {:?}", E::ZERO - masks.constant);
+    }
+
+    if g == 1 && std::env::var_os("RUSTFLASH_G1_DUMP").is_some() {
+        println!("G1_DIFF chi {:?}", sm.chi);
+
+        println!("G1_RAW_CONSTANT {:?}", b.row.hidden.constant);
+
+        println!(
+            "G1_SETTLEMENT_SHIFT {:?}",
+            masks.constant - b.row.hidden.constant
+        );
+
+        for j in 0..s.next_slot {
+            let coefficient = masks.coefficients.get(&j).copied().unwrap_or(E::ZERO);
+
+            println!("G1_DIFF mask {} {:?}", j, coefficient,);
+        }
+
+        for j in 0..expected_u3 {
+            let coefficient = b.row.entries.get(&j).copied().unwrap_or(E::ZERO);
+
+            println!("G1_DIFF u3 {} {:?}", j, coefficient,);
+        }
+
+        println!("G1_DIFF constant {:?}", masks.constant);
+
+        println!("G1_DIFF target {:?}", E::ZERO - masks.constant);
     }
 
     println!("MODEL_SEGMENT_SETTLED_CONSTANT={:?}", masks.constant);
