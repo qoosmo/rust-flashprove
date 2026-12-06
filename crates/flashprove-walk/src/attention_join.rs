@@ -84,6 +84,20 @@ pub fn forest_join(
 }
 
 pub fn key_join(endpoints: &A0Endpoints) -> Result<Affine, String> {
+    let context = endpoints
+        .u3
+        .settlement
+        .bound
+        .digits
+        .small
+        .reads
+        .maxima
+        .values
+        .scores
+        .attention
+        .lookup
+        .context;
+
     let v = &endpoints
         .u3
         .settlement
@@ -266,7 +280,8 @@ pub fn key_join(endpoints: &A0Endpoints) -> Result<Affine, String> {
 
     for (q, k) in keys.iter().enumerate() {
         println!(
-            "A0_KEY_FORM call={} slots={} constant={:?}",
+            "{}_KEY_FORM call={} slots={} constant={:?}",
+            context.name(),
             q,
             k.slots.len(),
             k.constant,
@@ -325,6 +340,20 @@ pub fn multiplicities(endpoints: &A0Endpoints) -> Result<[U3Equation; 3], String
 }
 
 pub fn run(mut endpoints: A0Endpoints) -> Result<A0Endpoints, String> {
+    let context = endpoints
+        .u3
+        .settlement
+        .bound
+        .digits
+        .small
+        .reads
+        .maxima
+        .values
+        .scores
+        .attention
+        .lookup
+        .context;
+
     if endpoints.ordered.missing() != [152, 275, 276, 277] {
         return Err("A0 JOIN: pending inventory".into());
     }
@@ -343,9 +372,9 @@ pub fn run(mut endpoints: A0Endpoints) -> Result<A0Endpoints, String> {
         return Err("A0 JOIN: incomplete equations".into());
     }
 
-    println!("A0_KEY_JOIN_NATIVE=PASS");
-    println!("A0_MULTIPLICITY_BINDINGS_NATIVE=PASS");
-    println!("A0_ORDINARY_CLAIMS_CONSTRUCTED=278");
+    println!("{}_KEY_JOIN_NATIVE=PASS", context.name());
+    println!("{}_MULTIPLICITY_BINDINGS_NATIVE=PASS", context.name());
+    println!("{}_ORDINARY_CLAIMS_CONSTRUCTED=278", context.name());
 
     Ok(endpoints)
 }

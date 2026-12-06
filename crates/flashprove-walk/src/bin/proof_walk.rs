@@ -2122,7 +2122,132 @@ fn run(args: &[String]) -> Result<(), String> {
         println!("A1_SMALL_LAYOUT_NATIVE=PASS");
         println!("A1_SMALLNESS_NATIVE=PASS");
         println!("A1_SETTLEMENT_NATIVE=PASS");
-        println!("A1_U3_BINDINGS=PENDING");
+
+        let u3 = flashprove_walk::attention_u3::run(settlement)?;
+
+        println!(
+            "A1_U3_HANDOFF plane_rows={} claims={}",
+            u3.plane_rows.len(),
+            u3.settlement.claims.total,
+        );
+
+        let endpoints = flashprove_walk::attention_endpoints::run(u3)?;
+
+        if endpoints.ordered.missing() != [152, 275, 276, 277] {
+            return Err("A1 ENDPOINTS: unexpected pending claims".into());
+        }
+
+        println!(
+            "A1_ENDPOINT_HANDOFF ordinary={} pending={:?} claims={}",
+            endpoints.ordered.rows.len(),
+            endpoints.ordered.missing(),
+            endpoints.u3.settlement.claims.total,
+        );
+
+        let endpoints = flashprove_walk::attention_join::run(endpoints)?;
+
+        if !endpoints.ordered.missing().is_empty() || endpoints.ordered.rows.len() != 278 {
+            return Err("A1 JOIN: incomplete ordinary claims".into());
+        }
+
+        println!(
+            "A1_JOIN_HANDOFF ordinary={} pending={:?}",
+            endpoints.ordered.rows.len(),
+            endpoints.ordered.missing(),
+        );
+
+        let (attention_batch, equation) = flashprove_walk::attention_batch::run(endpoints)?;
+
+        flashprove_walk::model_physical_req::validate_a1_handoff(&equation)?;
+
+        if attention_batch.batch.next != 1191
+            || attention_batch.masks.coefficients.len() != 3076
+            || equation.terms.len() != 13
+        {
+            return Err("A1 REQ: invalid final inventory".into());
+        }
+
+        // Verify every physical term against the actual
+        // request layout before any live admission.
+        let mut identities = std::collections::BTreeSet::new();
+
+        for term in &equation.terms {
+            let a = group3
+                .layout
+                .find(term.born, &term.array)
+                .ok_or("A1 REQ: missing layout array")?;
+
+            identities.insert((term.born, term.array.clone()));
+
+            term.on_rows.at((a.matrix.size_i - 1) as u64)?;
+
+            term.on_columns.at((a.matrix.size_c - 1) as u64)?;
+        }
+
+        if identities.len() != 8 {
+            return Err("A1 REQ: physical identity count".into());
+        }
+
+        // Test wrong-origin rejection on a valid
+        // coefficient geometry.
+        let mut invalid = equation.clone();
+
+        let qa = invalid
+            .terms
+            .iter_mut()
+            .find(|t| t.born == 2 && t.array == "M6")
+            .ok_or("A1 REQ: inherited Qa missing")?;
+
+        qa.born = 3;
+
+        if flashprove_walk::model_physical_req::validate_a1_handoff(&invalid).is_ok() {
+            return Err("A1 REQ: wrong origin accepted".into());
+        }
+
+        println!("A1_WRONG_PHYSICAL_ORIGIN_REJECTED=PASS");
+
+        let mut invalid = equation.clone();
+
+        invalid.terms.pop();
+
+        if flashprove_walk::model_physical_req::validate_a1_handoff(&invalid).is_ok() {
+            return Err("A1 REQ: missing term accepted".into());
+        }
+
+        println!("A1_MISSING_PHYSICAL_TERM_REJECTED=PASS");
+
+        if group3.session.left(25)? != 8191
+            || group3
+                .session
+                .statement()
+                .checked_group(group3.group)?
+                .rows
+                .len()
+                != 1529
+        {
+            return Err("A1 REQ: premature live admission".into());
+        }
+
+        if lin_pending.matrix_rows() != 59392
+            || lin_pending.target() != weight_merge.fvp
+            || weight_merge.outgoing_slot != 2004
+        {
+            return Err("A1 REQ: pending LIN functional lost".into());
+        }
+
+        println!(
+            "A1_PHYSICAL_HANDOFF group={} terms={} arrays={} masks={} target={:?} next_round={}",
+            context.request_group(),
+            equation.terms.len(),
+            identities.len(),
+            attention_batch.masks.coefficients.len(),
+            attention_batch.target,
+            6398,
+        );
+
+        println!("A1_PHYSICAL_ASSEMBLY_NATIVE=PASS");
+        println!("A1_REQ_ADMISSION=PENDING");
+        println!("A1_CPP_DIFFERENTIAL=PENDING");
 
         println!("A1_REQ_EQUATION=PENDING");
 

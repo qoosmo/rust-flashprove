@@ -172,7 +172,7 @@ fn check_end(got: usize, expected: usize, section: &str) -> Result<(), String> {
         ));
     }
 
-    println!("A0_ENDPOINT_SECTION name={} end={}", section, got,);
+    let _ = (section, got);
 
     Ok(())
 }
@@ -183,6 +183,19 @@ pub struct A0Endpoints {
 }
 
 pub fn run(u3: A0U3) -> Result<A0Endpoints, String> {
+    let context = u3
+        .settlement
+        .bound
+        .digits
+        .small
+        .reads
+        .maxima
+        .values
+        .scores
+        .attention
+        .lookup
+        .context;
+
     let small = &u3.settlement.bound.digits.small;
     let m = &small.reads.maxima;
     let v = &m.values;
@@ -191,7 +204,7 @@ pub fn run(u3: A0U3) -> Result<A0Endpoints, String> {
 
     let t = &u3.tables;
 
-    if state.at != 3195
+    if state.at != context.arithmetic_at(3195)?
         || state.next_slot != 3076
         || state.equations.len() != 138
         || s.scores.len() != 2
@@ -539,7 +552,7 @@ pub fn run(u3: A0U3) -> Result<A0Endpoints, String> {
 
     for (j, row) in out.rows.iter().enumerate() {
         let Some(row) = row else {
-            println!("A0_ENDPOINT_PENDING index={j}");
+            println!("{}_ENDPOINT_PENDING index={j}", context.name());
             continue;
         };
 
@@ -554,7 +567,8 @@ pub fn run(u3: A0U3) -> Result<A0Endpoints, String> {
         u3_terms += row.entries.len();
 
         println!(
-            "A0_ENDPOINT_ROW index={} masks={} u3={} constant={:?}",
+            "{}_ENDPOINT_ROW index={} masks={} u3={} constant={:?}",
+            context.name(),
             j,
             masks.coefficients.len(),
             row.entries.len(),
@@ -563,7 +577,8 @@ pub fn run(u3: A0U3) -> Result<A0Endpoints, String> {
     }
 
     println!(
-        "A0_ENDPOINT_INVENTORY ordinary={} constructed={} pending={} mask_terms={} u3_terms={}",
+        "{}_ENDPOINT_INVENTORY ordinary={} constructed={} pending={} mask_terms={} u3_terms={}",
+        context.name(),
         out.rows.len(),
         out.rows.len() - missing.len(),
         missing.len(),
@@ -571,16 +586,16 @@ pub fn run(u3: A0U3) -> Result<A0Endpoints, String> {
         u3_terms,
     );
 
-    println!("A0_ENDPOINT_ORDER_NATIVE=PASS");
-    println!("A0_SCORE_ENDPOINTS_NATIVE=PASS");
-    println!("A0_DIVISION_ENDPOINTS_NATIVE=PASS");
-    println!("A0_VALUE_ENDPOINTS_NATIVE=PASS");
-    println!("A0_MAXIMUM_ENDPOINTS_NATIVE=PASS");
-    println!("A0_INDEX_ENDPOINTS_NATIVE=PASS");
+    println!("{}_ENDPOINT_ORDER_NATIVE=PASS", context.name());
+    println!("{}_SCORE_ENDPOINTS_NATIVE=PASS", context.name());
+    println!("{}_DIVISION_ENDPOINTS_NATIVE=PASS", context.name());
+    println!("{}_VALUE_ENDPOINTS_NATIVE=PASS", context.name());
+    println!("{}_MAXIMUM_ENDPOINTS_NATIVE=PASS", context.name());
+    println!("{}_INDEX_ENDPOINTS_NATIVE=PASS", context.name());
 
-    println!("A0_MAIN_JOIN_PENDING=PASS");
-    println!("A0_MULTIPLICITY_BINDINGS=PENDING");
-    println!("A0_FINAL_AFFINE_BATCH=PENDING");
+    println!("{}_MAIN_JOIN_PENDING=PASS", context.name());
+    println!("{}_MULTIPLICITY_BINDINGS=PENDING", context.name());
+    println!("{}_FINAL_AFFINE_BATCH=PENDING", context.name());
 
     Ok(A0Endpoints { u3, ordered: out })
 }

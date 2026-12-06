@@ -44,9 +44,19 @@ impl Batch {
     }
 
     pub fn attention(chi: E) -> Result<Self, String> {
+        Self::attention_group(chi, 0)
+    }
+
+    /// Select the diagnostic namespace independently
+    /// of the arithmetic batching state.
+    pub fn attention_group(chi: E, model_group: usize) -> Result<Self, String> {
         let mut batch = Self::new(chi)?;
 
-        batch.diagnostic_prefix = "A0";
+        batch.diagnostic_prefix = match model_group {
+            0 => "A0",
+            1 => "A1",
+            _ => return Err("SEGMENT_BATCH: invalid attention group".into()),
+        };
 
         Ok(batch)
     }
@@ -66,6 +76,7 @@ impl Batch {
     fn advance(&mut self) {
         let enabled = match self.diagnostic_prefix {
             "A0" => std::env::var_os("RUSTFLASH_A0_DUMP").is_some(),
+            "A1" => std::env::var_os("RUSTFLASH_A1_DUMP").is_some(),
             "G1" => std::env::var_os("RUSTFLASH_G1_DUMP").is_some(),
             _ => std::env::var_os("RUSTFLASH_G0_DUMP").is_some(),
         };
@@ -566,5 +577,47 @@ mod tests {
     #[test]
     fn zero_batching_challenge_rejected() {
         assert!(Batch::new(E::ZERO).is_err());
+    }
+}
+
+#[cfg(test)]
+mod attention_namespace_tests {
+    use super::*;
+
+    #[test]
+    fn attention_diagnostic_namespace() {
+        let a0 = Batch::attention_group(E::ONE, 0).unwrap();
+        let a1 = Batch::attention_group(E::ONE, 1).unwrap();
+
+        assert_eq!(a0.diagnostic_prefix, "A0");
+        assert_eq!(a1.diagnostic_prefix, "A1");
+
+        assert_eq!(Batch::attention(E::ONE).unwrap().diagnostic_prefix, "A0",);
+    }
+
+    #[test]
+    fn attention_namespace_rejects_invalid_group() {
+        for group in [2, 3, usize::MAX] {
+            assert!(Batch::attention_group(E::ONE, group).is_err());
+        }
+    }
+
+    #[test]
+    fn attention_namespace_preserves_arithmetic() {
+        let mut a0 = Batch::attention_group(E::ONE, 0).unwrap();
+
+        let mut a1 = Batch::attention_group(E::ONE, 1).unwrap();
+
+        let relation = Affine::constant(E::ONE);
+
+        for _ in 0..1191 {
+            a0.affine(&relation);
+            a1.affine(&relation);
+        }
+
+        assert_eq!(a0.next, a1.next);
+        assert_eq!(a0.power, a1.power);
+        assert_eq!(a0.row.hidden.constant, a1.row.hidden.constant,);
+        assert_eq!(a0.row.hidden.slots, a1.row.hidden.slots,);
     }
 }

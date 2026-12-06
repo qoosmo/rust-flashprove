@@ -71,6 +71,20 @@ pub struct A0Batch {
 pub fn run(
     endpoints: A0Endpoints,
 ) -> Result<(A0Batch, flashprove_iop::req_equation::ReqEquation), String> {
+    let context = endpoints
+        .u3
+        .settlement
+        .bound
+        .digits
+        .small
+        .reads
+        .maxima
+        .values
+        .scores
+        .attention
+        .lookup
+        .context;
+
     let a = &endpoints.u3.settlement;
 
     let state = &a
@@ -85,7 +99,7 @@ pub fn run(
         .lookup
         .state;
 
-    if state.at != 3195
+    if state.at != context.arithmetic_at(3195)?
         || state.next_slot != 3076
         || state.equations.len() != 138
         || endpoints.ordered.rows.len() != 278
@@ -99,7 +113,7 @@ pub fn run(
         return Err("A0 BATCH: invalid initial inventory".into());
     }
 
-    let mut batch = Batch::attention(a.chi)?;
+    let mut batch = Batch::attention_group(a.chi, context.model_group())?;
 
     // Claims 0..278:
     // Complete ordinary attention equations.
@@ -109,7 +123,7 @@ pub fn run(
         batch.equation(row, E::ONE);
     }
 
-    batch.boundary(278, "A0-ordinary")?;
+    batch.boundary(278, &format!("{}-ordinary", context.name()))?;
 
     // Claims 278..344:
     // Range-check digit forest.
@@ -117,7 +131,7 @@ pub fn run(
         batch.affine(row);
     }
 
-    batch.boundary(344, "A0-digit-forest")?;
+    batch.boundary(344, &format!("{}-digit-forest", context.name()))?;
 
     // Claims 344..348:
     // ZZ and BZ binding affine parts.
@@ -126,7 +140,7 @@ pub fn run(
         batch.affine(&row.affine);
     }
 
-    batch.boundary(348, "A0-digit-bindings")?;
+    batch.boundary(348, &format!("{}-digit-bindings", context.name()))?;
 
     // Claims 348..353:
     // Matrix-fold relations already carry
@@ -135,7 +149,7 @@ pub fn run(
         batch.prebatched_constant(tie.constant);
     }
 
-    batch.boundary(353, "A0-matrix-ties")?;
+    batch.boundary(353, &format!("{}-matrix-ties", context.name()))?;
 
     // Claims 353..1191:
     // Functional reads already contain
@@ -144,7 +158,7 @@ pub fn run(
         batch.prebatched_read(read);
     }
 
-    batch.boundary(1191, "A0-functional-reads")?;
+    batch.boundary(1191, &format!("{}-functional-reads", context.name()))?;
 
     if batch.next != a.claims.total {
         return Err("A0 BATCH: claim count".into());
@@ -168,20 +182,25 @@ pub fn run(
 
     // These records are diagnostic only.
     // No verifier decision reads them.
-    if std::env::var_os("RUSTFLASH_A0_DUMP").is_some() {
-        println!("A0_DIFF chi {:?}", a.chi,);
-
-        println!("A0_RAW_CONSTANT {:?}", batch.row.hidden.constant,);
+    if std::env::var_os(format!("RUSTFLASH_{}_DUMP", context.name(),)).is_some() {
+        println!("{}_DIFF chi {:?}", context.name(), a.chi,);
 
         println!(
-            "A0_SETTLEMENT_SHIFT {:?}",
+            "{}_RAW_CONSTANT {:?}",
+            context.name(),
+            batch.row.hidden.constant,
+        );
+
+        println!(
+            "{}_SETTLEMENT_SHIFT {:?}",
+            context.name(),
             masks.constant - batch.row.hidden.constant,
         );
 
         for j in 0..state.next_slot {
             let coefficient = masks.coefficients.get(&j).copied().unwrap_or(E::ZERO);
 
-            println!("A0_DIFF mask {} {:?}", j, coefficient,);
+            println!("{}_DIFF mask {} {:?}", context.name(), j, coefficient,);
         }
 
         // Export the entire logical U3 vector,
@@ -189,16 +208,17 @@ pub fn run(
         for j in 0..34152_u64 {
             let coefficient = batch.row.entries.get(&j).copied().unwrap_or(E::ZERO);
 
-            println!("A0_DIFF u3 {} {:?}", j, coefficient,);
+            println!("{}_DIFF u3 {} {:?}", context.name(), j, coefficient,);
         }
 
-        println!("A0_DIFF constant {:?}", masks.constant,);
+        println!("{}_DIFF constant {:?}", context.name(), masks.constant,);
 
-        println!("A0_DIFF target {:?}", target,);
+        println!("{}_DIFF target {:?}", context.name(), target,);
     }
 
     println!(
-        "A0_BATCH_INVENTORY claims={} slots={} masks={} u3_nonzero={} u3_domain={}",
+        "{}_BATCH_INVENTORY claims={} slots={} masks={} u3_nonzero={} u3_domain={}",
+        context.name(),
         batch.next,
         state.next_slot,
         masks.coefficients.len(),
@@ -206,17 +226,25 @@ pub fn run(
         34152,
     );
 
-    println!("A0_BATCH_RAW_CONSTANT={:?}", batch.row.hidden.constant,);
+    println!(
+        "{}_BATCH_RAW_CONSTANT={:?}",
+        context.name(),
+        batch.row.hidden.constant,
+    );
 
-    println!("A0_BATCH_SETTLED_CONSTANT={:?}", masks.constant,);
+    println!(
+        "{}_BATCH_SETTLED_CONSTANT={:?}",
+        context.name(),
+        masks.constant,
+    );
 
-    println!("A0_BATCH_TARGET={target:?}");
+    println!("{}_BATCH_TARGET={target:?}", context.name());
 
-    println!("A0_BATCH_ORDER_NATIVE=PASS");
-    println!("A0_ALL_SLOT_COVERAGE=PASS");
-    println!("A0_AFFINE_U3_SETTLEMENT_NATIVE=PASS");
+    println!("{}_BATCH_ORDER_NATIVE=PASS", context.name());
+    println!("{}_ALL_SLOT_COVERAGE=PASS", context.name());
+    println!("{}_AFFINE_U3_SETTLEMENT_NATIVE=PASS", context.name());
 
-    println!("A0_CPP_DIFFERENTIAL=PENDING");
+    println!("{}_CPP_DIFFERENTIAL=PENDING", context.name());
     let result = A0Batch {
         endpoints,
         batch,
@@ -224,20 +252,29 @@ pub fn run(
         target,
     };
 
-    let eq = crate::model_physical_req::assemble_a0(&result)?;
+    let eq = if context.request_group() == 1 {
+        crate::model_physical_req::assemble_a0(&result)?
+    } else {
+        crate::model_physical_req::assemble_a1(&result)?
+    };
 
-    crate::model_physical_req::export_a0_physical(&eq)?;
+    if context.request_group() == 1 {
+        crate::model_physical_req::export_a0_physical(&eq)?;
+    } else {
+        crate::model_physical_req::export_a1_physical(&eq)?;
+    }
 
     println!(
-        "A0_PHYSICAL_REQ terms={} masks={} target={:?}",
+        "{}_PHYSICAL_REQ terms={} masks={} target={:?}",
+        context.name(),
         eq.terms.len(),
         eq.on_masks.len(),
         eq.target,
     );
 
-    println!("A0_PHYSICAL_REQ_ASSEMBLY=PASS");
-    println!("A0_PHYSICAL_EXACT_DIFFERENTIAL=PENDING");
-    println!("A0_REQ_DISCHARGE=PENDING");
+    println!("{}_PHYSICAL_REQ_ASSEMBLY=PASS", context.name());
+    println!("{}_PHYSICAL_EXACT_DIFFERENTIAL=PENDING", context.name());
+    println!("{}_REQ_DISCHARGE=PENDING", context.name());
 
     Ok((result, eq))
 }

@@ -1390,6 +1390,114 @@ pub fn validate_a0_handoff(eq: &ReqEquation) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Convert an attention-local physical identity
+/// into the corresponding second attention identity.
+fn a1_origin(born: usize, name: &str) -> Result<usize, &'static str> {
+    match (born, name) {
+        (1, "U3" | "ZZ" | "BZ" | "M0" | "M1" | "M2" | "M3") => Ok(3),
+        (0, "M6") => Ok(2),
+        _ => Err("A1: invalid attention-local origin"),
+    }
+}
+
+fn a1_shape(born: usize, name: &str) -> Result<(usize, usize), &'static str> {
+    match (born, name) {
+        (3, "U3" | "ZZ" | "BZ" | "M0" | "M1" | "M2" | "M3") => a0_shape(1, name),
+        (2, "M6") => a0_shape(0, name),
+        _ => Err("A1: invalid physical origin"),
+    }
+}
+
+/// Check the complete physical inventory, including
+/// logical origins rather than merely array names.
+pub fn validate_a1_handoff(eq: &ReqEquation) -> Result<(), &'static str> {
+    if eq.terms.len() != 13 {
+        return Err("A1: wrong physical term count");
+    }
+
+    let mut actual = std::collections::BTreeMap::new();
+
+    for t in &eq.terms {
+        let (r, c) = a1_shape(t.born, &t.array)?;
+
+        t.on_rows.at((r - 1) as u64)?;
+        t.on_columns.at((c - 1) as u64)?;
+
+        *actual.entry((t.born, t.array.as_str())).or_insert(0_usize) += 1;
+    }
+
+    let expected = std::collections::BTreeMap::from([
+        ((3, "U3"), 1_usize),
+        ((3, "ZZ"), 4),
+        ((3, "BZ"), 3),
+        ((3, "M0"), 1),
+        ((3, "M1"), 1),
+        ((3, "M2"), 1),
+        ((3, "M3"), 1),
+        ((2, "M6"), 1),
+    ]);
+
+    if actual != expected {
+        return Err("A1: physical identity inventory");
+    }
+
+    Ok(())
+}
+
+/// Reuse the validated attention coefficient
+/// construction. Only physical origins change.
+pub fn assemble_a1(a: &crate::attention_batch::A0Batch) -> Result<ReqEquation, &'static str> {
+    let mut eq = assemble_a0(a)?;
+
+    for t in &mut eq.terms {
+        t.born = a1_origin(t.born, &t.array)?;
+    }
+
+    validate_a1_handoff(&eq)?;
+
+    Ok(eq)
+}
+
+/// Export every rank-one coefficient factor.
+pub fn export_a1_physical(eq: &ReqEquation) -> Result<(), &'static str> {
+    validate_a1_handoff(eq)?;
+
+    if std::env::var_os("RUSTFLASH_A1_DUMP").is_none() {
+        return Ok(());
+    }
+
+    for (id, t) in eq.terms.iter().enumerate() {
+        let (r, c) = a1_shape(t.born, &t.array)?;
+
+        println!(
+            "A1_PHYS_RUST_TERM {} {} {} {} {}",
+            id, t.born, t.array, r, c,
+        );
+
+        for i in 0..r {
+            println!(
+                "A1_PHYS_RUST row {} {} {:?}",
+                id,
+                i,
+                t.scale * t.on_rows.at(i as u64)?,
+            );
+        }
+
+        for j in 0..c {
+            println!(
+                "A1_PHYS_RUST col {} {} {:?}",
+                id,
+                j,
+                t.on_columns.at(j as u64)?,
+            );
+        }
+    }
+
+    println!("A1_PHYS_RUST_END {}", eq.terms.len(),);
+
+    Ok(())
+}
+
 /// Diagnostic-only factor export.
 /// Never imports reference coefficients.
 pub fn export_a0_physical(eq: &ReqEquation) -> Result<(), &'static str> {
@@ -1786,5 +1894,40 @@ mod g1_physical_tests {
         assert_eq!(ids.len(), 9);
         assert!(ids.contains(&(0, "M7")));
         assert!(ids.contains(&(2, "M7")));
+    }
+}
+
+#[cfg(test)]
+mod a1_origin_tests {
+    use super::*;
+
+    #[test]
+    fn attention_own_arrays_move_to_group3() {
+        for name in ["U3", "ZZ", "BZ", "M0", "M1", "M2", "M3"] {
+            assert_eq!(a1_origin(1, name), Ok(3));
+
+            assert_eq!(a1_shape(3, name), a0_shape(1, name));
+        }
+    }
+
+    #[test]
+    fn inherited_qa_preserves_relative_origin() {
+        assert_eq!(a1_origin(0, "M6"), Ok(2));
+
+        assert_eq!(a1_shape(2, "M6"), Ok((2731, 96)));
+    }
+
+    #[test]
+    fn inherited_qa_rejects_wrong_origin() {
+        for born in [0, 1, 3, 4] {
+            assert!(a1_shape(born, "M6").is_err());
+        }
+    }
+
+    #[test]
+    fn unknown_physical_array_rejected() {
+        assert!(a1_shape(3, "M7").is_err());
+        assert!(a1_origin(1, "M6").is_err());
+        assert!(a1_origin(0, "M0").is_err());
     }
 }

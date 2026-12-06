@@ -332,6 +332,18 @@ pub struct A0U3 {
 }
 
 pub fn run(settlement: A0Settlement) -> Result<A0U3, String> {
+    let context = settlement
+        .bound
+        .digits
+        .small
+        .reads
+        .maxima
+        .values
+        .scores
+        .attention
+        .lookup
+        .context;
+
     let small = &settlement.bound.digits.small;
 
     let tables = Tables::from_allocation(&small.allocation)?;
@@ -385,7 +397,8 @@ pub fn run(settlement: A0Settlement) -> Result<A0U3, String> {
             }
 
             println!(
-                "A0_U3_PLANE segment={:?} plane={} slot={} entries={}",
+                "{}_U3_PLANE segment={:?} plane={} slot={} entries={}",
+                context.name(),
                 pc.segment,
                 x,
                 pc.first_slot + x as u32,
@@ -489,7 +502,8 @@ pub fn run(settlement: A0Settlement) -> Result<A0U3, String> {
     }
 
     println!(
-        "A0_U3_KERNEL tables={} entries={} plane_rows={} short_checks={} long_checks={}",
+        "{}_U3_KERNEL tables={} entries={} plane_rows={} short_checks={} long_checks={}",
+        context.name(),
         tables.entries.len(),
         tables.total,
         plane_rows.len(),
@@ -497,13 +511,13 @@ pub fn run(settlement: A0Settlement) -> Result<A0U3, String> {
         long_checks,
     );
 
-    println!("A0_U3_TABLE_BOUNDS=PASS");
-    println!("A0_U3_KERNEL_NATIVE=PASS");
-    println!("A0_RECORD_PLANES_NATIVE=PASS");
+    println!("{}_U3_TABLE_BOUNDS=PASS", context.name());
+    println!("{}_U3_KERNEL_NATIVE=PASS", context.name());
+    println!("{}_RECORD_PLANES_NATIVE=PASS", context.name());
 
-    println!("A0_REMAINING_ENDPOINT_TIES=PENDING");
-    println!("A0_KEY_JOIN=PENDING");
-    println!("A0_FINAL_AFFINE_BATCH=PENDING");
+    println!("{}_REMAINING_ENDPOINT_TIES=PENDING", context.name());
+    println!("{}_KEY_JOIN=PENDING", context.name());
+    println!("{}_FINAL_AFFINE_BATCH=PENDING", context.name());
 
     Ok(A0U3 {
         settlement,
