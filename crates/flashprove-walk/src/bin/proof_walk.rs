@@ -1745,7 +1745,44 @@ fn run(args: &[String]) -> Result<(), String> {
 );
 
         println!("G1_CS_SYMBOLS_NATIVE=PASS");
-        println!("G1_CS_GROUP3_ADMISSION_PENDING=YES");
+
+        let group3 = symbols.admit_group3(&proof, first)?;
+
+        if group3.group != 3
+            || group3.carrying != 22
+            || group3.fresh_mask != 26
+            || group3.next_round != 4869
+            || group3.session.left(25)? != 8191
+        {
+            return Err("A1 CS: invalid live entry".into());
+        }
+
+        let live = group3.session.statement().checked_group(group3.group)?;
+
+        if live.rows.len() != 1529 || live.in_run {
+            return Err("A1 CS: carried relation inventory".into());
+        }
+
+        if lin_pending.matrix_rows() != 59392
+            || lin_pending.target() != weight_merge.fvp
+            || weight_merge.outgoing_slot != 2004
+        {
+            return Err("A1 CS: G1 pending LIN functional lost".into());
+        }
+
+        println!(
+            "GROUP3_START_HANDOFF group={} carrying={} fresh={} rows={} next_round={}",
+            group3.group,
+            group3.carrying,
+            group3.fresh_mask,
+            live.rows.len(),
+            group3.next_round,
+        );
+
+        println!("G1_CS_GROUP3_ADMISSION_NATIVE=PASS");
+        println!("A1_ENTRY_NATIVE=PASS");
+        println!("A1_ROOT_TIES=PENDING");
+        println!("A1_REQ_EQUATION=PENDING");
 
         println!("G1_WEIGHT_LIN_DISCHARGE=PENDING");
     }
