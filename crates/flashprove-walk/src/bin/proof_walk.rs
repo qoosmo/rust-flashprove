@@ -1486,7 +1486,131 @@ fn run(args: &[String]) -> Result<(), String> {
 
         println!("G1_ORDERED_SETTLEMENT_NATIVE=PASS");
         println!("G1_PHYSICAL_U3_NATIVE=PASS");
-        println!("G1_PHYSICAL_ARRAYS=PENDING");
+
+        let physical = flashprove_walk::model_physical_req::assemble_g1(
+            partial_equation,
+            &smallness_claims,
+            &functional_reads,
+            &group2.layout,
+        )?;
+
+        flashprove_walk::model_physical_req::validate_g1_handoff(&physical, &group2.layout)?;
+
+        let mut inventory = std::collections::BTreeMap::new();
+
+        for term in &physical.terms {
+            let array = group2
+                .layout
+                .find(term.born, &term.array)
+                .ok_or("G1 PHYSICAL: unknown layout array")?;
+
+            *inventory
+                .entry((term.born, term.array.as_str()))
+                .or_insert(0_usize) += 1;
+
+            println!(
+                "G1_PHYSICAL_TERM born={} array={} message={} rows={} columns={}",
+                term.born, term.array, array.message, array.matrix.size_i, array.matrix.size_c,
+            );
+        }
+
+        if inventory.len() != 12
+            || physical.terms.len() != 17
+            || physical.on_masks.len() != 3203
+            || physical.on_masks[2004] != flashprove_field::Ext3::ZERO
+            || physical.target != flashprove_field::Ext3::ZERO - settled_masks.constant
+        {
+            return Err("G1 PHYSICAL: incomplete handoff".into());
+        }
+
+        // Negative test 1: the inherited stream cannot
+        // be assigned to a nonexistent owned M8.
+        let mut invalid = physical.clone();
+
+        let inherited = invalid
+            .terms
+            .iter_mut()
+            .find(|t| t.born == 0 && t.array == "M7")
+            .ok_or("G1 PHYSICAL: missing inherited stream")?;
+
+        inherited.born = 2;
+        inherited.array = "M8".into();
+
+        if flashprove_walk::model_physical_req::validate_g1_handoff(&invalid, &group2.layout)
+            .is_ok()
+        {
+            return Err("G1 PHYSICAL: wrong inherited identity accepted".into());
+        }
+
+        println!("G1_WRONG_STREAM_IDENTITY_REJECTED=PASS");
+
+        // Negative test 2: confusing the inherited
+        // stream with the owned output has the same
+        // shape but violates physical identity.
+        let mut invalid = physical.clone();
+
+        let inherited = invalid
+            .terms
+            .iter_mut()
+            .find(|t| t.born == 0 && t.array == "M7")
+            .ok_or("G1 PHYSICAL: missing inherited stream")?;
+
+        inherited.born = 2;
+
+        if flashprove_walk::model_physical_req::validate_g1_handoff(&invalid, &group2.layout)
+            .is_ok()
+        {
+            return Err("G1 PHYSICAL: same-shape wrong origin accepted".into());
+        }
+
+        println!("G1_SAME_SHAPE_WRONG_ORIGIN_REJECTED=PASS");
+
+        // Negative test 3: losing a factorized term
+        // must invalidate the complete inventory.
+        let mut invalid = physical.clone();
+
+        invalid.terms.pop();
+
+        if flashprove_walk::model_physical_req::validate_g1_handoff(&invalid, &group2.layout)
+            .is_ok()
+        {
+            return Err("G1 PHYSICAL: missing term accepted".into());
+        }
+
+        println!("G1_MISSING_TERM_REJECTED=PASS");
+
+        // Negative test 4: the external weight slot
+        // must remain unconstrained by this equation.
+        let mut invalid = physical.clone();
+
+        invalid.on_masks[2004] = flashprove_field::Ext3::ONE;
+
+        if flashprove_walk::model_physical_req::validate_g1_handoff(&invalid, &group2.layout)
+            .is_ok()
+        {
+            return Err("G1 PHYSICAL: invalid free mask accepted".into());
+        }
+
+        println!("G1_WRONG_FREE_MASK_REJECTED=PASS");
+
+        flashprove_walk::model_physical_req::export_g1_physical(&physical, &group2.layout)?;
+
+        println!(
+    "G1_PHYSICAL_HANDOFF group={} terms={} arrays={} masks={} free={} target={:?} next_round={}",
+    lookup.group,
+    physical.terms.len(),
+    inventory.len(),
+    physical.on_masks.len(),
+    2004,
+    physical.target,
+    lookup.state.at + 1,
+);
+
+        println!("G1_PHYSICAL_ARRAYS_NATIVE=PASS");
+        println!("G1_REQ_EQUATION_NATIVE=PASS");
+        println!("G1_CPP_DIFFERENTIAL=PENDING");
+        println!("G1_PHYSICAL_EXACT=PENDING");
+        println!("G1_REQ_ADMISSION=PENDING");
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {
