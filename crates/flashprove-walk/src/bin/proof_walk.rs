@@ -2910,7 +2910,27 @@ fn run(args: &[String]) -> Result<(), String> {
 
             println!("IOPP_ALL_CS_NATIVE=PASS");
             println!("IOPP_ALL_FOLDS_NATIVE=PASS");
-            println!("IOPP_BASE_PENDING");
+
+            let terminal_session =
+                base.verify_iopp_base(&proof,first)?;
+
+            println!("IOPP_LIVE_BASE_NATIVE=PASS");
+
+            match terminal_session.require_all_tested() {
+                Ok(()) => {
+                    println!("MAIN_REQ_GROUP_INVENTORY=PASS");
+                }
+                Err(e) => {
+                    println!(
+                        "MAIN_REQ_GROUP_INVENTORY=PENDING reason={}",
+                        e,
+                    );
+                }
+            }
+
+            println!("MAIN_REQ_LIFECYCLE_AUDIT=PENDING");
+            println!("MAIN_REQ_CPP_DIFFERENTIAL=PENDING");
+
 
 
 

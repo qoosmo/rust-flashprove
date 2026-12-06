@@ -10848,3 +10848,646 @@ impl IoppFold {
         })
     }
 }
+
+/// Evaluate a masked RS word at its canonical code point.
+/// Coefficients are ordered: random tail, then message.
+fn iopp_base_symbol(
+    code: &flashprove_iop::code::Code,
+    x: u64,
+    m: &[E],
+    r: &[E],
+) -> Result<E,String> {
+    if !code.ok()
+        || x >= code.n()
+        || m.len() as u64 != code.ell
+        || r.len() as u64 != code.r
+    {
+        return Err(
+            "BASE: invalid codeword geometry".into()
+        );
+    }
+
+    let z = flashprove_iop::code::point(
+        code.log_n,
+        x,
+    );
+
+    let mut acc = E::ZERO;
+
+    for &v in m.iter().rev() {
+        acc = acc.scale(z)+v;
+    }
+
+    for &v in r.iter().rev() {
+        acc = acc.scale(z)+v;
+    }
+
+    Ok(acc)
+}
+
+/// Independent evaluation using the existing
+/// generator-row coefficient representation.
+fn iopp_base_symbol_generator(
+    code: &flashprove_iop::code::Code,
+    x: u64,
+    m: &[E],
+    r: &[E],
+) -> Result<E,String> {
+    if !code.ok()
+        || x >= code.n()
+        || m.len() as u64 != code.ell
+        || r.len() as u64 != code.r
+    {
+        return Err(
+            "BASE: invalid generator geometry".into()
+        );
+    }
+
+    let g =
+        flashprove_iop::foldeq::GeneratorRow::at(
+            code,x
+        );
+
+    let mut acc = E::ZERO;
+
+    for (j,&v) in m.iter().enumerate() {
+        acc += v.scale(g.message(j as u64));
+    }
+
+    for (j,&v) in r.iter().enumerate() {
+        acc += v.scale(g.tail(j as u64));
+    }
+
+    Ok(acc)
+}
+
+fn iopp_base_linear_check(
+    c: &[E],
+    d: &[E],
+    m0: &[E],
+    m1: &[E],
+    target: E,
+    target_star: E,
+    lambda: E,
+) -> Result<E,String> {
+    if c.len() != m0.len()
+        || d.len() != m1.len()
+    {
+        return Err(
+            "BASE: linear geometry".into()
+        );
+    }
+
+    let left =
+        flashprove_iop::ext::inner(c,m0)
+        + flashprove_iop::ext::inner(d,m1);
+
+    let right = target_star+lambda*target;
+
+    if left != right {
+        return Err(
+            "BASE: masked linear relation mismatch".into()
+        );
+    }
+
+    Ok(left)
+}
+
+impl IoppBat {
+    /// Authenticate the terminal IOPP relation.
+    ///
+    /// Success discharges this recursive proximity
+    /// chain, not unrelated auxiliary proof chains.
+    pub fn verify_iopp_base(
+        self,
+        proof: &[u8],
+        chain: &ChainWalk,
+    ) -> Result<PscSession,String> {
+
+        let IoppBat {
+            session,
+            book,
+            request,
+            group,
+            carrying,
+            fresh_mask,
+            stage_index,
+            fold_shape,
+            mut row,
+            next_round,
+        } = self;
+
+        let stage = *request.last
+            .get(stage_index)
+            .ok_or("BASE: missing terminal stage")?;
+
+        if stage_index+1 != request.last.len()
+            || stage.k != 0
+            || stage.h != 0
+            || fold_shape.code != stage.code
+            || fold_shape.mask_code != stage.mask_code
+            || fold_shape.layout.k != 1
+            || fold_shape.layout.h != 0
+            || fold_shape.layout.members != [carrying]
+            || fold_shape.layout.kept.iter()
+                .any(|&v| v)
+            || !row.kept.is_empty()
+            || carrying == fresh_mask
+        {
+            return Err(
+                "BASE: invalid terminal relation".into()
+            );
+        }
+
+        let st = session.statement();
+
+        let code = st.codes().base[
+            stage.code as usize
+        ];
+
+        let mask = st.codes().mask[
+            stage.mask_code as usize
+        ];
+
+        if mask.log_n > code.log_n {
+            return Err(
+                "BASE: incompatible mask code".into()
+            );
+        }
+
+        let ordinary = st.checked_oracle(carrying)?;
+        let star = st.checked_oracle(fresh_mask)?;
+
+        for oracle in [ordinary,star] {
+            let s = &oracle.shape;
+
+            if s.code != Some(stage.code)
+                || s.main_rows != 1
+                || s.main_deg != 3
+                || s.mask_rows != 1
+                || s.mask_code != Some(stage.mask_code)
+            {
+                return Err(
+                    "BASE: invalid oracle geometry".into()
+                );
+            }
+        }
+
+        if star.shape.answers != 0
+            || !star.sample_rows.is_empty()
+            || star.sampled
+            || !star.groups.is_empty()
+        {
+            return Err(
+                "BASE: invalid masking oracle".into()
+            );
+        }
+
+        if !st.checked_group(group)?.in_run {
+            return Err(
+                "BASE: group not batched".into()
+            );
+        }
+
+        // C++ iopp_last_rows(): the group layout
+        // has k=1 even though the terminal oracle
+        // has exactly one main row.
+        if !row.c.fits(1+code.log_ell())
+            || row.d.len() as u64 != mask.ell
+        {
+            return Err(
+                "BASE: input coefficient geometry".into()
+            );
+        }
+
+        // Independent extraction before fix_low.
+        let expected_c: Vec<E> = (0..code.ell)
+            .map(|j| row.c.at(2*j))
+            .collect();
+
+        row.c.fix_low(
+            &[E::ZERO],
+            1,
+            E::ONE,
+        );
+
+        if !row.c.fits(code.log_ell()) {
+            return Err(
+                "BASE: terminal form geometry".into()
+            );
+        }
+
+        let c: Vec<E> = (0..code.ell)
+            .map(|j| row.c.at(j))
+            .collect();
+
+        if c != expected_c {
+            return Err(
+                "BASE: terminal form differential".into()
+            );
+        }
+
+        let d = row.d;
+
+        println!(
+            "IOPP_BASE_FORM main={} mask={} group={} carrying={} star={}",
+            c.len(),
+            d.len(),
+            group,
+            carrying,
+            fresh_mask,
+        );
+
+        println!("IOPP_BASE_FORM_EXTRACTION=PASS");
+
+        // Round 8020: masked target, then lambda.
+        let lambda_round = next_round;
+        let base_round = lambda_round+1;
+
+        let raw = message(
+            proof,
+            chain,
+            lambda_round,
+            "BASE lambda",
+            RoundKind::Algebraic,
+        )?;
+
+        let target_star = extension(raw)?;
+
+        let lambda = chain.draw(lambda_round as u64)
+            .ok_or("BASE: missing lambda")?
+            .extension()
+            .map_err(|e| e.to_string())?;
+
+        println!(
+            "IOPP_BASE_LAMBDA value={},{},{}",
+            lambda.0[0].value(),
+            lambda.0[1].value(),
+            lambda.0[2].value(),
+        );
+
+        println!(
+            "IOPP_BASE_TARGET_STAR value={},{},{}",
+            target_star.0[0].value(),
+            target_star.0[1].value(),
+            target_star.0[2].value(),
+        );
+
+        // Round 8021: all messages, then all tails.
+        let record = chain.rounds
+            .get(base_round-1)
+            .ok_or("BASE: missing round")?;
+
+        if record.round != base_round as u64
+            || record.name != "BASE"
+            || record.kind != RoundKind::Positions
+        {
+            return Err(
+                "BASE: incorrect terminal round".into()
+            );
+        }
+
+        let total =
+            code.ell+mask.ell+code.r+mask.r;
+
+        let want = usize::try_from(total)
+            .map_err(|_| "BASE: element count")?
+            .checked_mul(24)
+            .ok_or("BASE: byte count overflow")?;
+
+        if record.message_bytes != want {
+            return Err(
+                "BASE: masked payload length".into()
+            );
+        }
+
+        let end = record.message_offset
+            .checked_add(record.message_bytes)
+            .ok_or("BASE: message overflow")?;
+
+        let raw = proof
+            .get(record.message_offset..end)
+            .ok_or("BASE: truncated payload")?;
+
+        let values = raw.chunks_exact(24)
+            .map(extension)
+            .collect::<Result<Vec<E>,_>>()?;
+
+        let a = code.ell as usize;
+        let b = a+mask.ell as usize;
+        let t = b+code.r as usize;
+
+        let m0 = &values[..a];
+        let m1 = &values[a..b];
+        let r0 = &values[b..t];
+        let r1 = &values[t..];
+
+        println!(
+            "IOPP_BASE_PAYLOAD main={} mask={} main_tail={} mask_tail={} bytes={}",
+            m0.len(),
+            m1.len(),
+            r0.len(),
+            r1.len(),
+            raw.len(),
+        );
+
+        // First acceptance condition:
+        // <c,M0'> + <d,M1'> = T* + lambda*T.
+        let left = iopp_base_linear_check(
+            &c,
+            &d,
+            m0,
+            m1,
+            row.target,
+            target_star,
+            lambda,
+        )?;
+
+        let right = target_star+lambda*row.target;
+
+        println!(
+            "IOPP_BASE_LINEAR_LEFT={},{},{}",
+            left.0[0].value(),
+            left.0[1].value(),
+            left.0[2].value(),
+        );
+
+        println!(
+            "IOPP_BASE_LINEAR_RIGHT={},{},{}",
+            right.0[0].value(),
+            right.0[1].value(),
+            right.0[2].value(),
+        );
+
+        println!("IOPP_BASE_LINEAR_AUTHENTICATION=PASS");
+
+        // Negative test: corrupt masked target.
+        if iopp_base_linear_check(
+            &c,
+            &d,
+            m0,
+            m1,
+            row.target,
+            target_star+E::ONE,
+            lambda,
+        ).is_ok() {
+            return Err(
+                "BASE: bad masked target accepted".into()
+            );
+        }
+
+        println!("IOPP_BASE_BAD_TARGET_REJECTED=PASS");
+
+        // Negative test: perturb a message entry
+        // whose coefficient is nonzero.
+        let mut modified = false;
+
+        if let Some(j) = c.iter()
+            .position(|&v| v != E::ZERO)
+        {
+            let mut bad = m0.to_vec();
+            bad[j] += E::ONE;
+
+            if iopp_base_linear_check(
+                &c,&d,&bad,m1,
+                row.target,target_star,lambda,
+            ).is_ok() {
+                return Err(
+                    "BASE: bad main message accepted".into()
+                );
+            }
+
+            modified = true;
+        }
+
+        if let Some(j) = d.iter()
+            .position(|&v| v != E::ZERO)
+        {
+            let mut bad = m1.to_vec();
+            bad[j] += E::ONE;
+
+            if iopp_base_linear_check(
+                &c,&d,m0,&bad,
+                row.target,target_star,lambda,
+            ).is_ok() {
+                return Err(
+                    "BASE: bad mask message accepted".into()
+                );
+            }
+
+            modified = true;
+        }
+
+        if !modified {
+            return Err(
+                "BASE: empty linear test".into()
+            );
+        }
+
+        println!("IOPP_BASE_BAD_MESSAGE_REJECTED=PASS");
+
+        // Second acceptance condition:
+        // authenticate every distinct opened
+        // position of the terminal codewords.
+        let cp = book.place(carrying)
+            .ok_or("BASE: missing carrying placement")?;
+
+        let sp = book.place(fresh_mask)
+            .ok_or("BASE: missing star placement")?;
+
+        if cp.tree != sp.tree
+            || cp.part == sp.part
+        {
+            return Err(
+                "BASE: incorrect commitment placement".into()
+            );
+        }
+
+        let openings: Vec<_> = chain.openings.iter()
+            .filter(|o| {
+                o.after_round == base_round as u64
+            })
+            .collect();
+
+        if openings.len() != 1
+            || openings[0].tree != cp.tree
+        {
+            return Err(
+                "BASE: opening tree inventory".into()
+            );
+        }
+
+        let opening = openings[0];
+
+        let mut distinct =
+            opening.draw_list.clone();
+
+        distinct.sort_unstable();
+        distinct.dedup();
+
+        if distinct.is_empty()
+            || distinct != opening.list
+            || opening.draws != opening.draw_list.len()
+            || distinct.iter().any(
+                |&x| x >= code.n()
+            )
+        {
+            return Err(
+                "BASE: invalid opening positions".into()
+            );
+        }
+
+        let mut checked = 0_usize;
+
+        for (i,&x) in distinct.iter().enumerate() {
+            let (ym,yz) = cs_oracle_symbols(
+                st,
+                &book,
+                chain,
+                base_round as u64,
+                carrying,
+                x,
+            )?;
+
+            let (sm,sz) = cs_oracle_symbols(
+                st,
+                &book,
+                chain,
+                base_round as u64,
+                fresh_mask,
+                x,
+            )?;
+
+            if ym.len() != 1
+                || yz.len() != 1
+                || sm.len() != 1
+                || sz.len() != 1
+            {
+                return Err(
+                    "BASE: opened symbol geometry".into()
+                );
+            }
+
+            let zx = x & (mask.n()-1);
+
+            for (j,cj,p,m,r,y,ys) in [
+                (0_usize,&code,x,m0,r0,ym[0],sm[0]),
+                (1_usize,&mask,zx,m1,r1,yz[0],sz[0]),
+            ] {
+                let encoded = iopp_base_symbol(
+                    cj,p,m,r,
+                )?;
+
+                let independent =
+                    iopp_base_symbol_generator(
+                        cj,p,m,r,
+                    )?;
+
+                if encoded != independent {
+                    return Err(format!(
+                        "BASE: encoding differential row={} x={}",
+                        j,p,
+                    ));
+                }
+
+                let expected = ys+lambda*y;
+
+                println!(
+                    "IOPP_BASE_SYMBOL index={} row={} x={} encoded={},{},{} expected={},{},{}",
+                    i,
+                    j,
+                    p,
+                    encoded.0[0].value(),
+                    encoded.0[1].value(),
+                    encoded.0[2].value(),
+                    expected.0[0].value(),
+                    expected.0[1].value(),
+                    expected.0[2].value(),
+                );
+
+                if encoded != expected {
+                    return Err(format!(
+                        "BASE: encoding authentication row={} x={}",
+                        j,p,
+                    ));
+                }
+
+                checked += 1;
+
+                if i == 0 {
+                    // Negative test: random-tail
+                    // corruption must change encoding.
+                    if r.is_empty() {
+                        return Err(
+                            "BASE: missing random tail".into()
+                        );
+                    }
+
+                    let mut bad = r.to_vec();
+
+                    bad[0] += E::ONE;
+
+                    if iopp_base_symbol(
+                        cj,p,m,&bad,
+                    )? == expected {
+                        return Err(
+                            "BASE: bad tail accepted".into()
+                        );
+                    }
+
+                    let mut bad_m = m.to_vec();
+
+                    bad_m[0] += E::ONE;
+
+                    if iopp_base_symbol(
+                        cj,p,&bad_m,r,
+                    )? == expected {
+                        return Err(
+                            "BASE: bad encoded message accepted".into()
+                        );
+                    }
+                }
+            }
+        }
+
+        if checked != 2*distinct.len() {
+            return Err(
+                "BASE: incomplete encoding checks".into()
+            );
+        }
+
+        println!(
+            "IOPP_BASE_POSITIONS draws={} distinct={} tree={}",
+            opening.draws,
+            distinct.len(),
+            opening.tree,
+        );
+
+        println!(
+            "IOPP_BASE_ENCODINGS_CHECKED={}/{}",
+            checked,
+            2*distinct.len(),
+        );
+
+        println!("IOPP_BASE_GENERATOR_DIFFERENTIAL=PASS");
+        println!("IOPP_BASE_BAD_TAIL_REJECTED=PASS");
+        println!("IOPP_BASE_BAD_ENCODING_REJECTED=PASS");
+        println!("IOPP_BASE_CODEWORD_AUTHENTICATION=PASS");
+
+        if session.require_all_tested().is_ok() {
+            println!("IOPP_BASE_GROUP_INVENTORY=PASS");
+        } else {
+            println!("IOPP_BASE_GROUP_INVENTORY=PENDING");
+        }
+
+        println!(
+            "IOPP_BASE_TRANSCRIPT_END round={}",
+            base_round,
+        );
+
+        println!("IOPP_BASE_NATIVE=PASS");
+        println!("MAIN_REQ_TERMINAL_RELATION=DISCHARGED");
+
+        Ok(session)
+    }
+}
