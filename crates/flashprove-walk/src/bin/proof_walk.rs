@@ -2514,7 +2514,22 @@ fn run(args: &[String]) -> Result<(), String> {
             );
 
             println!("H_LOOKUP_NATIVE=PASS");
-            println!("H_PLANE_BINDINGS=PENDING");
+
+            let head_planes = head_lookup.bind_planes()?;
+
+            if head_planes.lookup.state.at + 1 != 7246
+                || head_planes.lookup.public.token != head.token
+                || head_planes.offsets.total != 11264
+                || head_planes.call_points.len() != 6
+                || head.session.left(31)? != 8191
+            {
+                return Err("H PLANES: invalid normalization handoff".into());
+            }
+
+            println!("H_PLANE_BINDINGS_NATIVE=PASS");
+            println!("H_NORMALIZATION_HANDOFF round=7246 slots=1531 equations=74");
+            println!("H_PHYSICAL_BINDING=PENDING");
+
             println!("H_NORMALIZATION=PENDING");
 
             println!("H_TOKEN_PROOF=PENDING");

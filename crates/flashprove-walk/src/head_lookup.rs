@@ -658,9 +658,385 @@ pub fn reduce(
     })
 }
 
+use flashprove_field::Ext3 as E;
+use flashprove_iop::lookup_u3::{PlaneClaims, PlaneOffsets, U3Equation};
+
+/// Head lookup relations awaiting physical settlement.
+pub struct HeadPlanes {
+    pub lookup: HeadLookup,
+    pub public_mles: Vec<E>,
+    pub shifted_table: E,
+    pub leaves_a: E,
+    pub rows0: Vec<E>,
+    pub rows1: Vec<E>,
+    pub columns0: Vec<E>,
+    pub columns1: Vec<E>,
+    pub counts: Vec<E>,
+    pub claims: PlaneClaims,
+    pub offsets: PlaneOffsets,
+    pub call_points: Vec<Vec<E>>,
+    pub forest_weights: Vec<E>,
+    pub padding_weights: Vec<E>,
+}
+
+fn head_base(n: u64) -> E {
+    E::from_base(Fp::from_canonical(n).unwrap())
+}
+
+fn sum_weights(w: &[E]) -> E {
+    w.iter().copied().fold(E::ZERO, |a, b| a + b)
+}
+
+/// Reproduce the upstream six-call truncation,
+/// without renormalizing active column weights.
+fn head_plane_claims(
+    offsets: &PlaneOffsets,
+    mask: flashprove_iop::hidden::Affine,
+    scale: E,
+    bit_slot: u32,
+    columns0: &[E],
+    columns1: &[E],
+    active: (E, E),
+) -> Result<PlaneClaims, String> {
+    use flashprove_iop::hidden::Affine;
+
+    let n = offsets.columns as usize;
+
+    if n != 1536
+        || columns0.len() != n
+        || columns1.len() != n
+        || sum_weights(columns0) != active.0
+        || sum_weights(columns1) != active.1
+    {
+        return Err("H PLANES: invalid active weights".into());
+    }
+
+    let mut leaves = U3Equation::new(mask);
+
+    let mut bits = U3Equation::new(Affine::slot(bit_slot));
+
+    let mut count = U3Equation::new(Affine::constant(E::ZERO - head_base(237056)));
+
+    for c in 0..n {
+        leaves.add_entry(offsets.index(0, c as u64)?, scale * columns0[c]);
+
+        bits.add_entry(offsets.index(1, c as u64)?, E::ZERO - columns1[c]);
+
+        count.add_entry(offsets.index(2, c as u64)?, E::ONE);
+    }
+
+    Ok(PlaneClaims {
+        leaves,
+        bits,
+        count,
+    })
+}
+
+impl HeadLookup {
+    pub fn bind_planes(self) -> Result<HeadPlanes, String> {
+        use flashprove_iop::lookup_planes::{count_weights, real_key_count, PlaneWeights};
+        use flashprove_iop::lookup_tables::eq_table;
+
+        if self.state.at + 1 != 7246
+            || self.state.next_slot != 1531
+            || self.state.equations.len() != 74
+            || self.leaves.bit_slot != 1530
+        {
+            return Err("H PLANES: invalid entry".into());
+        }
+
+        let f = &self.public.forest;
+        let p0 = &self.leaves.pending_leaf.point;
+        let p1 = &self.leaves.bit_point;
+
+        if f.kt != 16
+            || f.ck != 3
+            || p0.len() != 24
+            || p1.len() != 24
+            || self.public.calls.len() != 6
+            || self.public.tables.len() != 6
+        {
+            return Err("H PLANES: invalid geometry".into());
+        }
+
+        // Evaluate all six actual public tables.
+        let mut public_mles = Vec::new();
+
+        for (q, call) in self.public.calls.iter().enumerate() {
+            let k = call.spec.k as usize;
+
+            let value = crate::attention_lookup::checked_table_mle(
+                &self.public.tables[q],
+                &p0[16 - k..16],
+            )?;
+
+            public_mles.push(value);
+
+            println!(
+                "H_PUBLIC_MLE call={} name={} value={:?}",
+                q, call.name, value,
+            );
+        }
+
+        let call0 = eq_table(&p0[16..19])?;
+        let call1 = eq_table(&p1[16..19])?;
+
+        let active0 = sum_weights(&call0[..6]);
+        let active1 = sum_weights(&call1[..6]);
+
+        // Upstream:
+        // of = min(c, NC-1).
+        let mut shifted_table = E::ZERO;
+
+        for (c, &weight) in call0.iter().enumerate() {
+            let q = c.min(5);
+
+            shifted_table += weight * (public_mles[q] + self.theta * head_base(q as u64));
+        }
+
+        let leaves_a = self.alpha - E::ONE - shifted_table;
+
+        let scale = self.leaves.pending_leaf.array_scale * leaves_a;
+
+        let w0 = PlaneWeights::new(p0, 16, 3, 13)?;
+        let w1 = PlaneWeights::new(p1, 16, 3, 13)?;
+
+        let rows0 = w0.row_weights();
+        let rows1 = w1.row_weights();
+
+        let columns0 = w0.column_weights(6, 3)?;
+        let columns1 = w1.column_weights(6, 3)?;
+
+        let counts = count_weights(13)?;
+
+        if rows0.len() != 8192
+            || rows1.len() != 8192
+            || counts.len() != 8192
+            || columns0.len() != 1536
+            || columns1.len() != 1536
+            || sum_weights(&rows0) != E::ONE
+            || sum_weights(&rows1) != E::ONE
+            || sum_weights(&columns0) != active0
+            || sum_weights(&columns1) != active1
+            || sum_weights(&w0.column_weights(8, 3)?) != E::ONE
+            || sum_weights(&w1.column_weights(8, 3)?) != E::ONE
+        {
+            return Err("H PLANES: invalid partition".into());
+        }
+
+        let real = real_key_count(f.key_variables(), f.padding_count()?)?;
+
+        if real != 237056 {
+            return Err("H PLANES: incorrect key count".into());
+        }
+
+        // H821 reference U3 layout, vf_output_head_plan.inc.
+        // hf: 2*1280; xbL: 2*640;
+        // hd: 2*1024; hr: 6*128; bH: 3*1536.
+        let g = &self.public.geometry;
+
+        let hf = g.filled * g.tokens / 256;
+        let xb = 20_u64 * (8192 / 256);
+
+        let total = 2 * hf + 2 * xb + 2 * g.fill_d + 6 * g.fill_r + 3 * g.kb;
+
+        if total != 11264 || g.kb != 1536 {
+            return Err("H PLANES: invalid U3 layout".into());
+        }
+
+        let offsets = PlaneOffsets::from_tail(total, g.kb)?;
+
+        let claims = head_plane_claims(
+            &offsets,
+            self.leaves.pending_leaf.mask_part.clone(),
+            scale,
+            self.leaves.bit_slot,
+            &columns0,
+            &columns1,
+            (active0, active1),
+        )?;
+
+        let mut support = BTreeSet::new();
+
+        for (name, eq) in [
+            ("leaves", &claims.leaves),
+            ("bits", &claims.bits),
+            ("count", &claims.count),
+        ] {
+            let mask = eq.materialize_masks(&self.state.slots)?;
+
+            if eq.entries.len() != 1536 {
+                return Err("H PLANES: incomplete support".into());
+            }
+
+            for (&j, &value) in &eq.entries {
+                if !support.insert(j) || j >= total {
+                    return Err("H PLANES: invalid U3 support".into());
+                }
+
+                println!("H_PLANE_COEFF name={} index={} value={:?}", name, j, value,);
+            }
+
+            println!(
+                "H_PLANE_CLAIM name={} terms={} masks={} constant={:?}",
+                name,
+                eq.entries.len(),
+                mask.coefficients.len(),
+                mask.constant,
+            );
+        }
+
+        if support.into_iter().ne(offsets.tb0..total) {
+            return Err("H PLANES: noncontiguous U3 tail".into());
+        }
+
+        // Reconstruct key-call points and padding weights.
+        use crate::lookup_levels::eq_index;
+
+        let zx = &self.key.rho[..20];
+        let zy = &self.key.rho[20..];
+
+        let mut call_points = Vec::new();
+        let mut forest_weights = Vec::new();
+        let mut padding_weights = Vec::new();
+
+        for (q, call) in self.public.calls.iter().enumerate() {
+            if f.iota[q] != 0 {
+                return Err("H POINTS: unsupported split call".into());
+            }
+
+            let outer = eq_index(zy, f.first[q]);
+
+            let z = zx.to_vec();
+
+            let columns = eq_table(&z[..14])?;
+
+            if columns.len() != call.used.len() {
+                return Err("H POINTS: column geometry".into());
+            }
+
+            let mut real_weight = E::ZERO;
+            let mut pad_weight = E::ZERO;
+
+            for (&used, &weight) in call.used.iter().zip(&columns) {
+                match used {
+                    0 => pad_weight += weight,
+                    1 => real_weight += weight,
+                    _ => return Err("H POINTS: invalid occupancy".into()),
+                }
+            }
+
+            if real_weight + pad_weight != E::ONE {
+                return Err("H POINTS: invalid partition".into());
+            }
+
+            println!(
+                "H_CALL_POINT call={} weight={:?} padding={:?}",
+                q, outer, pad_weight,
+            );
+
+            call_points.push(z);
+            forest_weights.push(outer);
+            padding_weights.push(pad_weight);
+        }
+
+        let mut outer = sum_weights(&forest_weights);
+
+        for y in f.nt..8 {
+            outer += eq_index(zy, y);
+        }
+
+        if outer != E::ONE {
+            return Err("H POINTS: outer partition".into());
+        }
+
+        println!("H_PUBLIC_SHIFTED_TABLE={shifted_table:?}");
+        println!("H_LEAVES_A={leaves_a:?}");
+        println!("H_PLANE_ACTIVE0={active0:?}");
+        println!("H_PLANE_ACTIVE1={active1:?}");
+        println!("H_LEAF_ARRAY_SCALE={scale:?}");
+
+        println!(
+            "H_U3_OFFSETS tb0={} tb1={} tp={} total={}",
+            offsets.tb0, offsets.tb1, offsets.tp, total,
+        );
+
+        println!("H_PLANE_WEIGHTS rows=8192 columns=1536 real_keys={real}");
+
+        println!("H_PUBLIC_MLE_DIFFERENTIAL=6/6");
+        println!("H_PLANE_PARTITION=PASS");
+        println!("H_PLANE_CLAIMS_NATIVE=PASS");
+        println!("H_KEY_POINTS_NATIVE=PASS");
+
+        Ok(HeadPlanes {
+            lookup: self,
+            public_mles,
+            shifted_table,
+            leaves_a,
+            rows0,
+            rows1,
+            columns0,
+            columns1,
+            counts,
+            claims,
+            offsets,
+            call_points,
+            forest_weights,
+            padding_weights,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn head_planes_accept_truncated_partition() {
+        use flashprove_iop::hidden::Affine;
+
+        let offsets = PlaneOffsets::from_tail(11264, 1536).unwrap();
+
+        let w0 = vec![head_base(2); 1536];
+        let w1 = vec![head_base(3); 1536];
+
+        let a = sum_weights(&w0);
+        let b = sum_weights(&w1);
+
+        assert_ne!(a, E::ONE);
+
+        let claims = head_plane_claims(
+            &offsets,
+            Affine::default(),
+            head_base(7),
+            1530,
+            &w0,
+            &w1,
+            (a, b),
+        )
+        .unwrap();
+
+        assert_eq!(claims.leaves.entries.len(), 1536);
+        assert_eq!(claims.bits.entries.len(), 1536);
+        assert_eq!(claims.count.entries.len(), 1536);
+
+        assert_eq!(claims.leaves.entries[&6656], head_base(14),);
+
+        assert_eq!(claims.bits.entries[&8192], E::ZERO - head_base(3),);
+
+        assert_eq!(claims.count.entries[&9728], E::ONE,);
+
+        assert!(head_plane_claims(
+            &offsets,
+            Affine::default(),
+            head_base(7),
+            1530,
+            &w0,
+            &w1,
+            (a + E::ONE, b),
+        )
+        .is_err());
+    }
 
     #[test]
     fn fe_special_case_is_exact() {
