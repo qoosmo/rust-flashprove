@@ -1110,6 +1110,39 @@ pub fn admit_lin_first(
         }
     }
 
+
+    // RUSTFLASH_LIN_LIVE_PHYSICAL: Eval
+    if std::env::var_os("RUSTFLASH_LIN_PHYSICAL").is_some() {
+        for logical in 0..(1_u64 << lay.bits()) {
+            let physical = lay.index(logical);
+            println!(
+                "RUST_LIN_EVAL_W logical={} physical={} oracle={} value={:?}",
+                logical,
+                physical,
+                w,
+                row.coefficient(w,Part::Main,physical),
+            );
+        }
+
+        for &o in &input_oracles {
+            let bits = session.statement().table_bits(o,Part::Mask);
+
+            for index in 0..(1_u64 << bits) {
+                println!(
+                    "RUST_LIN_EVAL_MASK oracle={} index={} value={:?}",
+                    o,
+                    index,
+                    row.coefficient(o,Part::Mask,index),
+                );
+            }
+        }
+
+        println!(
+            "RUST_LIN_EVAL_TARGET={:?}",
+            row.target,
+        );
+    }
+
     println!(
         "LIN_EVAL_W1={:?}",
         row.coefficient(
@@ -1713,6 +1746,40 @@ pub fn admit_lin_second(
             physical,
         )
     );
+
+    // RUSTFLASH_LIN_LIVE_PHYSICAL: Dot
+    // Read the final representation after the
+    // conversion of individual units to a Run.
+    if std::env::var_os("RUSTFLASH_LIN_PHYSICAL").is_some() {
+        for logical in 0..(1_u64 << ol.bits()) {
+            let at = ol.index(logical);
+            println!(
+                "RUST_LIN_DOT_OMEGA logical={} physical={} oracle={} value={:?}",
+                logical,
+                at,
+                omega,
+                dot.coefficient(omega,Part::Main,at),
+            );
+        }
+
+        for logical in 0..(1_u64 << wl.bits()) {
+            let at = wl.index(logical);
+            println!(
+                "RUST_LIN_DOT_W logical={} physical={} oracle={} value={:?}",
+                logical,
+                at,
+                first.w,
+                dot.coefficient(first.w,Part::Main,at),
+            );
+        }
+
+        println!(
+            "RUST_LIN_DOT_TARGET={:?}",
+            dot.target,
+        );
+    }
+
+
 
     session.add_row(first.group,dot)?;
 
@@ -2662,6 +2729,42 @@ pub fn verify_lin_final_iopp(
             ids[1],
             row.target,
         );
+
+
+        // RUSTFLASH_LIN_LIVE_PHYSICAL: CS
+        if std::env::var_os("RUSTFLASH_LIN_PHYSICAL").is_some() {
+            for index in 0..(1_u64 << layout.k) {
+                println!(
+                    "RUST_LIN_CS_C stage={} index={} value={:?}",
+                    stage_index,
+                    index,
+                    row.c.at(index),
+                );
+            }
+
+            for (index,v) in row.d.iter().enumerate() {
+                println!(
+                    "RUST_LIN_CS_D stage={} index={} value={:?}",
+                    stage_index,
+                    index,
+                    v,
+                );
+            }
+
+            println!(
+                "RUST_LIN_CS_DLAST stage={} value={:?}",
+                stage_index,
+                row.d.last().ok_or("empty CS mask row")?,
+            );
+
+            println!(
+                "RUST_LIN_CS_INVENTORY stage={} c={} d={} kept={}",
+                stage_index,
+                1_u64 << layout.k,
+                row.d.len(),
+                row.kept.len(),
+            );
+        }
 
         println!(
             "LIN_FINAL_CS_C0 stage={} value={:?}",
