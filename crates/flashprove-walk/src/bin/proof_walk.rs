@@ -2692,10 +2692,45 @@ fn run(args: &[String]) -> Result<(), String> {
             }
 
             println!("H_PHYSICAL_CONNECTED=PASS");
+
+            let admitted = head.admit_head_equation(&proof, first, &head_equation)?;
+
+            if admitted.group != 4
+                || admitted.carrying != 29
+                || admitted.fresh_mask != 32
+                || admitted.next_round != 7984
+                || admitted.session.left(31)? != 5312
+                || admitted
+                    .session
+                    .statement()
+                    .checked_group(admitted.group)?
+                    .rows
+                    .len()
+                    != 875
+            {
+                return Err("H REQ: invalid BAT handoff".into());
+            }
+
+            println!(
+                "H_BAT_HANDOFF group={} carrying={} fresh={} rows={} masks_left={} next_round={}",
+                admitted.group,
+                admitted.carrying,
+                admitted.fresh_mask,
+                admitted
+                    .session
+                    .statement()
+                    .checked_group(admitted.group)?
+                    .rows
+                    .len(),
+                admitted.session.left(31)?,
+                admitted.next_round,
+            );
+
+            println!("H_LIVE_REQ_ADMISSION_NATIVE=PASS");
             println!("H_CPP_DIFFERENTIAL=PENDING");
             println!("H_BAT_DISCHARGE=PENDING");
 
-            println!("H_REQ_EQUATION=PENDING");
+            println!("H_REQ_EQUATION_ADMITTED=PASS");
 
             println!("H_NORM_ENDPOINT_BINDINGS=PENDING");
 

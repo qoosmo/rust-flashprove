@@ -7874,3 +7874,418 @@ mod reply_binding_tests {
         }
     }
 }
+
+impl HeadStart {
+    fn later_head(
+        &mut self,
+        proof: &[u8],
+        chain: &ChainWalk,
+        moment: u32,
+        seed_round: usize,
+    ) -> Result<(), String> {
+        let own: Vec<_> = self.request.request.links[4]
+            .messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.moment == moment)
+            .map(|(i, m)| (i, *m))
+            .collect();
+
+        if own.is_empty() {
+            return Err("H SEND: empty moment".into());
+        }
+
+        let notices: Vec<_> = own
+            .iter()
+            .map(|(_, m)| OracleNotice {
+                shape: m.shape,
+                leaf_class: m.leaf_class,
+            })
+            .collect();
+
+        let shapes: Vec<_> = notices.iter().map(|n| n.shape).collect();
+
+        let first_tree = self.book.trees();
+
+        let ids = self.session.enter_send(&mut self.book, &notices)?;
+
+        let tree_count = self.book.trees() - first_tree;
+
+        let roots = message(proof, chain, seed_round, "SEND seed", RoundKind::Seed)?;
+
+        if roots.len() != 32 * tree_count {
+            return Err("H SEND: root count".into());
+        }
+
+        for (i, root) in roots.chunks_exact(32).enumerate() {
+            let committed = chain
+                .roots
+                .get(first_tree + i)
+                .ok_or("H SEND: missing root")?;
+
+            if root != committed.as_slice() {
+                return Err("H SEND: wrong root identity".into());
+            }
+        }
+
+        let raw = message(
+            proof,
+            chain,
+            seed_round + 1,
+            "SEND answer",
+            RoundKind::Empty,
+        )?;
+
+        let count: usize = shapes.iter().map(|s| s.answers as usize).sum();
+
+        if raw.len() != count * 24 {
+            return Err("H SEND: answer count".into());
+        }
+
+        let answers = raw
+            .chunks_exact(24)
+            .map(extension)
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let (bits, samples) = send::seed_shape(self.session.statement().codes(), &shapes);
+
+        let mut draw = chain
+            .draw(seed_round as u64)
+            .ok_or("H SEND: missing challenge")?;
+
+        let mut seeds = Vec::new();
+
+        for _ in 0..samples {
+            let z = (0..bits)
+                .map(|_| draw.extension().map_err(|e| e.to_string()))
+                .collect::<Result<Vec<E>, String>>()?;
+
+            let beta = draw.extension_nonzero().map_err(|e| e.to_string())?;
+
+            seeds.push(SampleSeed { z, beta });
+        }
+
+        self.session.admit_send(&ids, &seeds, &answers)?;
+
+        for ((m, shape), id) in own.into_iter().zip(ids) {
+            self.session.join(self.group, id, shape.life > 0)?;
+
+            self.bindings.bind(4, m, id)?;
+
+            if shape.shape.mask_rows > 0 {
+                return Err("H SEND: unexpected later mask table".into());
+            }
+
+            let place = self.book.place(id).ok_or("H SEND: missing placement")?;
+
+            println!(
+                "H_SEND_BINDING moment={} message={} oracle={} tree={} part={}",
+                moment, m, id, place.tree, place.part,
+            );
+        }
+
+        println!(
+            "H_SEND_MOMENT_OK moment={} seed_round={} trees={} answers={}",
+            moment,
+            seed_round,
+            tree_count,
+            answers.len(),
+        );
+
+        Ok(())
+    }
+
+    pub fn admit_head_equation(
+        mut self,
+        proof: &[u8],
+        chain: &ChainWalk,
+        equation: &ReqEquation,
+    ) -> Result<Self, String> {
+        crate::model_physical_req::validate_head_handoff(equation)?;
+
+        if self.group != 4
+            || self.next_round != 6410
+            || self.carrying != 29
+            || self.fresh_mask != 32
+        {
+            return Err("H REQ: invalid entry state".into());
+        }
+
+        let send_rounds: Vec<_> = chain
+            .rounds
+            .iter()
+            .filter(|r| r.round >= 6410 && r.round < 7984 && r.name == "SEND seed")
+            .map(|r| r.round)
+            .collect();
+
+        if send_rounds != [7304, 7307] {
+            return Err(format!("H REQ: unexpected SEND rounds {send_rounds:?}"));
+        }
+
+        let previous_rows = self
+            .session
+            .statement()
+            .checked_group(self.group)?
+            .rows
+            .len();
+
+        if previous_rows != 874 {
+            return Err("H REQ: carried CS inventory".into());
+        }
+
+        let last_moment = self.request.request.links[4]
+            .messages
+            .last()
+            .ok_or("H REQ: missing messages")?
+            .moment;
+
+        if last_moment != 2 {
+            return Err("H REQ: invalid moment count".into());
+        }
+
+        self.later_head(proof, chain, 1, 7304)?;
+        self.later_head(proof, chain, 2, 7307)?;
+
+        self.layout
+            .validate(&self.request.request, self.session.statement().codes())?;
+
+        let expected = [
+            (4, "U3", 1, 11264, 1),
+            (4, "ZZ", 128, 81920, 2),
+            (4, "BZ", 32, 2048, 2),
+            (4, "M0", 5462, 20, 0),
+            (4, "M1", 1366, 16, 0),
+            (4, "M2", 1366, 2, 0),
+            (4, "M3", 2731, 1536, 0),
+            (2, "M7", 2731, 20, 0),
+        ];
+
+        for (born, name, nr, nc, moment) in expected {
+            let a = self.layout.find(born, name).ok_or("H REQ: missing array")?;
+
+            if a.matrix.size_i != nr || a.matrix.size_c != nc {
+                return Err(format!("H REQ: geometry {born}/{name}"));
+            }
+
+            let m = &self.request.request.links[born].messages[a.message];
+
+            if m.moment != moment {
+                return Err("H REQ: wrong array moment".into());
+            }
+
+            let oracle = self
+                .bindings
+                .resolve(&self.request.request, 4, born, a.message)?;
+
+            let place = self.book.place(oracle).ok_or("H REQ: missing placement")?;
+
+            let group = self.session.statement().checked_group(self.group)?;
+
+            if !group.members.contains(&oracle) {
+                return Err("H REQ: inaccessible oracle".into());
+            }
+
+            if born == 2 && name == "M7" && oracle != 30 {
+                return Err("H REQ: incorrect inherited M7".into());
+            }
+
+            println!(
+                "H_ARRAY_BOUND born={} name={} rows={} cols={} message={} oracle={} tree={} part={}",
+                born, name, nr, nc, a.message, oracle, place.tree, place.part,
+            );
+        }
+
+        let masks: Vec<_> = self.request.request.links[4]
+            .messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.shape.mask_rows > 0)
+            .collect();
+
+        if masks.len() != 1 || masks[0].1.shape.mask_rows != 1 {
+            return Err("H REQ: mask message inventory".into());
+        }
+
+        let mask_oracle = self
+            .bindings
+            .resolve(&self.request.request, 4, 4, masks[0].0)?;
+
+        let before = self.session.left(mask_oracle)?;
+
+        if mask_oracle != 31 || before != 8191 {
+            return Err("H REQ: invalid mask ledger".into());
+        }
+
+        let rows_before = self
+            .session
+            .statement()
+            .checked_group(self.group)?
+            .rows
+            .len();
+
+        if rows_before != previous_rows {
+            return Err("H REQ: SEND changed carried rows".into());
+        }
+
+        // Invalid array: admission must be atomic.
+        let mut bad = equation.clone();
+
+        bad.terms[0].array = "__unknown_array__".into();
+
+        if self
+            .session
+            .admit_equation(
+                &self.request.request,
+                &self.layout,
+                &self.bindings,
+                4,
+                self.group,
+                &bad,
+            )
+            .is_ok()
+        {
+            return Err("H REQ: bad array accepted".into());
+        }
+
+        if self.session.left(mask_oracle)? != before
+            || self
+                .session
+                .statement()
+                .checked_group(self.group)?
+                .rows
+                .len()
+                != rows_before
+        {
+            return Err("H REQ: failed admission mutated state".into());
+        }
+
+        println!("H_BAD_ARRAY_REJECTED=PASS");
+
+        // Historical M7 must retain born=2.
+        let mut bad = equation.clone();
+
+        let inherited = bad
+            .terms
+            .iter_mut()
+            .find(|t| t.born == 2 && t.array == "M7")
+            .ok_or("H REQ: missing inherited term")?;
+
+        inherited.born = 4;
+
+        if self
+            .session
+            .admit_equation(
+                &self.request.request,
+                &self.layout,
+                &self.bindings,
+                4,
+                self.group,
+                &bad,
+            )
+            .is_ok()
+        {
+            return Err("H REQ: wrong origin accepted".into());
+        }
+
+        if self.session.left(mask_oracle)? != before
+            || self
+                .session
+                .statement()
+                .checked_group(self.group)?
+                .rows
+                .len()
+                != rows_before
+        {
+            return Err("H REQ: wrong origin mutated state".into());
+        }
+
+        println!("H_BAD_ORIGIN_REJECTED=PASS");
+
+        // Positive admission.
+        self.session.admit_equation(
+            &self.request.request,
+            &self.layout,
+            &self.bindings,
+            4,
+            self.group,
+            equation,
+        )?;
+
+        let after = self.session.left(mask_oracle)?;
+
+        if before.checked_sub(after) != Some(2879) || after != 5312 {
+            return Err("H REQ: mask accounting".into());
+        }
+
+        let group = self.session.statement().checked_group(self.group)?;
+
+        if group.rows.len() != rows_before + 1 {
+            return Err("H REQ: row count".into());
+        }
+
+        let row = group.rows.last().ok_or("H REQ: missing row")?;
+
+        if row.target != equation.target || row.forms.len() != equation.terms.len() {
+            return Err("H REQ: admitted row mismatch".into());
+        }
+
+        println!(
+            "H_REQ_ADMITTED forms={} rows_before={} rows_after={} target={:?}",
+            row.forms.len(),
+            rows_before,
+            group.rows.len(),
+            row.target,
+        );
+
+        println!(
+            "H_MASK_ACCOUNTING oracle={} before={} used={} after={}",
+            mask_oracle,
+            before,
+            equation.on_masks.len(),
+            after,
+        );
+
+        // A second use of the same mask prefix must reject.
+        if self
+            .session
+            .admit_equation(
+                &self.request.request,
+                &self.layout,
+                &self.bindings,
+                4,
+                self.group,
+                equation,
+            )
+            .is_ok()
+        {
+            return Err("H REQ: duplicate admission".into());
+        }
+
+        if self.session.left(mask_oracle)? != after
+            || self
+                .session
+                .statement()
+                .checked_group(self.group)?
+                .rows
+                .len()
+                != rows_before + 1
+        {
+            return Err("H REQ: duplicate mutated state".into());
+        }
+
+        println!("H_DUPLICATE_ADMISSION_REJECTED=PASS");
+
+        if self.session.require_all_tested().is_ok() {
+            return Err("H REQ: untested session accepted".into());
+        }
+
+        println!("H_UNTESTED_SESSION_REJECTED=PASS");
+
+        self.next_round = 7984;
+
+        println!("H_REQ_ADMISSION=PASS");
+        println!("H_REQ_DISCHARGE=PENDING");
+
+        Ok(self)
+    }
+}
