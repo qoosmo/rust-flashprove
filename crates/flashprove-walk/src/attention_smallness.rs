@@ -181,6 +181,18 @@ fn family_matrix(family: MatrixFamily) -> usize {
 /// matrix ascending, functional order,
 /// segment ascending.
 pub fn allocate(plan: &Plan, families: &[WeightFamily]) -> Result<Allocation, String> {
+    allocate_group(
+        plan,
+        families,
+        crate::attention_lookup::AttentionContext::reference(1, 1667)?,
+    )
+}
+
+fn allocate_group(
+    plan: &Plan,
+    families: &[WeightFamily],
+    context: crate::attention_lookup::AttentionContext,
+) -> Result<Allocation, String> {
     if plan.matrices.len() != 5 || families.len() != 24 {
         return Err("A0 ALLOC: unsupported inventory".into());
     }
@@ -214,7 +226,8 @@ pub fn allocate(plan: &Plan, families: &[WeightFamily]) -> Result<Allocation, St
             .ok_or("A0 ALLOC: size overflow")?;
 
         println!(
-            "A0_U3_TABLE index={} name={} matrix={} first={} length={} run={} segments={}",
+            "{}_U3_TABLE index={} name={} matrix={} first={} length={} run={} segments={}",
+            context.name(),
             functions.len(),
             f.name,
             mu,
@@ -282,8 +295,9 @@ pub fn run(
     mut reads: A0Reads,
 ) -> Result<A0Smallness, String> {
     let a = &reads.maxima.values.scores.attention;
+    let context = a.lookup.context;
 
-    if a.lookup.state.at != 2557 || a.lookup.state.next_slot != 1929 {
+    if a.lookup.state.at != context.arithmetic_at(2557)? || a.lookup.state.next_slot != 1929 {
         return Err("A0 SMALL: invalid entry state".into());
     }
 
@@ -305,8 +319,7 @@ pub fn run(
     }
 
     for (i, m) in plan.matrices.iter().enumerate() {
-        println!(
-            "A0_SMALL_MATRIX index={} name={} rows={} columns={} row_first={} column_first={} equation_first={}",
+        println!("{}_SMALL_MATRIX index={} name={} rows={} columns={} row_first={} column_first={} equation_first={}", context.name(),
             i,
             names[i],
             m.rows,
@@ -317,7 +330,7 @@ pub fn run(
         );
     }
 
-    let allocation = allocate(&plan, &reads.families)?;
+    let allocation = allocate_group(&plan, &reads.families, context)?;
 
     if allocation.total != 34152 || allocation.reads != 838 || allocation.functions.len() != 24 {
         return Err(format!(
@@ -329,7 +342,8 @@ pub fn run(
     }
 
     println!(
-        "A0_U3_ALLOCATED functions={} entries={} reads={} gaps=0 overlaps=0",
+        "{}_U3_ALLOCATED functions={} entries={} reads={} gaps=0 overlaps=0",
+        context.name(),
         allocation.functions.len(),
         allocation.total,
         allocation.reads,
@@ -339,7 +353,7 @@ pub fn run(
 
     let smallness = model_smallness::receive(proof, chain, state, plan, names)?;
 
-    if state.at != 2562
+    if state.at != context.arithmetic_at(2562)?
         || state.next_slot != 1929
         || smallness.first_slot != 1929
         || smallness.trits.len() != 163328
@@ -348,25 +362,27 @@ pub fn run(
     }
 
     println!(
-        "A0_SMALL_RNG trits={} tau={} matrix_columns={}",
+        "{}_SMALL_RNG trits={} tau={} matrix_columns={}",
+        context.name(),
         smallness.trits.len(),
         smallness.plan.tau,
         smallness.plan.matrix_columns,
     );
 
     println!(
-        "A0_SMALL_HANDOFF entries={} reads={} slots={} next_round={}",
+        "{}_SMALL_HANDOFF entries={} reads={} slots={} next_round={}",
+        context.name(),
         allocation.total,
         allocation.reads,
         state.next_slot,
         state.at + 1,
     );
 
-    println!("A0_U3_ALLOCATION_NATIVE=PASS");
-    println!("A0_SMALLNESS_SEND_RNG_NATIVE=PASS");
+    println!("{}_U3_ALLOCATION_NATIVE=PASS", context.name());
+    println!("{}_SMALLNESS_SEND_RNG_NATIVE=PASS", context.name());
 
-    println!("A0_SMALLNESS_FOREST=PENDING");
-    println!("A0_SAMPLE_BINDING=PENDING");
+    println!("{}_SMALLNESS_FOREST=PENDING", context.name());
+    println!("{}_SAMPLE_BINDING=PENDING", context.name());
 
     Ok(A0Smallness {
         reads,
@@ -387,9 +403,14 @@ impl A0Smallness {
         chain: &ChainWalk,
         policy: &[u8],
     ) -> Result<A0Digits, String> {
+        let context = self.reads.maxima.values.scores.attention.lookup.context;
+
         let state = &mut self.reads.maxima.values.scores.attention.lookup.state;
 
-        if state.at != 2562 || state.next_slot != 1929 || state.equations.len() != 72 {
+        if state.at != context.arithmetic_at(2562)?
+            || state.next_slot != 1929
+            || state.equations.len() != 72
+        {
             return Err("A0 DIGITS: invalid entry state".into());
         }
 
@@ -417,10 +438,15 @@ impl A0Smallness {
             .get(state.at)
             .ok_or("A0 DIGITS: missing final batch")?;
 
-        if next.name != "BAT-sigma" || next.message_bytes != 0 || next.round != 3195 {
+        if next.name != "BAT-sigma"
+            || next.message_bytes != 0
+            || next.round != context.arithmetic_at(3195)? as u64
+        {
             return Err(format!(
-                "A0 DIGITS: expected final BAT-sigma at 3195, got {} {}",
-                next.round, next.name,
+                "A0 DIGITS: expected final BAT-sigma at {}, got {} {}",
+                context.arithmetic_at(3195)?,
+                next.round,
+                next.name,
             ));
         }
 
@@ -439,8 +465,7 @@ impl A0Smallness {
             terms += row.coefficients.len();
         }
 
-        println!(
-            "A0_DIGIT_GEOMETRY calls=2 key_levels={} table_levels={} real_per_call={} padded_per_call={} padding_per_call={}",
+        println!("{}_DIGIT_GEOMETRY calls=2 key_levels={} table_levels={} real_per_call={} padded_per_call={} padding_per_call={}", context.name(),
             forest.geometry.v,
             forest.geometry.d,
             forest.geometry.real_per_call,
@@ -449,22 +474,24 @@ impl A0Smallness {
         );
 
         println!(
-            "A0_DIGIT_ROWS equations={} mask_terms={} new_slots={}",
+            "{}_DIGIT_ROWS equations={} mask_terms={} new_slots={}",
+            context.name(),
             forest.geometry.equations(),
             terms,
             forest.geometry.slots(),
         );
 
         println!(
-            "A0_DIGIT_HANDOFF slots={} equations={} next_round={}",
+            "{}_DIGIT_HANDOFF slots={} equations={} next_round={}",
+            context.name(),
             state.next_slot,
             state.equations.len(),
             state.at + 1,
         );
 
-        println!("A0_DIGIT_FOREST_NATIVE=PASS");
-        println!("A0_DIGIT_BINDINGS=PENDING");
-        println!("A0_FUNCTIONAL_SETTLEMENT=PENDING");
+        println!("{}_DIGIT_FOREST_NATIVE=PASS", context.name());
+        println!("{}_DIGIT_BINDINGS=PENDING", context.name());
+        println!("{}_FUNCTIONAL_SETTLEMENT=PENDING", context.name());
 
         Ok(A0Digits {
             small: self,
@@ -480,11 +507,24 @@ pub struct A0DigitBindings {
 
 impl A0Digits {
     pub fn bind_digits(self) -> Result<A0DigitBindings, String> {
+        let context = self
+            .small
+            .reads
+            .maxima
+            .values
+            .scores
+            .attention
+            .lookup
+            .context;
+
         let state = &self.small.reads.maxima.values.scores.attention.lookup.state;
 
         let plan = &self.small.smallness.plan;
 
-        if state.at != 3194 || state.next_slot != 3076 || state.equations.len() != 138 {
+        if state.at != context.arithmetic_at(3194)?
+            || state.next_slot != 3076
+            || state.equations.len() != 138
+        {
             return Err("A0 BIND: invalid entry state".into());
         }
 
@@ -540,7 +580,8 @@ impl A0Digits {
                 }
 
                 println!(
-                    "A0_DIGIT_TERM equation={} array={} first={} rows={} columns={} scale={:?}",
+                    "{}_DIGIT_TERM equation={} array={} first={} rows={} columns={} scale={:?}",
+                    context.name(),
                     binding.name,
                     t.array,
                     t.first_column,
@@ -551,7 +592,8 @@ impl A0Digits {
             }
 
             println!(
-                "A0_DIGIT_BINDING name={} terms={} masks={} constant={:?}",
+                "{}_DIGIT_BINDING name={} terms={} masks={} constant={:?}",
+                context.name(),
                 binding.name,
                 binding.terms.len(),
                 row.coefficients.len(),
@@ -566,12 +608,15 @@ impl A0Digits {
             return Err("A0 BIND: physical offset inventory".into());
         }
 
-        println!("A0_DIGIT_BINDINGS_CONSTRUCTED equations=4 terms=5");
+        println!(
+            "{}_DIGIT_BINDINGS_CONSTRUCTED equations=4 terms=5",
+            context.name()
+        );
 
-        println!("A0_DIGIT_COUNT real=7864320 padding=524288");
+        println!("{}_DIGIT_COUNT real=7864320 padding=524288", context.name());
 
-        println!("A0_DIGIT_BINDINGS_NATIVE=PASS");
-        println!("A0_DIGIT_COMMITMENT_DISCHARGE=PENDING");
+        println!("{}_DIGIT_BINDINGS_NATIVE=PASS", context.name());
+        println!("{}_DIGIT_COMMITMENT_DISCHARGE=PENDING", context.name());
 
         Ok(A0DigitBindings {
             digits: self,

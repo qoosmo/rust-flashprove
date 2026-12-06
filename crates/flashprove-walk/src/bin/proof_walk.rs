@@ -1943,7 +1943,186 @@ fn run(args: &[String]) -> Result<(), String> {
 
         println!("A1_U3_SEND_BOUNDARY=PASS");
         println!("A1_ARITHMETIC_NATIVE=PASS");
-        println!("A1_SMALLNESS=PENDING");
+
+        let reads = flashprove_walk::attention_reads::run(maxima)?;
+
+        if reads.families.len() != 24
+            || reads.families.iter().map(|f| f.phi.len()).sum::<usize>() != 33792
+        {
+            return Err("A1 READS: invalid functional inventory".into());
+        }
+
+        println!(
+            "A1_READ_HANDOFF families={} coefficients={}",
+            reads.families.len(),
+            reads.families.iter().map(|f| f.phi.len()).sum::<usize>(),
+        );
+
+        let small = flashprove_walk::attention_smallness::run(&proof, first, &policy, reads)?;
+
+        let plan = &small.smallness.plan;
+
+        if plan.matrices.len() != 5
+            || plan.matrix_rows != 30720
+            || plan.matrix_columns != 1276
+            || plan.zz_columns() != 61440
+            || small.smallness.trits.len() != 163328
+            || small.allocation.total != 34152
+            || small.allocation.reads != 838
+            || small.allocation.functions.len() != 24
+        {
+            return Err("A1 SMALL: invalid allocation inventory".into());
+        }
+
+        // Validate the actual group-3 request layout.
+        let expected_arrays = [
+            (3, "U3", 1, 34152),
+            (3, "ZZ", 128, 61440),
+            (3, "BZ", 32, 2048),
+            (3, "M0", 683, 120),
+            (3, "M1", 1366, 4),
+            (3, "M2", 2731, 32),
+            (3, "M3", 2731, 1024),
+            (2, "M6", 2731, 96),
+        ];
+
+        for (born, name, rows, cols) in expected_arrays {
+            let array = group3
+                .layout
+                .find(born, name)
+                .ok_or_else(|| format!("A1 SMALL: missing array ({born},{name})"))?;
+
+            if array.matrix.size_i != rows || array.matrix.size_c != cols {
+                return Err(format!("A1 SMALL: array geometry ({born},{name})"));
+            }
+
+            println!(
+                "A1_SMALL_LAYOUT born={} array={} rows={} columns={}",
+                born, name, rows, cols,
+            );
+        }
+
+        let state = &small.reads.maxima.values.scores.attention.lookup.state;
+
+        if state.at + 1 != 5765 || state.next_slot != 1929 || state.equations.len() != 72 {
+            return Err("A1 SMALL: invalid SEND/RNG boundary".into());
+        }
+
+        println!(
+            "A1_SMALL_STATE matrices={} trits={} entries={} reads={} next_round={}",
+            plan.matrices.len(),
+            small.smallness.trits.len(),
+            small.allocation.total,
+            small.allocation.reads,
+            state.at + 1,
+        );
+
+        let digits = small.reduce_digits(&proof, first, &policy)?;
+
+        let state = &digits
+            .small
+            .reads
+            .maxima
+            .values
+            .scores
+            .attention
+            .lookup
+            .state;
+
+        if state.next_slot != 3076
+            || state.equations.len() != 138
+            || state.at + 1 != 6397
+            || digits.forest.geometry.equations() != 66
+            || digits.forest.geometry.slots() != 1147
+        {
+            return Err("A1 DIGITS: invalid forest handoff".into());
+        }
+
+        println!(
+            "A1_DIGIT_STATE key_bits={} leaf_bits={} slots={} equations={} next_round={}",
+            digits.forest.key.rho.len(),
+            digits.forest.leaves.pending_leaf.point.len(),
+            state.next_slot,
+            state.equations.len(),
+            state.at + 1,
+        );
+
+        let digit_bindings = digits.bind_digits()?;
+
+        if digit_bindings.bindings.len() != 4
+            || digit_bindings
+                .bindings
+                .iter()
+                .map(|b| b.terms.len())
+                .sum::<usize>()
+                != 5
+        {
+            return Err("A1 DIGITS: invalid binding inventory".into());
+        }
+
+        let settlement = flashprove_walk::attention_settlement::run(first, digit_bindings)?;
+
+        let state = &settlement
+            .bound
+            .digits
+            .small
+            .reads
+            .maxima
+            .values
+            .scores
+            .attention
+            .lookup
+            .state;
+
+        if settlement.claims.ordinary != 278
+            || settlement.claims.total != 1191
+            || settlement.ties.len() != 5
+            || settlement.reads.rows.len() != 838
+            || settlement.reads.covered_entries != 34152
+            || state.next_slot != 3076
+            || state.equations.len() != 138
+            || state.at + 1 != 6398
+        {
+            return Err("A1 SETTLEMENT: invalid final inventory".into());
+        }
+
+        state.slots.require_initialized(3076)?;
+
+        if group3.session.left(25)? != 8191
+            || group3
+                .session
+                .statement()
+                .checked_group(group3.group)?
+                .rows
+                .len()
+                != 1529
+        {
+            return Err("A1 SETTLEMENT: premature session mutation".into());
+        }
+
+        if lin_pending.matrix_rows() != 59392
+            || lin_pending.target() != weight_merge.fvp
+            || weight_merge.outgoing_slot != 2004
+        {
+            return Err("A1 SETTLEMENT: pending G1 LIN lost".into());
+        }
+
+        println!(
+    "A1_SETTLEMENT_STATE group={} ordinary={} claims={} ties={} reads={} slots={} equations={} next_round={}",
+    context.request_group(),
+    settlement.claims.ordinary,
+    settlement.claims.total,
+    settlement.ties.len(),
+    settlement.reads.rows.len(),
+    state.next_slot,
+    state.equations.len(),
+    state.at + 1,
+);
+
+        println!("A1_SMALL_LAYOUT_NATIVE=PASS");
+        println!("A1_SMALLNESS_NATIVE=PASS");
+        println!("A1_SETTLEMENT_NATIVE=PASS");
+        println!("A1_U3_BINDINGS=PENDING");
 
         println!("A1_REQ_EQUATION=PENDING");
 

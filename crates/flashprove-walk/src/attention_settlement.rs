@@ -175,6 +175,7 @@ pub struct A0Settlement {
 
 pub fn run(chain: &ChainWalk, mut bound: A0DigitBindings) -> Result<A0Settlement, String> {
     let a = &bound.digits.small;
+    let context = a.reads.maxima.values.scores.attention.lookup.context;
 
     let state = &a.reads.maxima.values.scores.attention.lookup.state;
 
@@ -188,7 +189,7 @@ pub fn run(chain: &ChainWalk, mut bound: A0DigitBindings) -> Result<A0Settlement
         .public
         .geometry;
 
-    if state.at != 3194
+    if state.at != context.arithmetic_at(3194)?
         || state.next_slot != 3076
         || state.equations.len() != 138
         || bound.bindings.len() != 4
@@ -210,7 +211,8 @@ pub fn run(chain: &ChainWalk, mut bound: A0DigitBindings) -> Result<A0Settlement
 
     for s in &claims.sections {
         println!(
-            "A0_CLAIM_SECTION name={} first={} count={} end={}",
+            "{}_CLAIM_SECTION name={} first={} count={} end={}",
+            context.name(),
             s.name,
             s.first,
             s.count,
@@ -229,7 +231,10 @@ pub fn run(chain: &ChainWalk, mut bound: A0DigitBindings) -> Result<A0Settlement
         .get(state.at + 1)
         .ok_or("A0 SETTLEMENT: missing BAT")?;
 
-    if next.name != "BAT" || next.message_bytes != 0 || next.round != 3196 {
+    if next.name != "BAT"
+        || next.message_bytes != 0
+        || next.round != context.arithmetic_at(3196)? as u64
+    {
         return Err("A0 SETTLEMENT: BAT boundary".into());
     }
 
@@ -254,8 +259,7 @@ pub fn run(chain: &ChainWalk, mut bound: A0DigitBindings) -> Result<A0Settlement
         symbol_columns += tie.symbol_columns.len();
         packed_rows += tie.symbol_rows.len();
 
-        println!(
-            "A0_MATRIX_TIE index={} name={} exponent={} zz_first={} digit_columns={} packed_rows={} symbol_columns={} constant={:?}",
+        println!("{}_MATRIX_TIE index={} name={} exponent={} zz_first={} digit_columns={} packed_rows={} symbol_columns={} constant={:?}", context.name(),
             mu,
             a.smallness.names[mu],
             tie.first_exponent,
@@ -312,14 +316,16 @@ pub fn run(chain: &ChainWalk, mut bound: A0DigitBindings) -> Result<A0Settlement
     }
 
     println!(
-        "A0_CLAIM_PLAN ordinary={} total={} sections={}",
+        "{}_CLAIM_PLAN ordinary={} total={} sections={}",
+        context.name(),
         claims.ordinary,
         claims.total,
         claims.sections.len(),
     );
 
     println!(
-        "A0_SMALLNESS_TIES matrices={} digit_cells={} packed_rows={} symbol_columns={}",
+        "{}_SMALLNESS_TIES matrices={} digit_cells={} packed_rows={} symbol_columns={}",
+        context.name(),
         ties.len(),
         digit_cells,
         packed_rows,
@@ -327,14 +333,15 @@ pub fn run(chain: &ChainWalk, mut bound: A0DigitBindings) -> Result<A0Settlement
     );
 
     println!(
-        "A0_FUNCTIONAL_READS reads={} entries={} first_exponent={} next_exponent={}",
+        "{}_FUNCTIONAL_READS reads={} entries={} first_exponent={} next_exponent={}",
+        context.name(),
         reads.rows.len(),
         reads.covered_entries,
         base,
         reads.next_exponent,
     );
 
-    println!("A0_SETTLEMENT_CHI={chi:?}");
+    println!("{}_SETTLEMENT_CHI={chi:?}", context.name());
 
     let state = &mut bound
         .digits
@@ -350,19 +357,20 @@ pub fn run(chain: &ChainWalk, mut bound: A0DigitBindings) -> Result<A0Settlement
     state.at += 1;
 
     println!(
-        "A0_SETTLEMENT_HANDOFF claims={} slots={} next_round={}",
+        "{}_SETTLEMENT_HANDOFF claims={} slots={} next_round={}",
+        context.name(),
         claims.total,
         state.next_slot,
         state.at + 1,
     );
 
-    println!("A0_CLAIM_PLAN_NATIVE=PASS");
-    println!("A0_SMALLNESS_TIES_NATIVE=PASS");
-    println!("A0_FUNCTIONAL_READS_NATIVE=PASS");
+    println!("{}_CLAIM_PLAN_NATIVE=PASS", context.name());
+    println!("{}_SMALLNESS_TIES_NATIVE=PASS", context.name());
+    println!("{}_FUNCTIONAL_READS_NATIVE=PASS", context.name());
 
-    println!("A0_ORDINARY_U3_BINDINGS=PENDING");
-    println!("A0_FINAL_AFFINE_BATCH=PENDING");
-    println!("A0_REQ_EQUATION=PENDING");
+    println!("{}_ORDINARY_U3_BINDINGS=PENDING", context.name());
+    println!("{}_FINAL_AFFINE_BATCH=PENDING", context.name());
+    println!("{}_REQ_EQUATION=PENDING", context.name());
 
     Ok(A0Settlement {
         bound,

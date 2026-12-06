@@ -167,6 +167,8 @@ fn push(
 }
 
 pub fn run(maxima: A0Maxima) -> Result<A0Reads, String> {
+    let context = maxima.values.scores.attention.lookup.context;
+
     use MatrixFamily::*;
 
     let v = &maxima.values;
@@ -175,7 +177,11 @@ pub fn run(maxima: A0Maxima) -> Result<A0Reads, String> {
 
     let state = &a.lookup.state;
 
-    if state.at != 2557 || state.next_slot != 1929 || s.scores.len() != 2 || s.planes.len() != 4 {
+    if state.at != context.arithmetic_at(2557)?
+        || state.next_slot != 1929
+        || s.scores.len() != 2
+        || s.planes.len() != 4
+    {
         return Err("A0 READS: initial inventory".into());
     }
 
@@ -392,7 +398,8 @@ pub fn run(maxima: A0Maxima) -> Result<A0Reads, String> {
 
     for (i, f) in functions.iter().enumerate() {
         println!(
-            "A0_FUNCTIONAL index={} name={} matrix={:?} length={} sum={:?}",
+            "{}_FUNCTIONAL index={} name={} matrix={:?} length={} sum={:?}",
+            context.name(),
             i,
             f.name,
             f.matrix,
@@ -400,25 +407,26 @@ pub fn run(maxima: A0Maxima) -> Result<A0Reads, String> {
             sum(&f.phi),
         );
 
-        if std::env::var_os("RUSTFLASH_A0_FUNCTIONAL_DUMP").is_some() {
+        if std::env::var_os(format!("RUSTFLASH_{}_FUNCTIONAL_DUMP", context.name(),)).is_some() {
             for (j, w) in f.phi.iter().enumerate() {
-                println!("A0_PHI {} {} {:?}", i, j, w);
+                println!("{}_PHI {} {} {:?}", context.name(), i, j, w);
             }
         }
     }
 
-    println!("A0_MERGED_SCORE_POINT=PASS");
-    println!("A0_MERGED_OUTPUT_POINT=PASS");
+    println!("{}_MERGED_SCORE_POINT=PASS", context.name());
+    println!("{}_MERGED_OUTPUT_POINT=PASS", context.name());
 
     println!(
-        "A0_FUNCTIONAL_WEIGHTS families={} coefficients={}",
+        "{}_FUNCTIONAL_WEIGHTS families={} coefficients={}",
+        context.name(),
         functions.len(),
         total,
     );
 
-    println!("A0_FUNCTIONAL_WEIGHTS_NATIVE=PASS");
-    println!("A0_U3_ALLOCATION=PENDING");
-    println!("A0_FUNCTIONAL_BINDING=PENDING");
+    println!("{}_FUNCTIONAL_WEIGHTS_NATIVE=PASS", context.name());
+    println!("{}_U3_ALLOCATION=PENDING", context.name());
+    println!("{}_FUNCTIONAL_BINDING=PENDING", context.name());
 
     Ok(A0Reads {
         maxima,
