@@ -568,7 +568,70 @@ fn run(args: &[String]) -> Result<(), String> {
 );
 
         println!("G1_PRODUCT_LEVELS_NATIVE=PASS");
-        println!("G1_LOOKUP_LEAVES=PENDING");
+
+        let u3 = group2
+            .layout
+            .find(2, "U3")
+            .ok_or("G1 PLANES: missing U3 layout")?;
+
+        if u3.matrix.size_i != 1 {
+            return Err("G1 PLANES: U3 must be univariate".into());
+        }
+
+        let u3_length = u3.matrix.size_c;
+
+        let padded_keys = 1_u64 << lookup.forest.key_variables();
+
+        let public_padding = lookup.forest.padding_count()?;
+
+        let real_keys = padded_keys
+            .checked_sub(public_padding)
+            .ok_or("G1 PLANES: padding overflow")?;
+
+        if real_keys != 4_314_240 {
+            return Err(format!("G1 PLANES: real keys {real_keys}"));
+        }
+
+        println!(
+            "G1_PLANE_PUBLIC born=2 message={} u3_length={} padded_keys={} padding={} real_keys={}",
+            u3.message, u3_length, padded_keys, public_padding, real_keys,
+        );
+
+        let planes = flashprove_walk::lookup_levels::reduce_planes(
+            &proof,
+            first,
+            &mut lookup.state,
+            &products.table,
+            flashprove_walk::lookup_levels::PlaneInput {
+                theta: lookup.theta,
+                alpha: lookup.alpha,
+                u3_length,
+                padding_keys: public_padding,
+                table_variables: lookup.forest.table_variables() as usize,
+            },
+        )?;
+
+        if lookup.state.next_slot != 1582
+            || lookup.state.equations.len() != 75
+            || lookup.state.at + 1 != 4070
+            || planes.leaves.bit_slot != 1581
+        {
+            return Err("G1 PLANES: handoff accounting".into());
+        }
+
+        println!(
+    "G1_PLANE_HANDOFF group={} slots={} equations={} bit_slot={} u3_length={} next_round={}",
+    lookup.group,
+    lookup.state.next_slot,
+    lookup.state.equations.len(),
+    planes.leaves.bit_slot,
+    u3_length,
+    lookup.state.at + 1,
+);
+
+        println!("G1_LOOKUP_LEAVES_NATIVE=PASS");
+        println!("G1_LOOKUP_PLANES_NATIVE=PASS");
+        println!("G1_MODEL_JOIN=PENDING");
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {
