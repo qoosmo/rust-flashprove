@@ -631,7 +631,139 @@ fn run(args: &[String]) -> Result<(), String> {
 
         println!("G1_LOOKUP_LEAVES_NATIVE=PASS");
         println!("G1_LOOKUP_PLANES_NATIVE=PASS");
-        println!("G1_MODEL_JOIN=PENDING");
+
+        // Request group 2 corresponds to
+        // feed-forward model group 1.
+        let model_group = lookup.group / 2;
+
+        if lookup.group != 2 || model_group != 1 {
+            return Err("G1 JOIN: incorrect model group".into());
+        }
+
+        let model_plan = flashprove_iop::model_plan::ModelPlan::reference(&policy, model_group)?;
+
+        model_plan.validate_coverage()?;
+
+        if model_plan.total != u3_length {
+            return Err("G1 JOIN: model plan and U3 layout mismatch".into());
+        }
+
+        if model_plan.tables.contains_key("xbI@Z_E") {
+            return Err("G1 JOIN: unexpected embedding read".into());
+        }
+
+        println!(
+            "G1_MODEL_PLAN group={} model_group={} u3_length={} tables={} embedding_read=0",
+            lookup.group,
+            model_group,
+            model_plan.total,
+            model_plan.tables.len(),
+        );
+
+        for name in &model_plan.order {
+            let table = model_plan.table(name)?;
+
+            println!(
+                "G1_MODEL_TABLE name={} first={} length={}",
+                name, table.first, table.len,
+            );
+        }
+
+        // Reconstruct the join geometry at the
+        // actual G1 key-product terminal point.
+        let join = flashprove_iop::lookup_join::JoinGeometry::new(
+            &lookup.forest,
+            &products.key.rho,
+            2,
+            6,
+        )?;
+
+        if join.calls.len() != 8 {
+            return Err("G1 JOIN: call inventory".into());
+        }
+
+        let partial = flashprove_walk::lookup_padding_join::run(
+            &lookup.forest,
+            &lookup.placed,
+            &join,
+            lookup.theta,
+            lookup.alpha,
+            &products.key.claim,
+        )?;
+
+        if partial.segments.len() != 34 {
+            return Err("G1 JOIN: segment inventory".into());
+        }
+
+        // Use G1's layer-dependent parameters.
+        let model = flashprove_walk::model_lines::run_group(
+            &policy,
+            &scales,
+            &lookup.placed,
+            &join,
+            model_group,
+        )?;
+
+        let model_terms = model.entries.len();
+
+        let mut partial_join = flashprove_iop::lookup_u3::U3Equation::new(partial.start.clone());
+
+        partial_join.add_scaled(&model, flashprove_field::Ext3::ONE);
+
+        if partial_join.entries.keys().any(|&i| i >= model_plan.total) {
+            return Err("G1 JOIN: U3 address overflow".into());
+        }
+
+        let join_masks = partial_join.materialize_masks(&lookup.state.slots)?;
+
+        println!(
+    "G1_MODEL_JOIN_INVENTORY calls={} segments={} model_terms={} array_terms={} mask_terms={} next_round={}",
+    join.calls.len(),
+    partial.segments.len(),
+    model_terms,
+    partial_join.entries.len(),
+    join_masks.coefficients.len(),
+    lookup.state.at + 1,
+);
+
+        println!("G1_MODEL_JOIN_NATIVE=PASS");
+
+        // Execute the same token/norm reduction
+        // used by G0, with G1's absolute cursor.
+        let tokens = flashprove_walk::model_token::run_at(
+            &proof,
+            first,
+            &mut lookup.state,
+            &products.key.rho,
+            model_group,
+        )?;
+
+        if !tokens.ze.is_empty() || !tokens.tkh.is_empty() {
+            return Err("G1 TOKEN: unexpected embedding state".into());
+        }
+
+        println!("G1_TOKEN_EMBEDDING_ABSENT=PASS");
+
+        partial_join.hidden.add_scaled(
+            &flashprove_iop::hidden::Affine::slot(tokens.tt.claim_slot),
+            flashprove_field::Ext3::ZERO - flashprove_field::Ext3::ONE,
+        );
+
+        let masks = partial_join.materialize_masks(&lookup.state.slots)?;
+
+        println!(
+    "G1_TOKEN_HANDOFF group={} slots={} equations={} next_round={} join_terms={} join_masks={} kt_slots={}",
+    lookup.group,
+    lookup.state.next_slot,
+    lookup.state.equations.len(),
+    lookup.state.at + 1,
+    partial_join.entries.len(),
+    masks.coefficients.len(),
+    tokens.kt.slots.len(),
+);
+
+        println!("G1_TOKEN_NATIVE=PASS");
+        println!("G1_STACK_PENDING=1");
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {

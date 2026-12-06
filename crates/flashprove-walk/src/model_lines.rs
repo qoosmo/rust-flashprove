@@ -20,7 +20,19 @@ pub fn run(
     placed: &[PlacedCall],
     join: &JoinGeometry,
 ) -> Result<U3Equation, String> {
-    let plan = ModelPlan::reference(policy, 0)?;
+    run_group(policy, kl, placed, join, 0)
+}
+
+/// Evaluate LINE expressions for either
+/// feed-forward model segment.
+pub fn run_group(
+    policy: &[u8],
+    kl: &[u8],
+    placed: &[PlacedCall],
+    join: &JoinGeometry,
+    group: usize,
+) -> Result<U3Equation, String> {
+    let plan = ModelPlan::reference(policy, group)?;
     let scales = LayerScales::parse_reference(kl)?;
 
     plan.validate_coverage()?;
@@ -28,7 +40,7 @@ pub fn run(
     let cx = LineContext {
         plan: &plan,
         scales: &scales,
-        group: 0,
+        group,
     };
 
     let mut out = U3Equation::new(Affine::default());
@@ -102,6 +114,15 @@ pub fn run(
     if names.len() != 34 || instances != 118 || skipped != 0 {
         return Err("LINE: reference coverage mismatch".into());
     }
+
+    println!(
+        "FF_MODEL_LINES group={} names={} instances={} u3_length={} terms={}",
+        group,
+        names.len(),
+        instances,
+        plan.total,
+        out.entries.len(),
+    );
 
     Ok(out)
 }

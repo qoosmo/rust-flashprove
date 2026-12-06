@@ -343,21 +343,81 @@ pub fn run(
     state: &mut LookupState,
     key_point: &[E],
 ) -> Result<TokenState, String> {
-    if state.at != 865 || state.next_slot != 1582 || key_point.len() != 24 {
+    if state.at != 865 {
+        return Err("TOKEN: G0 transcript boundary".into());
+    }
+
+    run_at(proof, chain, state, key_point, 0)
+}
+
+/// Shared feed-forward token and norm reduction.
+///
+/// The incoming transcript cursor is absolute.
+/// Hidden-slot coordinates are local.
+pub fn run_at(
+    proof: &[u8],
+    chain: &ChainWalk,
+    state: &mut LookupState,
+    key_point: &[E],
+    model_group: usize,
+) -> Result<TokenState, String> {
+    if state.next_slot != 1582 || state.equations.len() != 75 || key_point.len() != 24 {
         return Err("TOKEN: initial lookup state".into());
     }
+
+    if model_group >= 2 {
+        return Err("TOKEN: invalid model group".into());
+    }
+
+    let has_embedding = model_group == 0;
+
+    let start_at = state.at;
+    let start_slot = state.next_slot;
+    let start_equations = state.equations.len();
+
+    state.slots.require_initialized(start_slot as usize)?;
 
     let pv = point(chain, state.at, "ZERO", 6, 0)?;
 
     state.at += 1;
 
-    let ze = point(chain, state.at, "ZERO", 8, 0)?;
+    // Upstream vf_layers_check.inc:58-66:
+    // Only the initial layer group proves embedding.
+    let (ze, tkh) = if has_embedding {
+        let ze = point(chain, state.at, "ZERO", 8, 0)?;
+        state.at += 1;
 
-    state.at += 1;
+        let tkh = point(chain, state.at, "ZERO", 7, 0)?;
+        state.at += 1;
 
-    let tkh = point(chain, state.at, "ZERO", 7, 0)?;
+        (ze, tkh)
+    } else {
+        (Vec::new(), Vec::new())
+    };
 
-    state.at += 1;
+    let expected_prefix = if has_embedding { 3 } else { 1 };
+
+    if state.at != start_at + expected_prefix {
+        return Err("TOKEN: challenge prefix accounting".into());
+    }
+
+    if has_embedding {
+        if ze.len() != 8 || tkh.len() != 7 {
+            return Err("TOKEN: missing embedding points".into());
+        }
+    } else if !ze.is_empty() || !tkh.is_empty() {
+        return Err("TOKEN: unexpected embedding points".into());
+    }
+
+    println!(
+        "FF_TOKEN_PREFIX model_group={} embedding={} pv_bits={} ze_bits={} tkh_bits={} next_round={}",
+        model_group,
+        has_embedding,
+        pv.len(),
+        ze.len(),
+        tkh.len(),
+        state.at + 1,
+    );
 
     let norm = norm_product(proof, chain, state, &pv)?;
 
@@ -385,6 +445,23 @@ pub fn run(
     );
 
     println!("MODEL_KT_FORM={kt:?}");
+
+    if state.at <= start_at
+        || state.next_slot <= start_slot
+        || state.equations.len() <= start_equations
+    {
+        return Err("TOKEN: invalid state progression".into());
+    }
+
+    println!(
+        "FF_TOKEN_REDUCTION start_round={} next_round={} first_slot={} next_slot={} first_equations={} equations={}",
+        start_at + 1,
+        state.at + 1,
+        start_slot,
+        state.next_slot,
+        start_equations,
+        state.equations.len(),
+    );
 
     Ok(TokenState {
         pv,
