@@ -9218,3 +9218,424 @@ impl HeadFold {
         })
     }
 }
+
+/// Final request IOPP, before its initial BAT.
+pub struct IoppStart {
+    pub session: PscSession,
+    pub book: TreeBook,
+    pub request: BoundRequest,
+    pub group: GroupId,
+    pub carrying: u32,
+    pub fresh_mask: u32,
+    pub stage_index: usize,
+    pub next_round: usize,
+}
+
+impl HeadLocSymbols {
+    pub fn admit_final_iopp(
+        self,
+        proof: &[u8],
+        chain: &ChainWalk,
+    ) -> Result<IoppStart, String> {
+        use flashprove_iop::cs;
+        use flashprove_iop::relation::RowKind;
+
+        let HeadLocSymbols {
+            folded,
+            draws,
+            symbols,
+            seed_round,
+            loc_round,
+        } = self;
+
+        let HeadFold {
+            mut session,
+            mut book,
+            request,
+            single,
+            ..
+        } = folded;
+
+        if seed_round != 7994
+            || loc_round != 7995
+            || draws.len() != 218
+            || symbols.len() != draws.len()
+            || symbols.iter().any(|y| y.len() != 3)
+            || !single.kept.is_empty()
+            || single.kept_rows != 0
+        {
+            return Err(
+                "IOPP LOC: invalid input".into()
+            );
+        }
+
+        let stage = request.last.first()
+            .ok_or("IOPP LOC: missing stage")?;
+
+        let code = stage.code;
+        let mask_code = stage.mask_code;
+        let k = stage.k;
+        let h = stage.h;
+
+        if k != 1
+            || h != 0
+            || code != single.code
+            || mask_code != single.mask_code
+        {
+            return Err(
+                "IOPP LOC: unexpected stage geometry".into()
+            );
+        }
+
+        // REQ::finish uses the final request-group
+        // carrying target, not an internal IOPP
+        // stage's switch_target_stage geometry.
+        let groups = request.groups()
+            .map_err(|e| e.to_string())?;
+
+        let plan = groups.last()
+            .ok_or("IOPP LOC: missing final request group")?;
+
+        let carrying_shape = plan.carrying
+            .ok_or("IOPP LOC: missing carrying shape")?;
+
+        if groups.len() != request.request.links.len()+1
+            || plan.k != k
+            || plan.h != h
+            || !plan.kept.is_empty()
+            || carrying_shape.code != Some(code)
+            || carrying_shape.main_rows != 2
+            || carrying_shape.main_deg != 3
+            || carrying_shape.mask_rows != 0
+            || carrying_shape.mask_code.is_some()
+            || carrying_shape.answers != request.request.answers
+        {
+            return Err(
+                "IOPP LOC: invalid final request target".into()
+            );
+        }
+
+        let target = cs::SwitchTarget {
+            shape: carrying_shape,
+            main: cs::Cut {
+                part: flashprove_iop::relation::Part::Main,
+                bits: 0,
+                first_row: 0,
+            },
+            rest: cs::Cut {
+                part: flashprove_iop::relation::Part::Main,
+                bits: 0,
+                first_row: 1,
+            },
+        };
+
+        println!("H_FINAL_LOC_REQUEST_TARGET=PASS");
+
+        let parts = cs::switch_parts(
+            session.statement().codes(),
+            &single,
+        );
+
+        let rest = cs::SwitchPlaces::new(
+            session.statement().codes(),
+            &target,
+        )?;
+
+        if parts.length > rest.len() {
+            return Err(format!(
+                "IOPP LOC: rest capacity exceeded: length={} capacity={}",
+                parts.length,
+                rest.len(),
+            ));
+        }
+
+        if parts.length != 17038 || rest.len() != 131071 {
+            return Err(format!(
+                "IOPP LOC: reference rest geometry: length={} capacity={}",
+                parts.length,
+                rest.len(),
+            ));
+        }
+
+        println!(
+            "H_FINAL_LOC_REST length={} capacity={}",
+            parts.length,
+            rest.len(),
+        );
+
+        let notices = vec![
+            OracleNotice {
+                shape: target.shape,
+                leaf_class: 0,
+            },
+            OracleNotice {
+                shape: OracleShape {
+                    code: None,
+                    main_rows: 0,
+                    main_deg: 1,
+                    mask_rows: 1_u64 << h,
+                    mask_code: Some(mask_code),
+                    answers: 0,
+                },
+                leaf_class: 0,
+            },
+        ];
+
+        let shapes: Vec<_> =
+            notices.iter().map(|n| n.shape).collect();
+
+        let first_tree = book.trees();
+
+        let ids = session.enter_send(
+            &mut book,
+            &notices,
+        )?;
+
+        let tree_count = book.trees() - first_tree;
+
+        if ids.len() != 2
+            || first_tree != 16
+            || tree_count != 1
+        {
+            return Err(
+                "IOPP LOC: SEND inventory".into()
+            );
+        }
+
+        let roots = message(
+            proof,
+            chain,
+            seed_round,
+            "SEND seed",
+            RoundKind::Seed,
+        )?;
+
+        if roots.len() != 32 * tree_count {
+            return Err(
+                "IOPP LOC: commitment count".into()
+            );
+        }
+
+        for (i,root) in roots
+            .chunks_exact(32).enumerate()
+        {
+            let committed = chain.roots
+                .get(first_tree+i)
+                .ok_or("IOPP LOC: missing root")?;
+
+            if root != committed.as_slice() {
+                return Err(
+                    "IOPP LOC: root mismatch".into()
+                );
+            }
+        }
+
+        let loc = chain.rounds
+            .get(loc_round-1)
+            .ok_or("IOPP LOC: missing round")?;
+
+        if loc.name != "LOC"
+            || loc.round != loc_round as u64
+        {
+            return Err(
+                "IOPP LOC: incorrect boundary".into()
+            );
+        }
+
+        let end = loc.message_offset
+            .checked_add(loc.message_bytes)
+            .ok_or("IOPP LOC: offset overflow")?;
+
+        let raw = proof
+            .get(loc.message_offset..end)
+            .ok_or("IOPP LOC: truncated answer")?;
+
+        let count: usize = shapes.iter()
+            .map(|s| s.answers as usize)
+            .sum();
+
+        if count != 1 || raw.len() != count*24 {
+            return Err(
+                "IOPP LOC: answer inventory".into()
+            );
+        }
+
+        let answers = raw.chunks_exact(24)
+            .map(extension)
+            .collect::<Result<Vec<_>,_>>()?;
+
+        let (bits,samples) = send::seed_shape(
+            session.statement().codes(),
+            &shapes,
+        );
+
+        let mut draw = chain.draw(seed_round as u64)
+            .ok_or("IOPP LOC: missing seed draw")?;
+
+        let mut seeds = Vec::new();
+
+        for _ in 0..samples {
+            let z = (0..bits)
+                .map(|_| {
+                    draw.extension()
+                        .map_err(|e| e.to_string())
+                })
+                .collect::<Result<Vec<E>,String>>()?;
+
+            let beta = draw.extension_nonzero()
+                .map_err(|e| e.to_string())?;
+
+            seeds.push(SampleSeed { z,beta });
+        }
+
+        session.admit_send(
+            &ids,
+            &seeds,
+            &answers,
+        )?;
+
+        let carrying = ids[0];
+        let fresh_mask = ids[1];
+
+        if carrying != 35 || fresh_mask != 36 {
+            return Err(
+                "IOPP LOC: unexpected oracle ids".into()
+            );
+        }
+
+        for &id in &ids {
+            let place = book.place(id)
+                .ok_or("IOPP LOC: missing placement")?;
+
+            let oracle = session.statement()
+                .checked_oracle(id)?;
+
+            println!(
+                "H_FINAL_LOC_ORACLE id={} tree={} part={} main_rows={} mask_rows={} samples={}",
+                id,
+                place.tree,
+                place.part,
+                oracle.shape.main_rows,
+                oracle.shape.mask_rows,
+                oracle.sample_rows.len(),
+            );
+        }
+
+        let group = session.new_group(
+            "request final IOPP",
+            code,
+            mask_code,
+        )?;
+
+        if group != 5 {
+            return Err(
+                "IOPP LOC: destination group".into()
+            );
+        }
+
+        session.join(group,carrying,false)?;
+
+        let rows = cs::switch_rows_kept(
+            session.statement(),
+            &single,
+            &target,
+            carrying,
+            &[],
+            &draws,
+            &symbols,
+        )?;
+
+        let generator_count = draws.len()*3;
+
+        if rows.len() != 1+generator_count
+            || rows[0].kind != RowKind::Plain
+            || rows[0].target != single.target
+            || rows[1..].iter()
+                .any(|r| r.kind != RowKind::Generator)
+        {
+            return Err(
+                "IOPP LOC: transferred row inventory".into()
+            );
+        }
+
+        for (i,y) in symbols.iter().enumerate() {
+            for (j,&v) in y.iter().enumerate() {
+                if rows[1+3*i+j].target != v {
+                    return Err(
+                        "IOPP LOC: generator target".into()
+                    );
+                }
+            }
+        }
+
+        for row in rows {
+            session.add_row(group,row)?;
+        }
+
+        let gr = session.statement()
+            .checked_group(group)?;
+
+        if gr.members != [carrying]
+            || gr.rows.len() != 655
+            || gr.in_run
+        {
+            return Err(
+                "IOPP LOC: group inventory".into()
+            );
+        }
+
+        if session.statement()
+            .checked_oracle(carrying)?
+            .sample_rows.len() != 1
+        {
+            return Err(
+                "IOPP LOC: SEND sample inventory".into()
+            );
+        }
+
+        if !session.statement()
+            .checked_oracle(fresh_mask)?
+            .sample_rows.is_empty()
+        {
+            return Err(
+                "IOPP LOC: fresh mask sampled".into()
+            );
+        }
+
+        if session.require_all_tested().is_ok() {
+            return Err(
+                "IOPP LOC: outstanding group accepted".into()
+            );
+        }
+
+        println!(
+            "H_FINAL_LOC_ROWS plain=1 generators={} total={}",
+            generator_count,
+            gr.rows.len(),
+        );
+
+        println!(
+            "H_FINAL_LOC_TARGET={},{},{}",
+            single.target.0[0].value(),
+            single.target.0[1].value(),
+            single.target.0[2].value(),
+        );
+
+        println!("H_FINAL_LOC_GENERATOR_TARGETS=654/654");
+        println!("H_FINAL_LOC_TARGET_PRESERVED=PASS");
+        println!("H_FINAL_LOC_OLD_ORACLE_ISOLATION=PASS");
+        println!("H_FINAL_LOC_UNTESTED_REJECTED=PASS");
+        println!("H_FINAL_LOC_ADMISSION=PASS");
+
+        Ok(IoppStart {
+            session,
+            book,
+            request,
+            group,
+            carrying,
+            fresh_mask,
+            stage_index: 0,
+            next_round: loc_round+1,
+        })
+    }
+}

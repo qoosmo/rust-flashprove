@@ -2802,6 +2802,38 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("H_LOC_TARGET_PRESERVED=PASS");
             println!("H_LIVE_LOC_SYMBOLS_NATIVE=PASS");
 
+            let iopp =
+                head_loc.admit_final_iopp(&proof, first)?;
+
+            if iopp.group != 5
+                || iopp.carrying != 35
+                || iopp.fresh_mask != 36
+                || iopp.stage_index != 0
+                || iopp.next_round != 7996
+                || iopp.session.statement()
+                    .checked_group(iopp.group)?
+                    .rows.len() != 655
+            {
+                return Err(
+                    "IOPP LOC: invalid BAT handoff".into()
+                );
+            }
+
+            println!(
+                "H_FINAL_IOPP_HANDOFF group={} carrying={} fresh={} stage={} rows={} next_round={}",
+                iopp.group,
+                iopp.carrying,
+                iopp.fresh_mask,
+                iopp.stage_index,
+                iopp.session.statement()
+                    .checked_group(iopp.group)?
+                    .rows.len(),
+                iopp.next_round,
+            );
+
+            println!("H_LIVE_FINAL_LOC_NATIVE=PASS");
+
+
 
 
             println!("H_CPP_DIFFERENTIAL=PENDING");
