@@ -2813,9 +2813,474 @@ impl HeadLedgerBindings {
     }
 }
 
+/// Head lookup key forms and forest join.
+pub struct HeadJoin {
+    pub policy: HeadPolicyBindings,
+    pub lines: Vec<(String, U3Equation)>,
+    pub keys: Vec<U3Equation>,
+    pub join: U3Equation,
+}
+
+/// Exact segment projection on complete
+/// four-feature blocks, upstream ewh().
+fn head_block_projection(columns: &[E], positions: &[usize]) -> Result<Vec<E>, String> {
+    if positions.len() % 4 != 0 {
+        return Err("H LINE: block width".into());
+    }
+
+    let mut out = Vec::new();
+
+    for p in positions.chunks_exact(4) {
+        if p[0] % 4 != 0 || p.iter().enumerate().any(|(j, &x)| x != p[0] + j) {
+            return Err("H LINE: block alignment".into());
+        }
+
+        out.push(*columns.get(p[0] / 4).ok_or("H LINE: column bounds")?);
+    }
+
+    Ok(out)
+}
+
+/// Sl(sn, OFF, nl, J) from
+/// vf_output_head_check.inc.
+fn head_short_line(
+    weights: &[E],
+    offset: u64,
+    limbs: u64,
+    width: u64,
+) -> Result<U3Equation, String> {
+    if offset % 4 != 0
+        || width % 4 != 0
+        || weights.len() as u64 > width / 4
+        || !(1..=3).contains(&limbs)
+    {
+        return Err("H LINE: tensor geometry".into());
+    }
+
+    let mut a = head_constant(E::ZERO);
+
+    for l in 0..limbs {
+        let scale = head_base(1_u64 << (8 * l));
+
+        for (j, &w) in weights.iter().enumerate() {
+            let index = (offset + l * width) / 4 + j as u64;
+
+            if index >= 1280 {
+                return Err("H LINE: hf table bounds".into());
+            }
+
+            a.add_entry(index, w * scale);
+        }
+    }
+
+    Ok(a)
+}
+
+impl HeadPolicyBindings {
+    pub fn bind_lookup_lines(self, policy: &[u8]) -> Result<HeadJoin, String> {
+        use crate::lookup_levels::eq_index;
+        use flashprove_iop::lookup_tables::eq_table;
+        use flashprove_iop::model_norm::digit_multiplier;
+
+        let c = &self.ledger.endpoints.covered;
+        let norm = &c.functional.bindings.digits.small.norm;
+        let p = &norm.planes;
+        let l = &p.lookup;
+
+        if l.state.at + 1 != 7968
+            || l.state.next_slot != 2854
+            || l.state.equations.len() != 145
+            || l.public.calls.len() != 6
+            || l.public.geometry.channels != 512
+            || l.public.geometry.vocabulary != 512
+        {
+            return Err("H LINE: invalid entry".into());
+        }
+
+        let source = std::str::from_utf8(policy).map_err(|_| "H LINE: policy encoding")?;
+
+        let read = |name: &str| -> Result<u64, String> {
+            let mut found = None;
+
+            for line in source.lines() {
+                let mut w = line.split_whitespace();
+
+                if w.next() != Some(name) {
+                    continue;
+                }
+
+                let n = w
+                    .next()
+                    .ok_or("H LINE: missing value")?
+                    .parse::<u64>()
+                    .map_err(|_| "H LINE: invalid value")?;
+
+                if found.replace(n).is_some() || w.next().is_some() {
+                    return Err("H LINE: duplicate parameter".into());
+                }
+            }
+
+            found.ok_or_else(|| format!("H LINE: missing {name}"))
+        };
+
+        let kf = read("KF")?;
+        let sh = read("sh")?;
+
+        if !(17..=32).contains(&kf) || sh != 8 {
+            return Err("H LINE: unsupported shifts".into());
+        }
+
+        let pw = |n: u64| head_base(1_u64 << n);
+
+        // Inverse of 2^(sh+15) in Goldilocks.
+        // Fermat exponentiation in the base field.
+        let mut inverse = E::ONE;
+        let mut base = pw(sh + 15);
+        let mut n = 18446744069414584319_u64;
+
+        while n != 0 {
+            if n & 1 != 0 {
+                inverse *= base;
+            }
+
+            base *= base;
+            n >>= 1;
+        }
+
+        if inverse * pw(sh + 15) != E::ONE {
+            return Err("H LINE: inverse".into());
+        }
+
+        let d = 512_u64;
+        let jv = 512_u64;
+
+        let oaw = 0_u64;
+        let ora = 2 * d;
+        let od1 = 4 * d;
+        let od2 = 4 * d + 2 * jv;
+        let oe = 4 * d + 3 * jv;
+
+        let o1 = head_base(128);
+        let o2 = head_base(32896);
+        let offe = head_base(8421505);
+
+        let mut lines = Vec::new();
+        let mut keys = Vec::new();
+
+        for (q, call) in l.public.calls.iter().enumerate() {
+            let point = &p.call_points[q];
+
+            if point.len() != 20 {
+                return Err("H LINE: point shape".into());
+            }
+
+            let ec = eq_table(&point[..14])?;
+            let eh = eq_table(&point[..12])?;
+            let et = eq_table(&point[14..20])?;
+
+            let on_sum = et
+                .iter()
+                .enumerate()
+                .filter(|(t, _)| c.coverage.on[*t])
+                .fold(E::ZERO, |s, (_, x)| s + *x);
+
+            let pad_key = match call.name.as_str() {
+                "R16a" | "R16b" | "R8" => E::ZERO,
+                "FEa" | "FEb" => head_base(1_u64 << 40),
+                "FC" => head_base(1_u64 << 39),
+                _ => return Err("H LINE: unknown call".into()),
+            };
+
+            let mut key = head_constant(p.padding_weights[q] * pad_key);
+
+            let mut occupied = vec![false; ec.len()];
+
+            for seg in &call.segments {
+                let sn = seg.name.as_str();
+
+                let ew = seg
+                    .positions
+                    .iter()
+                    .map(|&j| ec.get(j).copied().ok_or("H LINE: segment index"))
+                    .collect::<Result<Vec<_>, _>>()?;
+
+                for &j in &seg.positions {
+                    if occupied[j] {
+                        return Err("H LINE: overlap".into());
+                    }
+
+                    occupied[j] = true;
+                }
+
+                let w = sum_weights(&ew);
+                let wr = w * on_sum;
+
+                let wh = if sn == "ROW" {
+                    Vec::new()
+                } else {
+                    head_block_projection(&eh, &seg.positions)?
+                };
+
+                let sl = |off, n, j| head_short_line(&wh, off, n, j);
+
+                let a = match sn {
+                    "NF" => {
+                        let mut a = head_constant(w * (pw(kf - 1) - pw(16) * o2));
+
+                        a.add_scaled(&sl(oaw, 2, d)?, E::ZERO - pw(kf));
+
+                        a.add_scaled(&sl(ora, 2, d)?, E::ZERO - pw(16));
+
+                        a
+                    }
+
+                    "NFH" => {
+                        let scale = pw(32 - kf);
+
+                        let mut a = head_constant(o2 * w * scale);
+
+                        a.add_scaled(&sl(ora, 2, d)?, scale);
+
+                        a
+                    }
+
+                    "HD1" => {
+                        let mut a = head_constant(o2 * wr);
+
+                        a.add_scaled(&sl(od1, 2, jv)?, E::ONE);
+
+                        a
+                    }
+
+                    "HD2" => {
+                        let mut a = head_constant(o1 * wr);
+
+                        a.add_scaled(&sl(od2, 1, jv)?, E::ONE);
+
+                        a
+                    }
+
+                    "HD0" => {
+                        if ew.len() != 512 {
+                            return Err("H LINE: HD0 width".into());
+                        }
+
+                        let mut prefix = vec![E::ZERO; 512];
+
+                        for v in 1..512 {
+                            prefix[v] = prefix[v - 1] + ew[v - 1];
+                        }
+
+                        let mut place = E::ZERO;
+
+                        for (t, &e) in et.iter().enumerate() {
+                            if c.coverage.on[t] {
+                                place += e * prefix[c.coverage.win[t] as usize];
+                            }
+                        }
+
+                        let mut a = head_constant(E::ZERO - place - o2 * wr * pw(sh) - o1 * wr);
+
+                        a.add_scaled(&head_slot(norm.logits.claim_first), pw(9));
+
+                        a.add_scaled(&head_gap(6400, 0, c.erc)?, w);
+
+                        a.add_scaled(&head_gap(6400, 1, c.erc)?, w * pw(37));
+
+                        a.add_scaled(&sl(od1, 2, jv)?, E::ZERO - pw(sh));
+
+                        a.add_scaled(&sl(od2, 1, jv)?, E::ZERO - E::ONE);
+
+                        let mut out = head_constant(E::ZERO);
+
+                        out.add_scaled(&a, inverse);
+
+                        out
+                    }
+
+                    "HE0" | "HE1" => {
+                        let v0 = if sn == "HE1" { 256 } else { 0 };
+
+                        let mut a = head_constant(o2 * wr + offe * w * pw(16));
+
+                        a.add_scaled(&sl(od1 + v0, 2, jv)?, E::ONE);
+
+                        a.add_scaled(&sl(oe + v0, 3, jv)?, pw(16));
+
+                        a
+                    }
+
+                    "ROW" => {
+                        if ew.len() != 120 {
+                            return Err("H LINE: ROW width".into());
+                        }
+
+                        let mut a = head_constant(E::ZERO);
+
+                        for (j, &w) in ew.iter().enumerate() {
+                            let mu = if j < 99 { digit_multiplier(j)? } else { 1 };
+
+                            let scale = w * head_base(mu);
+
+                            a.add_entry(5888 + j as u64, scale);
+
+                            a.hidden.constant += o1 * scale;
+                        }
+
+                        a
+                    }
+
+                    "CNF" => {
+                        if ew.len() != 512 {
+                            return Err("H LINE: CNF width".into());
+                        }
+
+                        let mut a = head_constant(w * (pw(15) + pw(39)));
+
+                        a.add_scaled(&sl(oaw, 2, d)?, E::ONE);
+
+                        for (j, &w) in ew.iter().enumerate() {
+                            a.add_entry(3840 + j as u64, w * pw(28));
+
+                            a.add_entry(3840 + d + j as u64, w * pw(36));
+                        }
+
+                        a
+                    }
+
+                    _ => return Err(format!("H LINE: unknown segment {sn}")),
+                };
+
+                if a.entries.keys().any(|&j| j >= 11264) {
+                    return Err("H LINE: U3 bounds".into());
+                }
+
+                println!(
+                    "H_LINE name={} call={} entries={} hidden_slots={}",
+                    sn,
+                    q,
+                    a.entries.len(),
+                    a.hidden.slots.len(),
+                );
+
+                key.add_scaled(&a, E::ONE);
+
+                if sn == "NF" {
+                    key.add_scaled(&head_slot(norm.reciprocal.claim_first), E::ONE);
+                }
+
+                lines.push((sn.to_string(), a));
+            }
+
+            if occupied
+                .iter()
+                .zip(&call.used)
+                .any(|(&x, &y)| x != (y != 0))
+            {
+                return Err("H LINE: occupancy mismatch".into());
+            }
+
+            let pad = occupied
+                .iter()
+                .zip(&ec)
+                .filter(|(x, _)| !**x)
+                .fold(E::ZERO, |s, (_, w)| s + *w);
+
+            if pad != p.padding_weights[q] {
+                return Err("H LINE: padding mismatch".into());
+            }
+
+            println!(
+                "H_KEY_FORM call={} entries={} hidden_slots={}",
+                q,
+                key.entries.len(),
+                key.hidden.slots.len(),
+            );
+
+            keys.push(key);
+        }
+
+        // forestJoin() from vf_lookup_argument.h.
+        let mut join = head_constant(E::ZERO);
+
+        for (q, key) in keys.iter().enumerate() {
+            let w = p.forest_weights[q];
+
+            join.hidden.constant += w * (l.alpha - head_base(q as u64) * l.theta);
+
+            join.add_scaled(key, E::ZERO - w);
+        }
+
+        for y in l.public.forest.nt..8 {
+            join.hidden.constant += eq_index(&l.key.rho[20..], y) * l.alpha;
+        }
+
+        join.hidden.add_scaled(&l.key.claim, E::ZERO - E::ONE);
+
+        let masks = join.materialize_masks(&l.state.slots)?;
+
+        if lines.len() != 9
+            || keys.len() != 6
+            || masks.coefficients.is_empty()
+            || join.entries.is_empty()
+        {
+            return Err("H LINE: final inventory".into());
+        }
+
+        for (&j, &v) in &join.entries {
+            println!("H_JOIN_U3 index={} value={:?}", j, v,);
+        }
+
+        for (&j, &v) in &masks.coefficients {
+            println!("H_JOIN_MASK index={} value={:?}", j, v,);
+        }
+
+        println!("H_JOIN_CONSTANT={:?}", masks.constant,);
+
+        println!(
+            "H_JOIN_INVENTORY lines=9 calls=6 equations=1 entries={} masks={}",
+            join.entries.len(),
+            masks.coefficients.len(),
+        );
+
+        println!("H_LOOKUP_LINES_NATIVE=PASS");
+        println!("H_FOREST_JOIN_NATIVE=PASS");
+
+        Ok(HeadJoin {
+            policy: self,
+            lines,
+            keys,
+            join,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn head_line_block_projection() {
+        let columns = [head_base(3), head_base(7), head_base(11)];
+
+        assert_eq!(
+            head_block_projection(&columns, &[4, 5, 6, 7]).unwrap(),
+            vec![head_base(7)],
+        );
+
+        assert!(head_block_projection(&columns, &[4, 6, 5, 7]).is_err());
+    }
+
+    #[test]
+    fn head_line_limb_indexing() {
+        let a = head_short_line(&[E::ONE; 128], 2048, 2, 512).unwrap();
+
+        assert_eq!(a.entries.len(), 256);
+        assert_eq!(a.entries[&512], E::ONE);
+        assert_eq!(a.entries[&640], head_base(256));
+
+        assert!(head_short_line(&[E::ONE; 128], 5120, 2, 512,).is_err());
+    }
 
     #[test]
     fn head_policy_gap_exact() {

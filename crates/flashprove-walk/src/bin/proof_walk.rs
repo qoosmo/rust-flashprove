@@ -2645,7 +2645,18 @@ fn run(args: &[String]) -> Result<(), String> {
             }
 
             println!("H_POLICY_CONNECTED=PASS");
-            println!("H_LOOKUP_LINES=PENDING");
+
+            let head_join = head_policy.bind_lookup_lines(&policy)?;
+
+            if head_join.lines.len() != 9
+                || head_join.keys.len() != 6
+                || head.session.left(31)? != 8191
+            {
+                return Err("H JOIN: invalid handoff".into());
+            }
+
+            println!("H_LOOKUP_JOIN_CONNECTED=PASS");
+
             println!("H_LOGIT_ENDPOINT_BINDING=PENDING");
 
             println!("H_NORM_ENDPOINT_BINDINGS=PENDING");
