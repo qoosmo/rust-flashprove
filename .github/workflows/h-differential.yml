@@ -455,6 +455,18 @@ jobs:
             reports/h-cpp-prefix.txt
             reports/h-claim-sections.txt
 
+      - name: Compare all H claim constant prefixes
+        run: |
+          set -Eeuo pipefail
+
+          python3 scripts/compare_h_prefixes.py \
+            reports/h-rust-prefix.txt \
+            reports/h-cpp-prefix.txt \
+            | tee reports/h-prefix-exact.txt
+
+          grep -x 'H_CLAIM_PREFIX_DIFFERENTIAL=PASS' \
+            reports/h-prefix-exact.txt
+
       - name: Compare H aggregate settlement
         run: |
           set -Eeuo pipefail
