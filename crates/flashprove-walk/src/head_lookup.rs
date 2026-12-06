@@ -1163,7 +1163,6 @@ impl HeadPlanes {
 
         let weights = rho
             .iter()
-            .rev()
             .map(|&z| Weight::equality(z, 3))
             .collect::<Result<Vec<_>, _>>()?;
 
@@ -1193,9 +1192,10 @@ impl HeadPlanes {
 
         state.at += 1;
 
-        // Restore high-bit-first product coordinates.
-        let mut norm_point = reduction.point;
-        norm_point.reverse();
+        // Upstream orderDefault binds bit mu-1-j.
+        // ProductLevel stores its challenge at index j.
+        // PSC reduction already preserves transcript order.
+        let norm_point = reduction.point;
 
         let norm = HeadReduction {
             point: norm_point,
