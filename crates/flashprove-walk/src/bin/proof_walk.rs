@@ -2615,8 +2615,6 @@ fn run(args: &[String]) -> Result<(), String> {
 
             println!("H_FUNCTIONAL_ALL_CONNECTED=PASS");
 
-            println!("H_SETTLEMENT=PENDING");
-
             let head_endpoints = head_covered.bind_endpoints()?;
 
             if head_endpoints.equations.len() != 4 || head.session.left(31)? != 8191 {
@@ -2667,6 +2665,19 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("H_WEIGHT_CONNECTED=PASS");
             println!("H_WEIGHT_LIN_DISCHARGE=PENDING");
             println!("H_SETTLEMENT_HANDOFF round=7983 slots=2879");
+            let head_settlement = head_weight.prepare_settlement(first)?;
+
+            if head_settlement.reads.rows.len() != 707
+                || head_settlement.ties.len() != 5
+                || head_settlement.suffix.len() != 3
+                || head.session.left(31)? != 8191
+            {
+                return Err("H SETTLE: invalid handoff".into());
+            }
+
+            println!("H_SETTLEMENT_CONNECTED=PASS");
+            println!("H_FINAL_AFFINE_BATCH=PENDING");
+            println!("H_REQ_EQUATION=PENDING");
 
             println!("H_NORM_ENDPOINT_BINDINGS=PENDING");
 

@@ -3511,9 +3511,350 @@ impl HeadJoin {
     }
 }
 
+/// H settlement plan in the original C++ claim order.
+#[derive(Debug)]
+pub struct HeadClaimPlan {
+    pub sections: Vec<(&'static str, usize, usize)>,
+    pub total: usize,
+}
+
+impl HeadClaimPlan {
+    pub fn reference() -> Self {
+        let inventory = [
+            ("main-forest", 74),
+            ("square-psc", 1),
+            ("square-endpoints", 2),
+            ("ledger-aggregation", 1),
+            ("ledger-psc", 1),
+            ("ledger-endpoints", 4),
+            ("ledger-carries", 9),
+            ("ledger-lines", 8),
+            ("reciprocal-psc", 1),
+            ("reciprocal-endpoints", 2),
+            ("main-key-join", 1),
+            ("acceptance-policy", 4),
+            ("main-planes", 3),
+            ("digit-forest", 67),
+            ("digit-bindings", 4),
+            ("matrix-ties", 5),
+            ("functional-reads", 707),
+            ("logit-psc", 1),
+            ("activation-endpoint", 1),
+            ("weight-merge", 1),
+        ];
+
+        let mut total = 0;
+        let mut sections = Vec::new();
+
+        for (name, n) in inventory {
+            sections.push((name, total, n));
+            total += n;
+        }
+
+        Self { sections, total }
+    }
+
+    pub fn section(&self, name: &str) -> Result<(usize, usize), String> {
+        self.sections
+            .iter()
+            .find(|s| s.0 == name)
+            .map(|s| (s.1, s.2))
+            .ok_or_else(|| format!("H SETTLE: missing section {name}"))
+    }
+}
+
+pub struct HeadSettlement {
+    pub weight: HeadWeightBindings,
+    pub chi: E,
+    pub claims: HeadClaimPlan,
+    pub ordinary: Vec<U3Equation>,
+    pub digit_rows: Vec<U3Equation>,
+    pub ties: Vec<flashprove_iop::smallness_ties::MatrixTie>,
+    pub reads: flashprove_iop::smallness_reads::Reads,
+    pub suffix: Vec<U3Equation>,
+}
+
+impl HeadWeightBindings {
+    pub fn prepare_settlement(
+        mut self,
+        chain: &crate::ChainWalk,
+    ) -> Result<HeadSettlement, String> {
+        use crate::lookup_levels::draw_point;
+        use flashprove_iop::smallness_reads;
+        use flashprove_iop::smallness_ties::MatrixTie;
+
+        let covered = &self.join.policy.ledger.endpoints.covered;
+
+        let bound = &covered.functional.bindings;
+
+        let small = &bound.digits.small;
+
+        let norm = &small.norm;
+
+        let state = &norm.planes.lookup.state;
+
+        if state.at + 1 != 7983
+            || state.next_slot != 2879
+            || state.equations.len() != 145
+            || self.merge.outgoing_slot != 2878
+            || covered.functional.functions.len() != 15
+            || bound.bindings.len() != 4
+        {
+            return Err("H SETTLE: invalid entry".into());
+        }
+
+        let claims = HeadClaimPlan::reference();
+
+        let mut ordinary = Vec::new();
+
+        // Main forest only: the four normalization
+        // PSC rows follow at positions 74..78.
+        for row in &state.equations[..74] {
+            ordinary.push(U3Equation::new(row.clone()));
+        }
+
+        let endpoints = &self.join.policy.ledger.endpoints.equations;
+
+        let ledger = &self.join.policy.ledger.equations;
+
+        // Exact upstream order.
+        ordinary.push(U3Equation::new(norm.norm.row.clone()));
+
+        ordinary.push(endpoints[0].1.clone());
+        ordinary.push(endpoints[1].1.clone());
+
+        ordinary.push(endpoints[2].1.clone());
+
+        ordinary.push(U3Equation::new(norm.ledger.row.clone()));
+
+        for (_, a) in &ledger[..21] {
+            ordinary.push(a.clone());
+        }
+
+        ordinary.push(U3Equation::new(norm.reciprocal.row.clone()));
+
+        ordinary.push(ledger[21].1.clone());
+        ordinary.push(endpoints[3].1.clone());
+
+        ordinary.push(self.join.join.clone());
+
+        for (_, a) in &self.join.policy.equations {
+            ordinary.push(a.clone());
+        }
+
+        ordinary.push(norm.planes.claims.leaves.clone());
+        ordinary.push(norm.planes.claims.bits.clone());
+        ordinary.push(norm.planes.claims.count.clone());
+
+        let (digit_first, digit_count) = claims.section("digit-forest")?;
+
+        if ordinary.len() != digit_first || digit_count != 67 {
+            return Err(format!(
+                "H SETTLE: ordinary count actual={} expected={digit_first}",
+                ordinary.len(),
+            ));
+        }
+
+        let digit_rows: Vec<_> = state.equations[78..]
+            .iter()
+            .cloned()
+            .map(U3Equation::new)
+            .collect();
+
+        if digit_rows.len() != digit_count {
+            return Err("H SETTLE: digit row count".into());
+        }
+
+        let suffix = vec![
+            U3Equation::new(norm.logits.row.clone()),
+            self.activation.clone(),
+            U3Equation::new(self.merge.row.clone()),
+        ];
+
+        let chi = draw_point(chain, state.at, "BAT-sigma", 1)?[0];
+
+        if chi == E::ZERO {
+            return Err("H SETTLE: zero challenge".into());
+        }
+
+        let next = chain
+            .rounds
+            .get(state.at + 1)
+            .ok_or("H SETTLE: missing BAT")?;
+
+        if next.name != "BAT" || next.message_bytes != 0 || next.round != 7984 {
+            return Err("H SETTLE: BAT boundary".into());
+        }
+
+        let plan = &small.smallness.plan;
+        let trits = &small.smallness.trits;
+
+        let radix = head_base(1_u64 << 20);
+
+        let mut ties = Vec::new();
+
+        for (mu, name) in small.smallness.names.iter().enumerate() {
+            let tie = MatrixTie::build(plan, mu, trits, chi, radix, claims.total)?;
+
+            println!(
+                "H_MATRIX_TIE index={} name={} exponent={} zz_first={} digit_columns={} packed_rows={} symbol_columns={} constant={:?}",
+                mu,name,tie.first_exponent,tie.zz_first,
+                tie.low_weights.len(),
+                tie.symbol_rows.len(),
+                tie.symbol_columns.len(),
+                tie.constant,
+            );
+
+            ties.push(tie);
+        }
+
+        let reads = smallness_reads::build(
+            plan,
+            &covered.functional.functions,
+            trits,
+            chi,
+            claims.total,
+            11264,
+        )?;
+
+        if ties.len() != 5
+            || reads.rows.len() != 707
+            || reads.covered_entries != 11264
+            || reads.combination_weights.len() != 128
+        {
+            return Err("H SETTLE: smallness inventory".into());
+        }
+
+        let base = claims.total + plan.equation_first[plan.matrices.len()];
+
+        for (q, r) in reads.rows.iter().enumerate() {
+            if r.exponent != base + q * plan.step
+                || r.u3_indices.len() != r.u3_weights.len()
+                || r.u3_indices.iter().any(|&j| j >= 11264)
+            {
+                return Err("H SETTLE: functional read order".into());
+            }
+        }
+
+        if reads.next_exponent != base + 707 * plan.step {
+            return Err("H SETTLE: final exponent".into());
+        }
+
+        let actual = ordinary.len()
+            + digit_rows.len()
+            + bound.bindings.len()
+            + ties.len()
+            + reads.rows.len()
+            + suffix.len();
+
+        if actual != claims.total {
+            return Err("H SETTLE: complete claim count".into());
+        }
+
+        for &(name, first, count) in &claims.sections {
+            println!(
+                "H_CLAIM_SECTION name={} first={} count={} end={}",
+                name,
+                first,
+                count,
+                first + count,
+            );
+        }
+
+        for (i, a) in ordinary.iter().enumerate() {
+            let m = a.materialize_masks(&state.slots)?;
+
+            if m.coefficients.contains_key(&2878) || a.entries.keys().any(|&j| j >= 11264) {
+                return Err("H SETTLE: ordinary support".into());
+            }
+
+            println!(
+                "H_ORDINARY_CLAIM index={} entries={} masks={} constant={:?}",
+                i,
+                a.entries.len(),
+                m.coefficients.len(),
+                m.constant,
+            );
+        }
+
+        println!("H_SETTLEMENT_CHI={chi:?}");
+
+        println!(
+            "H_CLAIM_INVENTORY ordinary={} digit={} bindings=4 ties=5 reads=707 suffix=3 total={}",
+            ordinary.len(),
+            digit_rows.len(),
+            claims.total,
+        );
+
+        println!(
+            "H_FUNCTIONAL_READS reads={} entries={} first_exponent={} next_exponent={}",
+            reads.rows.len(),
+            reads.covered_entries,
+            base,
+            reads.next_exponent,
+        );
+
+        let state = &mut self
+            .join
+            .policy
+            .ledger
+            .endpoints
+            .covered
+            .functional
+            .bindings
+            .digits
+            .small
+            .norm
+            .planes
+            .lookup
+            .state;
+
+        state.at += 1;
+
+        println!(
+            "H_SETTLEMENT_READY claims={} slots={} next_round={}",
+            claims.total,
+            state.next_slot,
+            state.at + 1,
+        );
+
+        println!("H_CLAIM_ORDER_NATIVE=PASS");
+        println!("H_SMALLNESS_TIES_NATIVE=PASS");
+        println!("H_FUNCTIONAL_READS_NATIVE=PASS");
+
+        Ok(HeadSettlement {
+            weight: self,
+            chi,
+            claims,
+            ordinary,
+            digit_rows,
+            ties,
+            reads,
+            suffix,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn head_claim_plan_contiguous() {
+        let p = HeadClaimPlan::reference();
+
+        let mut at = 0;
+
+        for &(_, first, n) in &p.sections {
+            assert_eq!(first, at);
+            assert!(n > 0);
+            at += n;
+        }
+
+        assert_eq!(p.total, at);
+        assert_eq!(p.section("main-forest").unwrap(), (0, 74),);
+        assert_eq!(p.section("weight-merge").unwrap(), (p.total - 1, 1),);
+    }
 
     #[test]
     fn head_activation_boolean_point() {
