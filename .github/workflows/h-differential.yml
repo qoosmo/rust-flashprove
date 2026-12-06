@@ -127,6 +127,7 @@ jobs:
               --request-start yes \
               --lookup-tie yes \
               --psc-inventory yes \
+              --reply "$F/example.y" \
               > reports/rust-proof-walk.txt \
               2> reports/rust-errors.txt
 
@@ -395,6 +396,32 @@ jobs:
 
           echo "G1_NEGATIVE_ORIGIN_TEST=PASS"
 
+
+      - name: Require native H execution
+        run: |
+          set -Eeuo pipefail
+
+          R=reports/rust-proof-walk.txt
+
+          grep -x 'A1_REPLY_DISCHARGE=PASS' "$R"
+          grep -x 'HEAD_START_NATIVE=PASS' "$R"
+          grep -x 'H_AFFINE_BATCH_NATIVE=PASS' "$R"
+          grep -x 'H_PHYSICAL_REQ_ASSEMBLY=PASS' "$R"
+          grep -x 'H_PHYSICAL_CONNECTED=PASS' "$R"
+
+          test "$(grep -c '^H_DIFF mask ' "$R")" -eq 2879
+          test "$(grep -c '^H_DIFF u3 ' "$R")" -eq 11264
+
+          test "$(grep -c '^H_PHYSICAL_TERM ' "$R")" -eq 13
+
+          test "$(grep -c '^H_PHYSICAL_FACTOR ' "$R")" -eq 360947
+
+          if grep -q '^A1_CLIENT_REPLY_NOT_SUPPLIED' "$R"; then
+              echo "ERROR: native H execution skipped"
+              exit 1
+          fi
+
+          echo "H_NATIVE_EXECUTION=PASS"
 
       - name: Compare H aggregate settlement
         run: |
