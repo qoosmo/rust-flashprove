@@ -280,8 +280,30 @@ pub fn run(
     tokens: &TokenState,
     state: &LookupState,
 ) -> Result<SemanticRows, String> {
-    if state.at != 973
-        || state.next_slot != 1980
+    if state.at != 973 {
+        return Err("SEMANTICS: G0 transcript boundary".into());
+    }
+
+    run_group(plan, policy, scales, tokens, state, 0)
+}
+
+/// Reconstruct semantic equations for either
+/// feed-forward model group.
+pub fn run_group(
+    plan: &ModelPlan,
+    policy: &[u8],
+    scales: &LayerScales,
+    tokens: &TokenState,
+    state: &LookupState,
+    model_group: usize,
+) -> Result<SemanticRows, String> {
+    if model_group >= 2 {
+        return Err("SEMANTICS: invalid model group".into());
+    }
+
+    let layer_base = 4 * model_group;
+
+    if state.next_slot != 1980
         || tokens.norm.product_weights.len() != 56
         || tokens.tv.ends.len() != 32
         || tokens.tt.ends.len() != 18
@@ -335,7 +357,7 @@ pub fn run(
 
         let n = i % 2;
 
-        let m = scales.kl(i / 2, if n == 0 { 7 } else { 9 })?;
+        let m = scales.kl(layer_base + i / 2, if n == 0 { 7 } else { 9 })?;
 
         ledger_rows.extend(ledger(&r, &pr, eps[n], m)?);
     }
@@ -430,6 +452,17 @@ pub fn run(
         mask_terms,
         state.next_slot,
         state.at + 1
+    );
+
+    println!(
+        "FF_SEMANTICS model_group={} layer_base={} equations={} array_terms={} mask_terms={} next_slot={} next_round={}",
+        model_group,
+        layer_base,
+        rows.all().len(),
+        array_terms,
+        mask_terms,
+        state.next_slot,
+        state.at + 1,
     );
 
     Ok(rows)

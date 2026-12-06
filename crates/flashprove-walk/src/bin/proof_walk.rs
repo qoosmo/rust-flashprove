@@ -886,7 +886,75 @@ fn run(args: &[String]) -> Result<(), String> {
         );
 
         println!("G1_GATED_NATIVE=PASS");
-        println!("G1_SEMANTICS=PENDING");
+
+        let semantics = flashprove_walk::model_semantics::run_group(
+            &model_plan,
+            &policy,
+            &layer_scales,
+            &tokens,
+            &lookup.state,
+            model_group,
+        )?;
+
+        if semantics.all().len() != 191
+            || semantics.tv_reads.len() != 32
+            || semantics.carries.len() != 72
+            || semantics.ledger.len() != 64
+            || semantics.tt_reads.len() != 18
+            || semantics.selectors.len() != 2
+        {
+            return Err("G1 SEMANTICS: equation inventory".into());
+        }
+
+        println!(
+            "G1_SEMANTICS_HANDOFF equations={} slots={} next_round={}",
+            semantics.all().len(),
+            lookup.state.next_slot,
+            lookup.state.at + 1,
+        );
+
+        println!("G1_SEMANTICS_NATIVE=PASS");
+
+        // G1 has 32 ordinary weight claims and
+        // no embedding claim.
+        let weight_merge = flashprove_walk::model_weight_merge::run_without_embedding(
+            &proof,
+            first,
+            &mut lookup.state,
+            &stack,
+        )?;
+
+        if weight_merge.claim_slots.len() != 32
+            || weight_merge.coefficients.len() != 32
+            || weight_merge.claim_slots != (1870_u32..1902).collect::<Vec<_>>()
+            || weight_merge.beta == flashprove_field::Ext3::ZERO
+        {
+            return Err("G1 MERGE: invalid outgoing state".into());
+        }
+
+        let merge_masks = lookup.state.slots.materialize(&weight_merge.row)?;
+
+        if merge_masks
+            .coefficients
+            .contains_key(&weight_merge.outgoing_slot)
+        {
+            return Err("G1 MERGE: outgoing mask used locally".into());
+        }
+
+        println!(
+    "G1_WEIGHT_MERGE_HANDOFF claims={} lk={} outgoing_slot={} local_masks={} next_slot={} next_round={}",
+    weight_merge.claim_slots.len(),
+    weight_merge.rm.len(),
+    weight_merge.outgoing_slot,
+    merge_masks.coefficients.len(),
+    lookup.state.next_slot,
+    lookup.state.at + 1,
+);
+
+        println!("G1_WEIGHT_EMBEDDING_ABSENT=PASS");
+        println!("G1_WEIGHT_OUTGOING_MASK_FREE=PASS");
+        println!("G1_WEIGHT_MERGE_NATIVE=PASS");
+        println!("G1_WEIGHT_FACTORS=PENDING");
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {

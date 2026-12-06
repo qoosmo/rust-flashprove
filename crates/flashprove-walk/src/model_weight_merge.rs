@@ -134,22 +134,43 @@ fn diagnostic_dimension(chain: &ChainWalk, at: usize) -> Result<usize, String> {
     Err("MERGE: missing Y round".into())
 }
 
-pub fn run(
+/// Common merge result, independent of whether
+/// an embedding claim was included.
+#[derive(Debug)]
+pub struct MergeCore {
+    pub claim_slots: Vec<u32>,
+    pub coefficients: Vec<E>,
+    pub rm: Vec<E>,
+    pub fvp: E,
+    pub beta: E,
+    pub outgoing_slot: u32,
+    pub row: Affine,
+}
+
+fn merge_core(
     proof: &[u8],
     chain: &ChainWalk,
     state: &mut LookupState,
-    stack: &StackState,
-) -> Result<WeightMerge, String> {
-    if state.at != 973 || state.next_slot != 1980 || stack.weights != 1870 || stack.ends.len() != 37
-    {
-        return Err("MERGE: initial state mismatch".into());
+    claim_slots: Vec<u32>,
+    rho: E,
+) -> Result<MergeCore, String> {
+    if claim_slots.len() != 32 && claim_slots.len() != 33 {
+        return Err("MERGE: invalid claim inventory".into());
     }
 
-    let (embedding_slot, rho) = read_embedding(proof, chain, state)?;
+    let start_at = state.at;
+    let start_slot = state.next_slot;
+    let start_equations = state.equations.len();
 
-    let mut claim_slots: Vec<u32> = (stack.weights..stack.weights + 32).collect();
+    if claim_slots.iter().any(|&slot| slot >= start_slot) {
+        return Err("MERGE: unallocated claim slot".into());
+    }
 
-    claim_slots.push(embedding_slot);
+    let unique: std::collections::BTreeSet<_> = claim_slots.iter().copied().collect();
+
+    if unique.len() != claim_slots.len() {
+        return Err("MERGE: duplicate claim slot".into());
+    }
 
     let coefficients = powers(rho, claim_slots.len());
 
@@ -240,7 +261,8 @@ pub fn run(
     println!("MODEL_WEIGHT_POINT={:?}", reduction.point);
 
     println!(
-        "MODEL_WEIGHT_MERGE_OK claims=33 lk={} hp={} outgoing_slot={} next_slot={} next_round={}",
+        "MODEL_WEIGHT_MERGE_OK claims={} lk={} hp={} outgoing_slot={} next_slot={} next_round={}",
+        claim_slots.len(),
         lk,
         hp,
         outgoing_slot,
@@ -250,16 +272,109 @@ pub fn run(
 
     println!("MODEL_WEIGHT_MERGE_SCOPE=LOCAL_PSC_RECONSTRUCTED_OUTGOING_WEIGHT_FACTORS_PENDING");
 
-    Ok(WeightMerge {
+    if state.next_slot != start_slot + hp as u32 + 1
+        || state.at != start_at + lk + 3
+        || state.equations.len() != start_equations
+    {
+        return Err("MERGE: relative accounting mismatch".into());
+    }
+
+    println!(
+        "FF_MERGE_CORE claims={} lk={} hp={} first_slot={} outgoing_slot={} next_slot={} start_round={} next_round={}",
+        claim_slots.len(),
+        lk,
+        hp,
+        start_slot,
+        outgoing_slot,
+        state.next_slot,
+        start_at + 1,
+        state.at + 1,
+    );
+
+    Ok(MergeCore {
         claim_slots,
         coefficients,
         rm: reduction.point,
         fvp,
         beta,
         outgoing_slot,
-        embedding_slot,
         row,
     })
+}
+
+pub fn run(
+    proof: &[u8],
+    chain: &ChainWalk,
+    state: &mut LookupState,
+    stack: &StackState,
+) -> Result<WeightMerge, String> {
+    if state.at != 973 || state.next_slot != 1980 || stack.weights != 1870 || stack.ends.len() != 37
+    {
+        return Err("MERGE: initial state mismatch".into());
+    }
+
+    let (embedding_slot, rho) = read_embedding(proof, chain, state)?;
+
+    let mut claim_slots: Vec<u32> = (stack.weights..stack.weights + 32).collect();
+
+    claim_slots.push(embedding_slot);
+
+    let result = merge_core(proof, chain, state, claim_slots, rho)?;
+
+    Ok(WeightMerge {
+        claim_slots: result.claim_slots,
+        coefficients: result.coefficients,
+        rm: result.rm,
+        fvp: result.fvp,
+        beta: result.beta,
+        outgoing_slot: result.outgoing_slot,
+        embedding_slot,
+        row: result.row,
+    })
+}
+
+/// The ordinary weight merge of a later
+/// feed-forward group. There is no embedding slot.
+pub fn run_without_embedding(
+    proof: &[u8],
+    chain: &ChainWalk,
+    state: &mut LookupState,
+    stack: &StackState,
+) -> Result<MergeCore, String> {
+    if state.next_slot != 1980 || stack.weights != 1870 || stack.ends.len() != 37 {
+        return Err("MERGE: initial non-embedding geometry".into());
+    }
+
+    let r = chain
+        .rounds
+        .get(state.at)
+        .ok_or("MERGE: missing BAT-sigma")?;
+
+    if r.name != "BAT-sigma" || r.message_bytes != 0 {
+        return Err(format!(
+            "MERGE: non-embedding round {} expected BAT-sigma bytes=0, got {} bytes={}",
+            r.round, r.name, r.message_bytes,
+        ));
+    }
+
+    let mut draw = chain.draw(r.round).ok_or("MERGE: missing batching draw")?;
+
+    let rho = draw.extension().map_err(|e| e.to_string())?;
+
+    state.at += 1;
+
+    let claim_slots: Vec<u32> = (stack.weights..stack.weights + 32).collect();
+
+    println!(
+        "FF_MERGE_NO_EMBEDDING claims={} first_claim={} last_claim={} next_slot={} next_round={}",
+        claim_slots.len(),
+        claim_slots[0],
+        claim_slots[31],
+        state.next_slot,
+        state.at + 1,
+    );
+
+    merge_core(proof, chain, state, claim_slots, rho)
 }
 
 #[cfg(test)]
