@@ -192,6 +192,7 @@ fn run(args: &[String]) -> Result<(), String> {
                     | "--request-events"
                     | "--request-start"
                     | "--lookup-tie"
+                    | "--reply"
             ) || compare.insert(a.clone(), v.clone()).is_some()
             {
                 return Err(format!("unknown or repeated option {a}"));
@@ -200,8 +201,14 @@ fn run(args: &[String]) -> Result<(), String> {
             pos.push(a);
         }
     }
+    if compare.contains_key("--reply")
+        && compare.get("--lookup-tie").map(String::as_str) != Some("yes")
+    {
+        return Err("--reply requires --lookup-tie yes".into());
+    }
+
     if pos.len() != 7 {
-        return Err("usage: proof_walk PROOF REQUEST POLICY LAYOUT SCALES FIRST_QUERY_DIR SCHEDULE [--compare-chains L] [--compare-openings L]".into());
+        return Err("usage: proof_walk PROOF REQUEST POLICY LAYOUT SCALES FIRST_QUERY_DIR SCHEDULE [--compare-chains L] [--compare-openings L] [--reply FILE]".into());
     }
     let proof = read(pos[0], 512 << 20)?;
     let request = read(pos[1], 16 << 20)?;
@@ -2350,7 +2357,42 @@ fn run(args: &[String]) -> Result<(), String> {
         );
 
         println!("A1_LIVE_FOLD_NATIVE=PASS");
-        println!("A1_REPLY_DISCHARGE=PENDING");
+
+        if let Some(path) = compare.get("--reply") {
+            let client_reply = read(path, 4)?;
+
+            let before = a1_fold.single.target;
+
+            let reply = a1_fold.bind_reply(&proof, first, &policy, &client_reply)?;
+
+            if reply.folded.next_round != 6408
+                || reply.folded.single.target != before
+                || reply.folded.single.fresh != 26
+                || reply.folded.single.gamma.len() != 7
+                || reply.folded.single.kept.len() != 1
+                || reply.folded.single.d.len() != 2
+            {
+                return Err("REPLY: invalid CS handoff".into());
+            }
+
+            println!("A1_REPLY_FOLDED_TARGET_PRESERVED=PASS");
+
+            println!(
+                "A1_CS_HANDOFF next_round={} token={} vocabulary={} fresh={} kept={}",
+                reply.folded.next_round,
+                reply.token,
+                reply.vocabulary,
+                reply.folded.single.fresh,
+                reply.folded.single.kept.len(),
+            );
+
+            println!("A1_REPLY_DISCHARGE=PASS");
+            println!("A1_CS=PENDING");
+            println!("H_TOKEN_PROOF=PENDING");
+        } else {
+            println!("A1_REPLY_DISCHARGE=PENDING");
+            println!("A1_CLIENT_REPLY_NOT_SUPPLIED");
+        }
 
         println!("A1_CPP_DIFFERENTIAL=PENDING");
 

@@ -6732,6 +6732,179 @@ impl A1Bat {
     }
 }
 
+/// Read the vocabulary bound from the supplied
+/// model policy.
+///
+/// Upstream cp_verify.cpp:1552-1554:
+/// Vv = h.V, with 2 <= Vv <= 2^24.
+fn reply_vocabulary(policy: &[u8]) -> Result<u32, String> {
+    let source = std::str::from_utf8(policy).map_err(|_| "REPLY: invalid policy encoding")?;
+
+    let mut vocabulary = None;
+
+    for line in source.lines() {
+        let mut fields = line.split_whitespace();
+
+        if fields.next() != Some("V") {
+            continue;
+        }
+
+        let value = fields
+            .next()
+            .ok_or("REPLY: missing vocabulary value")?
+            .parse::<u32>()
+            .map_err(|_| "REPLY: invalid vocabulary value")?;
+
+        if fields.next().is_some() || vocabulary.replace(value).is_some() {
+            return Err("REPLY: ambiguous vocabulary declaration".into());
+        }
+    }
+
+    let value = vocabulary.ok_or("REPLY: missing vocabulary declaration")?;
+
+    if !(2..=(1_u32 << 24)).contains(&value) {
+        return Err("REPLY: invalid vocabulary bound".into());
+    }
+
+    Ok(value)
+}
+
+/// Client reply: exactly one little-endian u32.
+fn reply_client_token(bytes: &[u8], vocabulary: u32) -> Result<u32, String> {
+    let word: [u8; 4] = bytes.try_into().map_err(|_| "REPLY: client reply length")?;
+
+    let token = u32::from_le_bytes(word);
+
+    if token >= vocabulary {
+        return Err("REPLY: client token outside vocabulary".into());
+    }
+
+    Ok(token)
+}
+
+/// Head's plain scalar must represent a token
+/// in the base field, with no extension component.
+///
+/// Upstream vf_output_head_check.inc:25-36.
+fn reply_proof_token(bytes: &[u8], vocabulary: u32) -> Result<u32, String> {
+    let value = extension(bytes)?;
+
+    if value.0[1] != Fp::ZERO
+        || value.0[2] != Fp::ZERO
+        || value.0[0].value() >= u64::from(vocabulary)
+    {
+        return Err("REPLY: invalid proof token representation".into());
+    }
+
+    Ok(value.0[0].value() as u32)
+}
+
+/// Check the prover-supplied reply against a
+/// separately supplied client reply.
+///
+/// Upstream blocks/frame/check.h:
+/// reject when r.reply != reply.
+fn verify_reply(proof_bytes: &[u8], client_bytes: &[u8], vocabulary: u32) -> Result<u32, String> {
+    let expected = reply_client_token(client_bytes, vocabulary)?;
+
+    let received = reply_proof_token(proof_bytes, vocabulary)?;
+
+    if received != expected {
+        return Err("REPLY: proof is about another reply".into());
+    }
+
+    Ok(received)
+}
+
+/// The folded relation and a client-bound token.
+///
+/// This is not a proof verdict. Head arithmetic,
+/// CS, proximity and final LIN remain outstanding.
+pub struct A1Reply {
+    pub folded: A1Fold,
+    pub token: u32,
+    pub vocabulary: u32,
+}
+
+impl A1Fold {
+    pub fn bind_reply(
+        mut self,
+        proof: &[u8],
+        chain: &ChainWalk,
+        policy: &[u8],
+        client_reply: &[u8],
+    ) -> Result<A1Reply, String> {
+        if self.next_round != 6407 || chain.label != 0x46524d01 {
+            return Err("REPLY: invalid entry state".into());
+        }
+
+        // The scalar belongs to the NEXT request
+        // segment (H), not to A1's folded equation.
+        let head = self
+            .request
+            .request
+            .links
+            .get(4)
+            .ok_or("REPLY: missing head link")?;
+
+        if head.plain != 1 {
+            return Err("REPLY: head plain scalar inventory".into());
+        }
+
+        let vocabulary = reply_vocabulary(policy)?;
+
+        let raw = message(proof, chain, self.next_round, "REPLY", RoundKind::Empty)?;
+
+        let token = verify_reply(raw, client_reply, vocabulary)?;
+
+        let value = extension(raw)?;
+
+        // The next round must be the CS SEND seed.
+        let next = self.next_round + 1;
+
+        let next_record = chain
+            .rounds
+            .get(next - 1)
+            .ok_or("REPLY: missing CS boundary")?;
+
+        if next_record.round != next as u64
+            || next_record.name != "SEND seed"
+            || next_record.kind != RoundKind::Seed
+        {
+            return Err("REPLY: invalid next transcript boundary".into());
+        }
+
+        println!(
+            "A1_REPLY_SCALAR round={} value={:?}",
+            self.next_round, value,
+        );
+
+        println!(
+            "A1_REPLY_TOKEN token={} vocabulary={} expected={}",
+            token,
+            vocabulary,
+            reply_client_token(client_reply, vocabulary)?,
+        );
+
+        println!("A1_REPLY_FOLDED_TARGET={:?}", self.single.target,);
+
+        // No change to the folded relation,
+        // coefficients, masks, bindings or session.
+        self.next_round = next;
+
+        println!("A1_REPLY_CANONICAL=PASS");
+        println!("A1_REPLY_VOCABULARY_BOUND=PASS");
+        println!("A1_REPLY_CLIENT_BINDING=PASS");
+        println!("A1_REPLY_NATIVE=PASS");
+
+        Ok(A1Reply {
+            folded: self,
+            token,
+            vocabulary,
+        })
+    }
+}
+
 #[cfg(test)]
 mod cs_opening_tests {
     use super::*;
@@ -6780,5 +6953,88 @@ mod cs_opening_tests {
         cs_place_rows(&mut table, &mut used, u64::MAX, &[]).unwrap();
 
         assert!(used.iter().all(|&x| !x));
+    }
+}
+
+#[cfg(test)]
+mod reply_binding_tests {
+    use super::*;
+
+    fn field_bytes(a: u64, b: u64, c: u64) -> Vec<u8> {
+        [a, b, c].iter().flat_map(|x| x.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn reply_accepts_matching_token() {
+        assert_eq!(
+            verify_reply(&field_bytes(199, 0, 0), &199_u32.to_le_bytes(), 512,).unwrap(),
+            199,
+        );
+    }
+
+    #[test]
+    fn reply_rejects_other_client_token() {
+        assert!(verify_reply(&field_bytes(199, 0, 0), &200_u32.to_le_bytes(), 512,).is_err());
+    }
+
+    #[test]
+    fn reply_rejects_extension_components() {
+        for (b, c) in [(1, 0), (0, 1), (1, 1)] {
+            assert!(reply_proof_token(&field_bytes(199, b, c), 512,).is_err());
+        }
+    }
+
+    #[test]
+    fn reply_rejects_vocabulary_boundary() {
+        assert_eq!(
+            reply_proof_token(&field_bytes(511, 0, 0), 512,).unwrap(),
+            511,
+        );
+
+        for token in [512, 513, u32::MAX as u64] {
+            assert!(reply_proof_token(&field_bytes(token, 0, 0), 512,).is_err());
+        }
+    }
+
+    #[test]
+    fn reply_rejects_noncanonical_field_elements() {
+        let p = 0xffff_ffff_0000_0001_u64;
+
+        for (a, b, c) in [(p, 0, 0), (199, p, 0), (199, 0, p)] {
+            assert!(reply_proof_token(&field_bytes(a, b, c), 512,).is_err());
+        }
+    }
+
+    #[test]
+    fn reply_rejects_malformed_scalar_lengths() {
+        for n in [0, 4, 8, 23, 25, 32] {
+            assert!(reply_proof_token(&vec![0; n], 512,).is_err());
+        }
+    }
+
+    #[test]
+    fn reply_rejects_malformed_client_inputs() {
+        for n in [0, 1, 3, 5, 8] {
+            assert!(reply_client_token(&vec![0; n], 512,).is_err());
+        }
+
+        assert!(reply_client_token(&512_u32.to_le_bytes(), 512,).is_err());
+    }
+
+    #[test]
+    fn reply_policy_vocabulary_validation() {
+        assert_eq!(reply_vocabulary(b"version H821\nV 512\n").unwrap(), 512,);
+
+        for bad in [
+            "version H821\n",
+            "V 1\n",
+            "V 16777217\n",
+            "V 512\nV 512\n",
+            "V 512 extra\n",
+            "V invalid\n",
+            "V\n",
+        ] {
+            assert!(reply_vocabulary(bad.as_bytes()).is_err(), "{bad}",);
+        }
     }
 }
