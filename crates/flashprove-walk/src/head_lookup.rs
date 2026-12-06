@@ -461,6 +461,203 @@ pub fn reconstruct(policy: &[u8], token: u32, vocabulary: u32) -> Result<PublicH
     })
 }
 
+/// Outstanding head lookup relations.
+/// Upstream vf_lookup_argument.h:206-312.
+pub struct HeadLookup {
+    pub public: PublicHead,
+    pub state: crate::lookup_levels::LookupState,
+    pub key: crate::lookup_levels::ProductClaim,
+    pub table: crate::lookup_levels::ProductClaim,
+    pub leaves: crate::lookup_leaves::LookupLeaves,
+    pub theta: flashprove_field::Ext3,
+    pub alpha: flashprove_field::Ext3,
+}
+
+pub fn reduce(
+    proof: &[u8],
+    chain: &crate::ChainWalk,
+    public: PublicHead,
+    first_round: usize,
+    capacity: usize,
+) -> Result<HeadLookup, String> {
+    use crate::lookup_levels::{
+        default_order, draw_point, eq_index, forest_range_order, level, LookupState, ProductClaim,
+    };
+    use flashprove_iop::hidden::Affine;
+
+    if chain.label != 0x46524d01 || first_round != 6410 || capacity != 8191 {
+        return Err("H LOOKUP: invalid entry".into());
+    }
+
+    let v = public.forest.key_variables() as usize;
+    let d = public.forest.table_variables() as usize;
+    let rk = public.forest.rk as usize;
+
+    if (v, d, rk) != (23, 19, 3) {
+        return Err("H LOOKUP: invalid geometry".into());
+    }
+
+    let at = first_round - 1;
+
+    let theta = draw_point(chain, at, "LKP shift", 1)?[0];
+
+    let alpha = draw_point(chain, at + 1, "LKP", 1)?[0];
+
+    let padding = public.forest.padding_factor(theta, alpha)?;
+
+    println!("H_LOOKUP_THETA={theta:?}");
+    println!("H_LOOKUP_ALPHA={alpha:?}");
+    println!("H_LOOKUP_PADDING={padding:?}");
+
+    // Upstream forestTie always has 32 plane roots.
+    let roots =
+        crate::lookup_tie::reconstruct_root_ties(proof, chain, at + 2, capacity, 32, padding)?;
+
+    let mut state = LookupState {
+        slots: roots.slots,
+        equations: roots.equations,
+        next_slot: roots.next_slot,
+        at: roots.next_index,
+        key_root: roots.key_root,
+        plane_roots: roots.plane_roots,
+    };
+
+    if state.next_slot != 187
+        || state.equations.len() != 31
+        || state.plane_roots.len() != 32
+        || state.at + 1 != 6505
+    {
+        return Err("H LOOKUP: root accounting".into());
+    }
+
+    println!(
+        "H_ROOT_TIES roots=32 equations={} slots={} next_round={}",
+        state.equations.len(),
+        state.next_slot,
+        state.at + 1,
+    );
+
+    let mut point = draw_point(chain, state.at, "JOIN", 5)?;
+
+    state.at += 1;
+    point.reverse();
+
+    let mut claim = Affine::default();
+
+    for (j, &root) in state.plane_roots.iter().enumerate() {
+        claim.add_scaled(&Affine::slot(root), eq_index(&point, j));
+    }
+
+    let mut table = ProductClaim { rho: point, claim };
+
+    let mut key = ProductClaim {
+        rho: Vec::new(),
+        claim: Affine::slot(state.key_root),
+    };
+
+    // Key tree: 23 levels.
+    for mu in 0..v {
+        let order = if mu + 1 == v {
+            forest_range_order(mu, rk)?
+        } else {
+            default_order(mu)
+        };
+
+        key = level(proof, chain, &mut state, &key, &order)?;
+    }
+
+    if key.rho.len() != 23
+        || state.next_slot != 808
+        || state.equations.len() != 54
+        || state.at + 1 != 6851
+    {
+        return Err("H LOOKUP: key accounting".into());
+    }
+
+    println!(
+        "H_KEY_LEVELS levels=23 slots={} equations={} next_round={}",
+        state.next_slot,
+        state.equations.len(),
+        state.at + 1,
+    );
+
+    // Table tree: 19 levels starting with 5 coordinates.
+    for l in 0..d {
+        table = level(proof, chain, &mut state, &table, &default_order(5 + l))?;
+    }
+
+    if table.rho.len() != 24
+        || state.next_slot != 1435
+        || state.equations.len() != 73
+        || state.at + 1 != 7193
+    {
+        return Err("H LOOKUP: table accounting".into());
+    }
+
+    println!(
+        "H_TABLE_LEVELS levels=19 point=24 slots={} equations={} next_round={}",
+        state.next_slot,
+        state.equations.len(),
+        state.at + 1,
+    );
+
+    let leaves = crate::lookup_leaves::run_generic(proof, chain, &mut state, &table, d)?;
+
+    if state.next_slot != 1531
+        || state.equations.len() != 74
+        || state.at + 1 != 7246
+        || leaves.bit_slot != 1530
+        || leaves.pending_leaf.point.len() != 24
+        || leaves.bit_point.len() != 24
+    {
+        return Err("H LOOKUP: leaf accounting".into());
+    }
+
+    state.slots.require_initialized(state.next_slot as usize)?;
+
+    let mut mask_terms = 0;
+
+    for eq in &state.equations {
+        let row = state.slots.materialize(eq)?;
+
+        if row.coefficients.is_empty() || row.coefficients.keys().any(|&i| i >= state.next_slot) {
+            return Err("H LOOKUP: invalid affine row".into());
+        }
+
+        mask_terms += row.coefficients.len();
+    }
+
+    println!(
+        "H_LOOKUP_ROWS equations={} slots={} mask_terms={} pending_leaf=1",
+        state.equations.len(),
+        state.next_slot,
+        mask_terms,
+    );
+
+    println!(
+        "H_LEAVES slots={} bit_slot={} next_round={}",
+        state.next_slot,
+        leaves.bit_slot,
+        state.at + 1,
+    );
+
+    println!("H_KEY_POINT={:?}", key.rho);
+    println!("H_TABLE_POINT={:?}", table.rho);
+    println!("H_ROOT_TIES_NATIVE=PASS");
+    println!("H_PRODUCT_LEVELS_NATIVE=PASS");
+    println!("H_LEAVES_NATIVE=PASS");
+
+    Ok(HeadLookup {
+        public,
+        state,
+        key,
+        table,
+        leaves,
+        theta,
+        alpha,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

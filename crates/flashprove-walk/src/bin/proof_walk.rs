@@ -2489,7 +2489,33 @@ fn run(args: &[String]) -> Result<(), String> {
 );
 
             println!("H_PUBLIC_LOOKUP_CONNECTED=PASS");
-            println!("H_LOOKUP_ROOTS=PENDING");
+
+            let head_lookup = flashprove_walk::head_lookup::reduce(
+                &proof,
+                first,
+                public_head,
+                head.next_round,
+                head.session.left(31)? as usize,
+            )?;
+
+            if head_lookup.state.at + 1 != 7246
+                || head_lookup.public.token != head.token
+                || head.session.left(31)? != 8191
+            {
+                return Err("H LOOKUP: invalid normalization handoff".into());
+            }
+
+            println!(
+                "H_LOOKUP_HANDOFF_NATIVE next_round={} slots={} equations={} token={}",
+                head_lookup.state.at + 1,
+                head_lookup.state.next_slot,
+                head_lookup.state.equations.len(),
+                head_lookup.public.token,
+            );
+
+            println!("H_LOOKUP_NATIVE=PASS");
+            println!("H_PLANE_BINDINGS=PENDING");
+            println!("H_NORMALIZATION=PENDING");
 
             println!("H_TOKEN_PROOF=PENDING");
         } else {
