@@ -1781,7 +1781,85 @@ fn run(args: &[String]) -> Result<(), String> {
 
         println!("G1_CS_GROUP3_ADMISSION_NATIVE=PASS");
         println!("A1_ENTRY_NATIVE=PASS");
-        println!("A1_ROOT_TIES=PENDING");
+
+        let context = flashprove_walk::attention_lookup::AttentionContext::reference(
+            group3.group as usize,
+            group3.next_round,
+        )?;
+
+        let mask_capacity = group3.session.left(25)? as usize;
+
+        let attention = flashprove_walk::attention_lookup::run_group(
+            &proof,
+            first,
+            &policy,
+            &scales,
+            context,
+            mask_capacity,
+        )?;
+
+        if attention.context != context
+            || attention.state.next_slot != 1335
+            || attention.state.equations.len() != 71
+            || attention.state.at + 1 != 5599
+            || attention.key.rho.len() != 22
+            || attention.table.rho.len() != 23
+        {
+            return Err("A1 LOOKUP: final handoff mismatch".into());
+        }
+
+        println!(
+    "A1_LOOKUP_HANDOFF group={} model_group={} slots={} equations={} next_round={} key_bits={} table_bits={}",
+    context.request_group(),
+    context.model_group(),
+    attention.state.next_slot,
+    attention.state.equations.len(),
+    attention.state.at + 1,
+    attention.key.rho.len(),
+    attention.table.rho.len(),
+);
+
+        let attention = attention.reduce_leaves(&proof, first)?;
+
+        if attention.lookup.context != context
+            || attention.lookup.state.next_slot != 1427
+            || attention.lookup.state.equations.len() != 72
+            || attention.lookup.state.at + 1 != 5650
+            || attention.call_points.len() != 4
+        {
+            return Err("A1 LEAVES: final handoff mismatch".into());
+        }
+
+        // No REQ has been admitted yet.
+        if group3.session.left(25)? != 8191
+            || group3
+                .session
+                .statement()
+                .checked_group(group3.group)?
+                .rows
+                .len()
+                != 1529
+        {
+            return Err("A1 LOOKUP: live session modified prematurely".into());
+        }
+
+        if lin_pending.matrix_rows() != 59392 || lin_pending.target() != weight_merge.fvp {
+            return Err("A1 LOOKUP: G1 LIN obligation lost".into());
+        }
+
+        println!(
+            "A1_LEAF_HANDOFF group={} slots={} equations={} next_round={} calls={}",
+            context.request_group(),
+            attention.lookup.state.next_slot,
+            attention.lookup.state.equations.len(),
+            attention.lookup.state.at + 1,
+            attention.call_points.len(),
+        );
+
+        println!("A1_LIVE_SESSION_PRESERVED=PASS");
+        println!("A1_LOOKUP_LEAVES_NATIVE=PASS");
+        println!("A1_SCORES=PENDING");
+
         println!("A1_REQ_EQUATION=PENDING");
 
         println!("G1_WEIGHT_LIN_DISCHARGE=PENDING");

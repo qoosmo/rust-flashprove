@@ -426,7 +426,71 @@ pub fn reconstruct(policy: &[u8], scales: &[u8], group: usize) -> Result<PublicA
     })
 }
 
+/// Reference attention segment coordinates.
+///
+/// The arithmetic schedule is identical through FOLD
+/// for A0 and A1. CS is deliberately excluded from
+/// this arithmetic coordinate transformation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttentionContext {
+    request_group: usize,
+    model_group: usize,
+    first_round: usize,
+}
+
+impl AttentionContext {
+    pub fn reference(request_group: usize, first_round: usize) -> Result<Self, &'static str> {
+        let model_group = match (request_group, first_round) {
+            (1, 1667) => 0,
+            (3, 4869) => 1,
+            _ => return Err("attention: invalid reference segment"),
+        };
+
+        Ok(Self {
+            request_group,
+            model_group,
+            first_round,
+        })
+    }
+
+    pub fn request_group(self) -> usize {
+        self.request_group
+    }
+
+    pub fn model_group(self) -> usize {
+        self.model_group
+    }
+
+    pub fn first_round(self) -> usize {
+        self.first_round
+    }
+
+    /// Convert an A0 arithmetic boundary into the
+    /// corresponding absolute boundary of this segment.
+    ///
+    /// The value can be a round number or consumed
+    /// round count, provided the caller uses the same
+    /// convention as the original A0 guard.
+    pub fn arithmetic_at(self, a0: usize) -> Result<usize, &'static str> {
+        if !(1666..=3204).contains(&a0) {
+            return Err("attention: boundary outside arithmetic segment");
+        }
+
+        a0.checked_add(self.first_round - 1667)
+            .ok_or("attention: round offset overflow")
+    }
+
+    pub fn name(self) -> &'static str {
+        match self.model_group {
+            0 => "A0",
+            1 => "A1",
+            _ => unreachable!(),
+        }
+    }
+}
+
 pub struct A0Lookup {
+    pub context: AttentionContext,
     pub public: PublicAttention,
     pub state: LookupState,
     pub key: ProductClaim,
@@ -444,11 +508,29 @@ pub fn run(
     scales: &[u8],
     first_round: usize,
 ) -> Result<A0Lookup, String> {
-    if chain.label != 0x46524d01 || first_round != 1667 {
-        return Err("A0: invalid entry boundary".into());
+    let context = AttentionContext::reference(1, first_round)?;
+
+    run_group(proof, chain, policy, scales, context, 8191)
+}
+
+/// Shared attention lookup reconstruction.
+/// The context and mask capacity are supplied by
+/// the live PSC segment.
+pub fn run_group(
+    proof: &[u8],
+    chain: &ChainWalk,
+    policy: &[u8],
+    scales: &[u8],
+    context: AttentionContext,
+    mask_capacity: usize,
+) -> Result<A0Lookup, String> {
+    if chain.label != 0x46524d01 || mask_capacity != 8191 {
+        return Err("attention: invalid chain or mask capacity".into());
     }
 
-    let public = reconstruct(policy, scales, 0)?;
+    let first_round = context.first_round();
+
+    let public = reconstruct(policy, scales, context.model_group())?;
 
     // ChainWalk indices are zero-based.
     let at = first_round - 1;
@@ -459,11 +541,12 @@ pub fn run(
 
     let padding = public.forest.padding_factor(theta, alpha)?;
 
-    println!("A0_THETA={theta:?}");
-    println!("A0_ALPHA={alpha:?}");
-    println!("A0_PADDING_FACTOR={padding:?}");
+    println!("{}_THETA={theta:?}", context.name());
+    println!("{}_ALPHA={alpha:?}", context.name());
+    println!("{}_PADDING_FACTOR={padding:?}", context.name());
 
-    let roots = crate::lookup_tie::reconstruct_root_ties(proof, chain, at + 2, 8191, 32, padding)?;
+    let roots =
+        crate::lookup_tie::reconstruct_root_ties(proof, chain, at + 2, mask_capacity, 32, padding)?;
 
     let mut state = LookupState {
         slots: roots.slots,
@@ -474,12 +557,17 @@ pub fn run(
         plane_roots: roots.plane_roots,
     };
 
-    if state.next_slot != 187 || state.equations.len() != 31 || state.plane_roots.len() != 32 {
+    if state.at != context.arithmetic_at(1761)?
+        || state.next_slot != 187
+        || state.equations.len() != 31
+        || state.plane_roots.len() != 32
+    {
         return Err("A0: root tie inventory".into());
     }
 
     println!(
-        "A0_ROOT_TIES equations={} roots={} slots={} next_round={}",
+        "{}_ROOT_TIES equations={} roots={} slots={} next_round={}",
+        context.name(),
         state.equations.len(),
         state.plane_roots.len(),
         state.next_slot,
@@ -522,12 +610,17 @@ pub fn run(
         key = level(proof, chain, &mut state, &key, &order)?;
     }
 
-    if key.rho.len() != 22 || state.next_slot != 759 || state.equations.len() != 53 {
+    if state.at != context.arithmetic_at(2081)?
+        || key.rho.len() != 22
+        || state.next_slot != 759
+        || state.equations.len() != 53
+    {
         return Err("A0: key forest accounting".into());
     }
 
     println!(
-        "A0_KEY_LEVELS levels={} slots={} equations={} next_round={}",
+        "{}_KEY_LEVELS levels={} slots={} equations={} next_round={}",
+        context.name(),
         v,
         state.next_slot,
         state.equations.len(),
@@ -540,7 +633,11 @@ pub fn run(
         table = level(proof, chain, &mut state, &table, &default_order(mu))?;
     }
 
-    if table.rho.len() != 23 || state.next_slot != 1335 || state.equations.len() != 71 {
+    if state.at != context.arithmetic_at(2396)?
+        || table.rho.len() != 23
+        || state.next_slot != 1335
+        || state.equations.len() != 71
+    {
         return Err("A0: table forest accounting".into());
     }
 
@@ -551,7 +648,8 @@ pub fn run(
     }
 
     println!(
-        "A0_TABLE_LEVELS levels={} slots={} equations={} next_round={}",
+        "{}_TABLE_LEVELS levels={} slots={} equations={} next_round={}",
+        context.name(),
         d,
         state.next_slot,
         state.equations.len(),
@@ -571,7 +669,8 @@ pub fn run(
         mask_terms += row.coefficients.len();
 
         println!(
-            "A0_FOREST_ROW index={} constant={:?} mask_terms={}",
+            "{}_FOREST_ROW index={} constant={:?} mask_terms={}",
+            context.name(),
             i,
             row.constant,
             row.coefficients.len(),
@@ -579,17 +678,19 @@ pub fn run(
     }
 
     println!(
-        "A0_FOREST_ROWS equations={} mask_terms={} slots={}",
+        "{}_FOREST_ROWS equations={} mask_terms={} slots={}",
+        context.name(),
         state.equations.len(),
         mask_terms,
         state.next_slot,
     );
 
-    println!("A0_ROOT_TIES_NATIVE=PASS");
-    println!("A0_PRODUCT_LEVELS_NATIVE=PASS");
-    println!("A0_TABLE_LEAVES=PENDING");
+    println!("{}_ROOT_TIES_NATIVE=PASS", context.name());
+    println!("{}_PRODUCT_LEVELS_NATIVE=PASS", context.name());
+    println!("{}_TABLE_LEAVES=PENDING", context.name());
 
     Ok(A0Lookup {
+        context,
         public,
         state,
         key,
@@ -826,11 +927,14 @@ pub fn attention_points(
 
 impl A0Lookup {
     pub fn reduce_leaves(mut self, proof: &[u8], chain: &ChainWalk) -> Result<A0Leaves, String> {
+        let context = self.context;
         use flashprove_iop::lookup_planes::{count_weights, real_key_count, PlaneWeights};
 
         use flashprove_iop::lookup_tables::eq_table;
 
-        if self.state.at != 2396 || self.state.next_slot != 1335 || self.state.equations.len() != 71
+        if self.state.at != self.context.arithmetic_at(2396)?
+            || self.state.next_slot != 1335
+            || self.state.equations.len() != 71
         {
             return Err("A0 LEAVES: invalid entry state".into());
         }
@@ -853,7 +957,7 @@ impl A0Lookup {
 
         if self.state.next_slot != 1427
             || self.state.equations.len() != 72
-            || self.state.at != 2447
+            || self.state.at != self.context.arithmetic_at(2447)?
             || leaves.bit_slot != 1426
         {
             return Err("A0 LEAVES: final accounting".into());
@@ -887,8 +991,11 @@ impl A0Lookup {
             shifted_table += call_weights[q] * (value + base(q as u64)? * self.theta);
 
             println!(
-                "A0_PUBLIC_MLE call={} name={} value={:?}",
-                q, call.name, value,
+                "{}_PUBLIC_MLE call={} name={} value={:?}",
+                context.name(),
+                q,
+                call.name,
+                value,
             );
         }
 
@@ -900,11 +1007,11 @@ impl A0Lookup {
 
         let leaf_array_scale = leaves.pending_leaf.array_scale * leaves_a;
 
-        println!("A0_PUBLIC_SHIFTED_TABLE={shifted_table:?}");
+        println!("{}_PUBLIC_SHIFTED_TABLE={shifted_table:?}", context.name());
 
-        println!("A0_LEAVES_A={leaves_a:?}");
+        println!("{}_LEAVES_A={leaves_a:?}", context.name());
 
-        println!("A0_LEAF_ARRAY_SCALE={leaf_array_scale:?}");
+        println!("{}_LEAF_ARRAY_SCALE={leaf_array_scale:?}", context.name());
 
         let leaf_weights = PlaneWeights::new(point, kt, ck, lm)?;
 
@@ -947,7 +1054,8 @@ impl A0Lookup {
         }
 
         println!(
-            "A0_PLANE_WEIGHTS rows={} columns={} count_rows={} real_keys={}",
+            "{}_PLANE_WEIGHTS rows={} columns={} count_rows={} real_keys={}",
+            context.name(),
             row_weights.len(),
             column_weights.len(),
             count_weights.len(),
@@ -960,7 +1068,7 @@ impl A0Lookup {
         // main attention lookup state.
         if std::env::var_os("RUSTFLASH_A0_DUMP").is_some() {
             let emit = |name: &str, j: usize, value: E| {
-                println!("A0_PUBLIC_RUST {name} {j} {value:?}");
+                println!("{}_PUBLIC_RUST {name} {j} {value:?}", context.name());
             };
 
             emit("theta", 0, self.theta);
@@ -986,7 +1094,13 @@ impl A0Lookup {
             for (y, &count) in f.public.iter().enumerate() {
                 emit("padding_count", y, base(count)?);
 
-                println!("A0_PUBLIC_RUST_TREE {} {} {}", y, f.call_of[y], count,);
+                println!(
+                    "{}_PUBLIC_RUST_TREE {} {} {}",
+                    context.name(),
+                    y,
+                    f.call_of[y],
+                    count,
+                );
             }
 
             let dt = f.dt as usize;
@@ -1003,7 +1117,7 @@ impl A0Lookup {
                 emit("leaf_point", j, value);
             }
 
-            println!("A0_PUBLIC_RUST_END");
+            println!("{}_PUBLIC_RUST_END", context.name());
         }
 
         let mut total_pieces = 0_usize;
@@ -1012,7 +1126,8 @@ impl A0Lookup {
             total_pieces += c.pieces.len();
 
             println!(
-                "A0_CALL_POINT call={} bits={} pieces={} forest_weight={:?} padding_weight={:?}",
+                "{}_CALL_POINT call={} bits={} pieces={} forest_weight={:?} padding_weight={:?}",
+                context.name(),
                 c.call,
                 c.point.len(),
                 c.pieces.len(),
@@ -1022,7 +1137,8 @@ impl A0Lookup {
 
             for p in &c.pieces {
                 println!(
-                    "A0_PIECE call={} segment={:?} layer={} head={} offset={} bits={} weight={:?}",
+                    "{}_PIECE call={} segment={:?} layer={} head={} offset={} bits={} weight={:?}",
+                    context.name(),
                     c.call,
                     p.segment,
                     p.layer,
@@ -1043,20 +1159,21 @@ impl A0Lookup {
             .require_initialized(self.state.next_slot as usize)?;
 
         println!(
-            "A0_LEAVES_COMPLETE slots={} equations={} pending_leaf=1 bit_slot={} next_round={}",
+            "{}_LEAVES_COMPLETE slots={} equations={} pending_leaf=1 bit_slot={} next_round={}",
+            context.name(),
             self.state.next_slot,
             self.state.equations.len(),
             leaves.bit_slot,
             self.state.at + 1,
         );
 
-        println!("A0_PUBLIC_MLE_DIFFERENTIAL=4/4");
-        println!("A0_PIECE_WEIGHTS=56/56");
-        println!("A0_PADDING_WEIGHT_DIFFERENTIAL=4/4");
-        println!("A0_TABLE_LEAVES_NATIVE=PASS");
-        println!("A0_MULTIPLICITY_BITS_NATIVE=PASS");
-        println!("A0_PLANE_BINDING=PENDING");
-        println!("A0_KEY_JOIN=PENDING");
+        println!("{}_PUBLIC_MLE_DIFFERENTIAL=4/4", context.name());
+        println!("{}_PIECE_WEIGHTS=56/56", context.name());
+        println!("{}_PADDING_WEIGHT_DIFFERENTIAL=4/4", context.name());
+        println!("{}_TABLE_LEAVES_NATIVE=PASS", context.name());
+        println!("{}_MULTIPLICITY_BITS_NATIVE=PASS", context.name());
+        println!("{}_PLANE_BINDING=PENDING", context.name());
+        println!("{}_KEY_JOIN=PENDING", context.name());
 
         Ok(A0Leaves {
             lookup: self,
@@ -1308,6 +1425,62 @@ mod tests {
                     base(rows[i]).unwrap(),
                 );
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod attention_context_tests {
+    use super::AttentionContext;
+
+    #[test]
+    fn a0_context_preserves_boundaries() {
+        let c = AttentionContext::reference(1, 1667).unwrap();
+
+        assert_eq!(c.request_group(), 1);
+        assert_eq!(c.model_group(), 0);
+        assert_eq!(c.first_round(), 1667);
+        assert_eq!(c.name(), "A0");
+
+        for r in 1666..=3204 {
+            assert_eq!(c.arithmetic_at(r).unwrap(), r);
+        }
+    }
+
+    #[test]
+    fn a1_context_translates_boundaries() {
+        let c = AttentionContext::reference(3, 4869).unwrap();
+
+        assert_eq!(c.request_group(), 3);
+        assert_eq!(c.model_group(), 1);
+        assert_eq!(c.first_round(), 4869);
+        assert_eq!(c.name(), "A1");
+
+        for r in 1666..=3204 {
+            assert_eq!(c.arithmetic_at(r).unwrap(), r + 3202);
+        }
+    }
+
+    #[test]
+    fn context_rejects_wrong_group() {
+        for g in [0, 2, 4, 5, usize::MAX] {
+            assert!(AttentionContext::reference(g, 4869).is_err());
+        }
+    }
+
+    #[test]
+    fn context_rejects_wrong_boundary() {
+        for (g, r) in [(1, 4869), (3, 1667), (3, 4870), (1, 0)] {
+            assert!(AttentionContext::reference(g, r).is_err());
+        }
+    }
+
+    #[test]
+    fn arithmetic_context_excludes_cs() {
+        let c = AttentionContext::reference(3, 4869).unwrap();
+
+        for r in [0, 1665, 3205, 3206, usize::MAX] {
+            assert!(c.arithmetic_at(r).is_err());
         }
     }
 }
