@@ -2461,7 +2461,35 @@ fn run(args: &[String]) -> Result<(), String> {
 
             println!("A1_CS_HEAD_ADMISSION=PASS");
             println!("HEAD_START_NATIVE=PASS");
-            println!("H_LOOKUP=PENDING");
+
+            let public_head =
+                flashprove_walk::head_lookup::reconstruct(&policy, head.token, head.vocabulary)?;
+
+            if head.next_round != 6410
+                || head.group != 4
+                || head.carrying != 29
+                || head.fresh_mask != 32
+                || head.session.left(31)? != 8191
+                || public_head.token != head.token
+                || public_head.calls.len() != 6
+                || public_head.tables.len() != 6
+            {
+                return Err("H: invalid public lookup handoff".into());
+            }
+
+            println!(
+    "H_LOOKUP_HANDOFF round={} group={} carrying={} fresh={} token={} calls={} masks_left={}",
+    head.next_round,
+    head.group,
+    head.carrying,
+    head.fresh_mask,
+    public_head.token,
+    public_head.calls.len(),
+    head.session.left(31)?,
+);
+
+            println!("H_PUBLIC_LOOKUP_CONNECTED=PASS");
+            println!("H_LOOKUP_ROOTS=PENDING");
 
             println!("H_TOKEN_PROOF=PENDING");
         } else {

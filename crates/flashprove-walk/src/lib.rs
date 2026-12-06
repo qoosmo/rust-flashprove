@@ -1179,23 +1179,23 @@ pub mod lookup_levels;
 
 pub mod lookup_leaves;
 pub mod lookup_padding_join;
-pub mod model_lines;
-pub mod model_token;
-pub mod model_stack;
-pub mod model_panels;
-pub mod model_panel_bindings;
-pub mod model_gated;
-pub mod model_semantics;
-pub mod model_weight_merge;
-pub mod model_weight_factors;
-pub mod model_weight_dense;
 pub mod model_embedding;
-pub mod model_weight_pending;
-pub mod model_smallness;
-pub mod model_smallness_forest;
-pub mod model_smallness_claims;
-pub mod model_smallness_reads;
+pub mod model_gated;
+pub mod model_lines;
+pub mod model_panel_bindings;
+pub mod model_panels;
 pub mod model_segment_batch;
+pub mod model_semantics;
+pub mod model_smallness;
+pub mod model_smallness_claims;
+pub mod model_smallness_forest;
+pub mod model_smallness_reads;
+pub mod model_stack;
+pub mod model_token;
+pub mod model_weight_dense;
+pub mod model_weight_factors;
+pub mod model_weight_merge;
+pub mod model_weight_pending;
 
 pub mod model_physical_req;
 
@@ -1220,3 +1220,4 @@ pub mod attention_endpoints;
 pub mod attention_join;
 
 pub mod attention_batch;
+pub mod head_lookup;
