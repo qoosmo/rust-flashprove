@@ -5712,6 +5712,425 @@ impl Group2CsSymbols {
     }
 }
 
+impl Group3Start {
+    fn later_a1(
+        &mut self,
+        proof: &[u8],
+        chain: &ChainWalk,
+        moment: u32,
+        seed_round: usize,
+    ) -> Result<(), String> {
+        let own: Vec<_> = self.request.request.links[3]
+            .messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.moment == moment)
+            .map(|(i, m)| (i, *m))
+            .collect();
+
+        if own.is_empty() {
+            return Err("A1 SEND: empty moment".into());
+        }
+
+        let notices: Vec<_> = own
+            .iter()
+            .map(|(_, m)| OracleNotice {
+                shape: m.shape,
+                leaf_class: m.leaf_class,
+            })
+            .collect();
+
+        let shapes: Vec<_> = notices.iter().map(|n| n.shape).collect();
+
+        let first_tree = self.book.trees();
+
+        let ids = self.session.enter_send(&mut self.book, &notices)?;
+
+        let tree_count = self.book.trees() - first_tree;
+
+        let roots = message(proof, chain, seed_round, "SEND seed", RoundKind::Seed)?;
+
+        if roots.len() != 32 * tree_count {
+            return Err("A1 SEND: root count".into());
+        }
+
+        for (i, root) in roots.chunks_exact(32).enumerate() {
+            let committed = chain
+                .roots
+                .get(first_tree + i)
+                .ok_or("A1 SEND: missing root")?;
+
+            if root != committed.as_slice() {
+                return Err("A1 SEND: wrong root identity".into());
+            }
+        }
+
+        let raw = message(
+            proof,
+            chain,
+            seed_round + 1,
+            "SEND answer",
+            RoundKind::Empty,
+        )?;
+
+        let count: usize = shapes.iter().map(|s| s.answers as usize).sum();
+
+        if raw.len() != count * 24 {
+            return Err("A1 SEND: answer count".into());
+        }
+
+        let answers = raw
+            .chunks_exact(24)
+            .map(extension)
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let (bits, samples) = send::seed_shape(self.session.statement().codes(), &shapes);
+
+        let mut draw = chain
+            .draw(seed_round as u64)
+            .ok_or("A1 SEND: missing challenge")?;
+
+        let mut seeds = Vec::new();
+
+        for _ in 0..samples {
+            let z = (0..bits)
+                .map(|_| draw.extension().map_err(|e| e.to_string()))
+                .collect::<Result<Vec<E>, String>>()?;
+
+            let beta = draw.extension_nonzero().map_err(|e| e.to_string())?;
+
+            seeds.push(SampleSeed { z, beta });
+        }
+
+        self.session.admit_send(&ids, &seeds, &answers)?;
+
+        for ((m, shape), id) in own.into_iter().zip(ids) {
+            self.session.join(self.group, id, shape.life > 0)?;
+
+            self.bindings.bind(3, m, id)?;
+
+            if shape.shape.mask_rows > 0 {
+                return Err("A1 SEND: unexpected later mask table".into());
+            }
+
+            let place = self.book.place(id).ok_or("A1 SEND: missing placement")?;
+
+            println!(
+                "A1_SEND_BINDING moment={} message={} oracle={} tree={} part={}",
+                moment, m, id, place.tree, place.part,
+            );
+        }
+
+        println!(
+            "A1_SEND_MOMENT_OK moment={} seed_round={} trees={} answers={}",
+            moment,
+            seed_round,
+            tree_count,
+            answers.len(),
+        );
+
+        Ok(())
+    }
+
+    pub fn admit_a1(
+        mut self,
+        proof: &[u8],
+        chain: &ChainWalk,
+        equation: &ReqEquation,
+    ) -> Result<Self, String> {
+        crate::model_physical_req::validate_a1_handoff(equation)?;
+
+        if self.group != 3
+            || self.next_round != 4869
+            || self.carrying != 22
+            || self.fresh_mask != 26
+        {
+            return Err("A1 REQ: invalid entry state".into());
+        }
+
+        let send_rounds: Vec<_> = chain
+            .rounds
+            .iter()
+            .filter(|r| r.round >= 4869 && r.round < 6398 && r.name == "SEND seed")
+            .map(|r| r.round)
+            .collect();
+
+        if send_rounds != [5760, 5763] {
+            return Err(format!("A1 REQ: unexpected SEND rounds {send_rounds:?}"));
+        }
+
+        let previous_rows = self
+            .session
+            .statement()
+            .checked_group(self.group)?
+            .rows
+            .len();
+
+        if previous_rows != 1529 {
+            return Err("A1 REQ: carried CS inventory".into());
+        }
+
+        let last_moment = self.request.request.links[3]
+            .messages
+            .last()
+            .ok_or("A1 REQ: missing messages")?
+            .moment;
+
+        if last_moment != 2 {
+            return Err("A1 REQ: invalid moment count".into());
+        }
+
+        self.later_a1(proof, chain, 1, 5760)?;
+        self.later_a1(proof, chain, 2, 5763)?;
+
+        self.layout
+            .validate(&self.request.request, self.session.statement().codes())?;
+
+        let expected = [
+            (3, "U3", 1, 34152, 1),
+            (3, "ZZ", 128, 61440, 2),
+            (3, "BZ", 32, 2048, 2),
+            (3, "M0", 683, 120, 0),
+            (3, "M1", 1366, 4, 0),
+            (3, "M2", 2731, 32, 0),
+            (3, "M3", 2731, 1024, 0),
+            (2, "M6", 2731, 96, 0),
+        ];
+
+        for (born, name, nr, nc, moment) in expected {
+            let a = self
+                .layout
+                .find(born, name)
+                .ok_or("A1 REQ: missing array")?;
+
+            if a.matrix.size_i != nr || a.matrix.size_c != nc {
+                return Err(format!("A1 REQ: geometry {born}/{name}"));
+            }
+
+            let m = &self.request.request.links[born].messages[a.message];
+
+            if m.moment != moment {
+                return Err("A1 REQ: wrong array moment".into());
+            }
+
+            let oracle = self
+                .bindings
+                .resolve(&self.request.request, 3, born, a.message)?;
+
+            let place = self.book.place(oracle).ok_or("A1 REQ: missing placement")?;
+
+            let group = self.session.statement().checked_group(self.group)?;
+
+            if !group.members.contains(&oracle) {
+                return Err("A1 REQ: inaccessible oracle".into());
+            }
+
+            if born == 2 && name == "M6" && oracle != 23 {
+                return Err("A1 REQ: incorrect inherited M6".into());
+            }
+
+            println!(
+                "A1_ARRAY_BOUND born={} name={} rows={} cols={} message={} oracle={} tree={} part={}",
+                born, name, nr, nc, a.message,
+                oracle, place.tree, place.part,
+            );
+        }
+
+        let masks: Vec<_> = self.request.request.links[3]
+            .messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.shape.mask_rows > 0)
+            .collect();
+
+        if masks.len() != 1 || masks[0].1.shape.mask_rows != 1 {
+            return Err("A1 REQ: mask message inventory".into());
+        }
+
+        let mask_oracle = self
+            .bindings
+            .resolve(&self.request.request, 3, 3, masks[0].0)?;
+
+        let before = self.session.left(mask_oracle)?;
+
+        if mask_oracle != 25 || before != 8191 {
+            return Err("A1 REQ: invalid mask ledger".into());
+        }
+
+        let rows_before = self
+            .session
+            .statement()
+            .checked_group(self.group)?
+            .rows
+            .len();
+
+        if rows_before != previous_rows {
+            return Err("A1 REQ: SEND changed carried rows".into());
+        }
+
+        // Invalid array: admission must be atomic.
+        let mut bad = equation.clone();
+
+        bad.terms[0].array = "__unknown_array__".into();
+
+        if self
+            .session
+            .admit_equation(
+                &self.request.request,
+                &self.layout,
+                &self.bindings,
+                3,
+                self.group,
+                &bad,
+            )
+            .is_ok()
+        {
+            return Err("A1 REQ: bad array accepted".into());
+        }
+
+        if self.session.left(mask_oracle)? != before
+            || self
+                .session
+                .statement()
+                .checked_group(self.group)?
+                .rows
+                .len()
+                != rows_before
+        {
+            return Err("A1 REQ: failed admission mutated state".into());
+        }
+
+        println!("A1_BAD_ARRAY_REJECTED=PASS");
+
+        // Historical M6 must retain born=2.
+        let mut bad = equation.clone();
+
+        let inherited = bad
+            .terms
+            .iter_mut()
+            .find(|t| t.born == 2 && t.array == "M6")
+            .ok_or("A1 REQ: missing inherited term")?;
+
+        inherited.born = 3;
+
+        if self
+            .session
+            .admit_equation(
+                &self.request.request,
+                &self.layout,
+                &self.bindings,
+                3,
+                self.group,
+                &bad,
+            )
+            .is_ok()
+        {
+            return Err("A1 REQ: wrong origin accepted".into());
+        }
+
+        if self.session.left(mask_oracle)? != before
+            || self
+                .session
+                .statement()
+                .checked_group(self.group)?
+                .rows
+                .len()
+                != rows_before
+        {
+            return Err("A1 REQ: wrong origin mutated state".into());
+        }
+
+        println!("A1_BAD_ORIGIN_REJECTED=PASS");
+
+        // Positive admission.
+        self.session.admit_equation(
+            &self.request.request,
+            &self.layout,
+            &self.bindings,
+            3,
+            self.group,
+            equation,
+        )?;
+
+        let after = self.session.left(mask_oracle)?;
+
+        if before.checked_sub(after) != Some(3076) || after != 5115 {
+            return Err("A1 REQ: mask accounting".into());
+        }
+
+        let group = self.session.statement().checked_group(self.group)?;
+
+        if group.rows.len() != rows_before + 1 {
+            return Err("A1 REQ: row count".into());
+        }
+
+        let row = group.rows.last().ok_or("A1 REQ: missing row")?;
+
+        if row.target != equation.target || row.forms.len() != equation.terms.len() {
+            return Err("A1 REQ: admitted row mismatch".into());
+        }
+
+        println!(
+            "A1_REQ_ADMITTED forms={} rows_before={} rows_after={} target={:?}",
+            row.forms.len(),
+            rows_before,
+            group.rows.len(),
+            row.target,
+        );
+
+        println!(
+            "A1_MASK_ACCOUNTING oracle={} before={} used={} after={}",
+            mask_oracle,
+            before,
+            equation.on_masks.len(),
+            after,
+        );
+
+        // A second use of the same mask prefix must reject.
+        if self
+            .session
+            .admit_equation(
+                &self.request.request,
+                &self.layout,
+                &self.bindings,
+                3,
+                self.group,
+                equation,
+            )
+            .is_ok()
+        {
+            return Err("A1 REQ: duplicate admission".into());
+        }
+
+        if self.session.left(mask_oracle)? != after
+            || self
+                .session
+                .statement()
+                .checked_group(self.group)?
+                .rows
+                .len()
+                != rows_before + 1
+        {
+            return Err("A1 REQ: duplicate mutated state".into());
+        }
+
+        println!("A1_DUPLICATE_ADMISSION_REJECTED=PASS");
+
+        if self.session.require_all_tested().is_ok() {
+            return Err("A1 REQ: untested session accepted".into());
+        }
+
+        println!("A1_UNTESTED_SESSION_REJECTED=PASS");
+
+        self.next_round = 6398;
+
+        println!("A1_REQ_ADMISSION=PASS");
+        println!("A1_REQ_DISCHARGE=PENDING");
+
+        Ok(self)
+    }
+}
+
 #[cfg(test)]
 mod cs_opening_tests {
     use super::*;

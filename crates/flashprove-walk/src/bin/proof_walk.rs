@@ -2246,7 +2246,50 @@ fn run(args: &[String]) -> Result<(), String> {
         );
 
         println!("A1_PHYSICAL_ASSEMBLY_NATIVE=PASS");
-        println!("A1_REQ_ADMISSION=PENDING");
+
+        let admitted = group3.admit_a1(&proof, first, &equation)?;
+
+        if admitted.group != 3
+            || admitted.carrying != 22
+            || admitted.fresh_mask != 26
+            || admitted.next_round != 6398
+            || admitted.session.left(25)? != 5115
+            || admitted
+                .session
+                .statement()
+                .checked_group(admitted.group)?
+                .rows
+                .len()
+                != 1530
+        {
+            return Err("A1 REQ: invalid admitted handoff".into());
+        }
+
+        if lin_pending.matrix_rows() != 59392
+            || lin_pending.target() != weight_merge.fvp
+            || weight_merge.outgoing_slot != 2004
+        {
+            return Err("A1 REQ: pending G1 LIN obligation lost".into());
+        }
+
+        println!(
+            "A1_BAT_HANDOFF group={} carrying={} fresh={} rows={} masks_left={} next_round={}",
+            admitted.group,
+            admitted.carrying,
+            admitted.fresh_mask,
+            admitted
+                .session
+                .statement()
+                .checked_group(admitted.group)?
+                .rows
+                .len(),
+            admitted.session.left(25)?,
+            admitted.next_round,
+        );
+
+        println!("A1_LIVE_REQ_ADMISSION_NATIVE=PASS");
+        println!("A1_BAT=PENDING");
+
         println!("A1_CPP_DIFFERENTIAL=PENDING");
 
         println!("A1_REQ_EQUATION=PENDING");

@@ -252,7 +252,11 @@ pub fn run(chain: &ChainWalk, mut bound: A0DigitBindings) -> Result<A0Settlement
 
     // MatrixTie already includes leadF.
     // Do not batch the result a second time.
-    for mu in 0..plan.matrices.len() {
+    if a.smallness.names.len() != plan.matrices.len() {
+        return Err("attention settlement: matrix/name inventory".into());
+    }
+
+    for (mu, name) in a.smallness.names.iter().enumerate() {
         let tie = MatrixTie::build(plan, mu, trits, chi, radix, claims.total)?;
 
         digit_cells += tie.low_weights.len();
@@ -261,7 +265,7 @@ pub fn run(chain: &ChainWalk, mut bound: A0DigitBindings) -> Result<A0Settlement
 
         println!("{}_MATRIX_TIE index={} name={} exponent={} zz_first={} digit_columns={} packed_rows={} symbol_columns={} constant={:?}", context.name(),
             mu,
-            a.smallness.names[mu],
+            name,
             tie.first_exponent,
             tie.zz_first,
             tie.low_weights.len(),
