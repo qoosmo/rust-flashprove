@@ -18,7 +18,7 @@ use crate::lookup_public::PlacedCall;
 use crate::model_stack::StackState;
 use crate::model_token::TokenState;
 use crate::model_weight_factors::{fr, IndexedClaim, ProjectionClaims};
-use crate::model_weight_merge::WeightMerge;
+use crate::model_weight_merge::{MergeView, WeightMerge};
 
 fn signed(n: i64) -> E {
     let v = E::from_base(Fp::from_canonical(n.unsigned_abs()).unwrap());
@@ -333,8 +333,38 @@ pub struct DenseInputs<'a> {
     pub merge: &'a WeightMerge,
 }
 
+pub struct GroupDenseInputs<'a> {
+    pub policy: &'a [u8],
+    pub placed: &'a [PlacedCall],
+    pub join: &'a JoinGeometry,
+    pub scales: &'a LayerScales,
+    pub tokens: &'a TokenState,
+    pub stack: &'a StackState,
+    pub merge: MergeView<'a>,
+    pub model_group: usize,
+}
+
 pub fn run(inputs: DenseInputs<'_>, projection: &mut ProjectionClaims) -> Result<(), String> {
-    let DenseInputs {
+    run_group(
+        GroupDenseInputs {
+            policy: inputs.policy,
+            placed: inputs.placed,
+            join: inputs.join,
+            scales: inputs.scales,
+            tokens: inputs.tokens,
+            stack: inputs.stack,
+            merge: inputs.merge.view(),
+            model_group: 0,
+        },
+        projection,
+    )
+}
+
+pub fn run_group(
+    inputs: GroupDenseInputs<'_>,
+    projection: &mut ProjectionClaims,
+) -> Result<(), String> {
+    let GroupDenseInputs {
         policy,
         placed,
         join,
@@ -342,11 +372,20 @@ pub fn run(inputs: DenseInputs<'_>, projection: &mut ProjectionClaims) -> Result
         tokens,
         stack,
         merge,
+        model_group,
     } = inputs;
 
+    merge.validate_group(model_group)?;
+
+    let has_embedding = model_group == 0;
+    let total_claims = 32 + usize::from(has_embedding);
+    let layer_base = 4 * model_group;
+
+    let expected_missing: Vec<usize> = (28..total_claims).collect();
+
     if projection.claims.len() != 28
-        || projection.missing != [28, 29, 30, 31, 32]
-        || merge.coefficients.len() != 33
+        || projection.missing != expected_missing
+        || merge.coefficients.len() != total_claims
         || tokens.tt.point.len() != 6
     {
         return Err("DENSE: initial claim geometry".into());
@@ -361,7 +400,9 @@ pub fn run(inputs: DenseInputs<'_>, projection: &mut ProjectionClaims) -> Result
     let mut new_claims = Vec::new();
 
     for lam in 0..4 {
-        let enabled = scales.kl(lam, 12)? != 0;
+        let global_layer = layer_base + lam;
+
+        let enabled = scales.kl(global_layer, 12)? != 0;
 
         let k = kap(&rope, enabled, &et, &lfc)?;
 
@@ -375,7 +416,7 @@ pub fn run(inputs: DenseInputs<'_>, projection: &mut ProjectionClaims) -> Result
             }
         }
 
-        let ui = projection.layout.unit(0, lam as u32)?;
+        let ui = projection.layout.unit(0, global_layer as u32)?;
 
         let u = &projection.layout.units[ui];
 
@@ -396,7 +437,29 @@ pub fn run(inputs: DenseInputs<'_>, projection: &mut ProjectionClaims) -> Result
 
         let index = 28 + lam;
 
-        let reduced = claim.reduce(&projection.layout, &merge.rm, merge.coefficients[index])?;
+        if u.layer as usize != global_layer || u.x != 0 {
+            return Err("ROPE: incorrect global QK unit".into());
+        }
+
+        println!(
+            "FF_WEIGHT_UNIT model_group={} index={} local_layer={} global_layer={} unit={} x=0 first={} rows={}",
+            model_group,
+            index,
+            lam,
+            global_layer,
+            ui,
+            u.off,
+            u.rows,
+        );
+
+        println!(
+            "FF_ROPE_LAYER model_group={} global_layer={} enabled={}",
+            model_group,
+            global_layer,
+            usize::from(enabled),
+        );
+
+        let reduced = claim.reduce(&projection.layout, merge.rm, merge.coefficients[index])?;
 
         reduced.accumulate(&projection.layout, &mut projection.gamma)?;
 
@@ -415,11 +478,16 @@ pub fn run(inputs: DenseInputs<'_>, projection: &mut ProjectionClaims) -> Result
     }
 
     projection.claims.extend(new_claims);
-    projection.missing = vec![32];
+    projection.missing = if has_embedding { vec![32] } else { Vec::new() };
+
+    projection.claims.sort_by_key(|c| c.index);
 
     let nonzero = projection.gamma.iter().filter(|&&x| x != E::ZERO).count();
 
-    println!("MODEL_QK_FACTORS_OK claims=4 total_constructed=32 pending=1");
+    println!(
+        "MODEL_QK_FACTORS_OK claims=4 total_constructed=32 pending={}",
+        projection.missing.len(),
+    );
 
     println!(
         "MODEL_GAMMA_QK rows={} nonzero={} claims=32",
@@ -427,7 +495,16 @@ pub fn run(inputs: DenseInputs<'_>, projection: &mut ProjectionClaims) -> Result
         nonzero
     );
 
-    println!("MODEL_GAMMA_SCOPE=PARTIAL_EMBEDDING_PENDING_ROPE_DIGEST_MATCHED");
+    println!(
+        "FF_QK_FACTORS model_group={} constructed={} pending={} rows={} nonzero={}",
+        model_group,
+        projection.claims.len(),
+        projection.missing.len(),
+        projection.gamma.len(),
+        nonzero,
+    );
+
+    println!("MODEL_GAMMA_SCOPE=ROPE_DIGEST_MATCHED");
 
     Ok(())
 }

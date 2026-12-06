@@ -954,7 +954,131 @@ fn run(args: &[String]) -> Result<(), String> {
         println!("G1_WEIGHT_EMBEDDING_ABSENT=PASS");
         println!("G1_WEIGHT_OUTGOING_MASK_FREE=PASS");
         println!("G1_WEIGHT_MERGE_NATIVE=PASS");
-        println!("G1_WEIGHT_FACTORS=PENDING");
+
+        let merge_view = weight_merge.view();
+
+        let mut weight_factors = flashprove_walk::model_weight_factors::run_group(
+            &policy,
+            &lookup.placed,
+            &join,
+            &panels,
+            &stack,
+            merge_view,
+            model_group,
+        )?;
+
+        if weight_factors.claims.len() != 28
+            || weight_factors.missing != [28, 29, 30, 31]
+            || weight_factors.layout.lk != merge_view.rm.len()
+        {
+            return Err("G1 WEIGHT: projection inventory".into());
+        }
+
+        flashprove_walk::model_weight_dense::run_group(
+            flashprove_walk::model_weight_dense::GroupDenseInputs {
+                policy: &policy,
+                placed: &lookup.placed,
+                join: &join,
+                scales: &layer_scales,
+                tokens: &tokens,
+                stack: &stack,
+                merge: merge_view,
+                model_group,
+            },
+            &mut weight_factors,
+        )?;
+
+        if weight_factors.claims.len() != 32
+            || !weight_factors.missing.is_empty()
+            || weight_factors.gamma.len() != 59392
+        {
+            return Err("G1 WEIGHT: incomplete factor inventory".into());
+        }
+
+        // Recompute gamma independently from the
+        // complete ordered claim list.
+        let mut recomputed = vec![flashprove_field::Ext3::ZERO; weight_factors.layout.rows];
+
+        for (i, claim) in weight_factors.claims.iter().enumerate() {
+            if claim.index != i || claim.slot != merge_view.claim_slots[i] {
+                return Err("G1 WEIGHT: claim order".into());
+            }
+
+            let unit = &weight_factors.layout.units[claim.claim.unit];
+
+            if unit.x == 12 || !(4..8).contains(&unit.layer) {
+                return Err("G1 WEIGHT: foreign weight unit".into());
+            }
+
+            claim
+                .claim
+                .reduce(
+                    &weight_factors.layout,
+                    merge_view.rm,
+                    merge_view.coefficients[i],
+                )?
+                .accumulate(&weight_factors.layout, &mut recomputed)?;
+        }
+
+        if recomputed != weight_factors.gamma {
+            return Err("G1 WEIGHT: gamma recomputation mismatch".into());
+        }
+
+        println!("G1_WEIGHT_GAMMA_RECOMPUTED=PASS");
+
+        let lin_pending = flashprove_walk::model_weight_pending::build_group(
+            &weight_factors,
+            merge_view,
+            model_group,
+        )?;
+
+        if lin_pending.matrix_rows() != 59392
+            || lin_pending.psi().len() != 11
+            || lin_pending.beta() != weight_merge.beta
+            || lin_pending.target() != weight_merge.fvp
+            || lookup.state.at + 1 != 4191
+            || lookup.state.next_slot != 2005
+        {
+            return Err("G1 LIN: pending handoff mismatch".into());
+        }
+
+        // Negative geometry tests. Neither may
+        // allocate an embedding claim or reinterpret
+        // the G1 result as a G0 merge.
+        if merge_view.validate_group(0).is_ok() || merge_view.validate_group(2).is_ok() {
+            return Err("G1 WEIGHT: incorrect group accepted".into());
+        }
+
+        if flashprove_walk::model_weight_pending::build_group(&weight_factors, merge_view, 0)
+            .is_ok()
+        {
+            return Err("G1 WEIGHT: embedding reinterpretation accepted".into());
+        }
+
+        println!("G1_WEIGHT_BAD_GROUP_REJECTED=PASS");
+
+        println!(
+    "G1_WEIGHT_HANDOFF claims={} pending={} rows={} columns={} first={} last={} external_slot={} next_round={}",
+    weight_factors.claims.len(),
+    weight_factors.missing.len(),
+    lin_pending.matrix_rows(),
+    1_u64 << lin_pending.psi().len(),
+    lin_pending.first(),
+    lin_pending.last(),
+    weight_merge.outgoing_slot,
+    lookup.state.at + 1,
+);
+
+        println!(
+            "G1_WEIGHT_TARGET fvp={:?} beta={:?}",
+            lin_pending.target(),
+            lin_pending.beta(),
+        );
+
+        println!("G1_WEIGHT_FACTORS_NATIVE=PASS");
+        println!("G1_WEIGHT_PENDING_NATIVE=PASS");
+        println!("G1_WEIGHT_LIN_DISCHARGE=PENDING");
+        println!("G1_SMALLNESS=PENDING");
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {

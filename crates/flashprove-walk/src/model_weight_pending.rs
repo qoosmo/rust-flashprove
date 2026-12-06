@@ -9,7 +9,7 @@
 use flashprove_field::Ext3 as E;
 
 use crate::model_weight_factors::ProjectionClaims;
-use crate::model_weight_merge::WeightMerge;
+use crate::model_weight_merge::{MergeView, WeightMerge};
 
 #[derive(Debug, Clone)]
 pub struct PendingWeight {
@@ -125,12 +125,26 @@ impl PendingWeight {
 }
 
 pub fn build(projection: &ProjectionClaims, merge: &WeightMerge) -> Result<PendingWeight, String> {
+    build_group(projection, merge.view(), 0)
+}
+
+/// Construct the complete pending functional
+/// while leaving the external mask unallocated.
+pub fn build_group(
+    projection: &ProjectionClaims,
+    merge: MergeView<'_>,
+    model_group: usize,
+) -> Result<PendingWeight, String> {
+    merge.validate_group(model_group)?;
+
+    let total_claims = 32 + usize::from(model_group == 0);
+
     let layout = &projection.layout;
 
     if !projection.missing.is_empty()
-        || projection.claims.len() != 33
-        || merge.claim_slots.len() != 33
-        || merge.coefficients.len() != 33
+        || projection.claims.len() != total_claims
+        || merge.claim_slots.len() != total_claims
+        || merge.coefficients.len() != total_claims
         || projection.gamma.len() != layout.rows
         || merge.rm.len() != layout.lk
     {
@@ -156,6 +170,10 @@ pub fn build(projection: &ProjectionClaims, merge: &WeightMerge) -> Result<Pendi
             .get(c.claim.unit)
             .ok_or("WEIGHT_PENDING: unit bounds")?;
 
+        if model_group == 1 && (unit.x == 12 || !(4..8).contains(&unit.layer)) {
+            return Err("WEIGHT_PENDING: foreign model unit".into());
+        }
+
         let end = unit
             .off
             .checked_add(unit.rows)
@@ -169,7 +187,7 @@ pub fn build(projection: &ProjectionClaims, merge: &WeightMerge) -> Result<Pendi
         &projection.gamma,
         first,
         last,
-        &merge.rm,
+        merge.rm,
         merge.beta,
         merge.fvp,
     )?;
@@ -211,7 +229,8 @@ pub fn build(projection: &ProjectionClaims, merge: &WeightMerge) -> Result<Pendi
     );
 
     println!(
-        "MODEL_WEIGHT_PENDING_OK claims=33 matrix_rows={} row_bits={} column_bits={} nonzero={}",
+        "MODEL_WEIGHT_PENDING_OK claims={} matrix_rows={} row_bits={} column_bits={} nonzero={}",
+        total_claims,
         pending.matrix_rows(),
         pending.row_bits(),
         pending.psi().len(),
@@ -220,6 +239,18 @@ pub fn build(projection: &ProjectionClaims, merge: &WeightMerge) -> Result<Pendi
 
     println!(
         "MODEL_WEIGHT_PENDING_SCOPE=FUNCTIONAL_CONSTRUCTED_LIN_LEDGER_AND_AUTHENTICATION_PENDING"
+    );
+
+    println!(
+        "FF_WEIGHT_PENDING model_group={} claims={} first={} last={} matrix_rows={} columns={} nonzero={} external_slot={}",
+        model_group,
+        total_claims,
+        pending.first(),
+        pending.last(),
+        pending.matrix_rows(),
+        1_u64 << pending.psi().len(),
+        nonzero,
+        merge.outgoing_slot,
     );
 
     Ok(pending)

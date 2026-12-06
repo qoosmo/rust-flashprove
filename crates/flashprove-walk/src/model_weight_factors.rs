@@ -17,7 +17,7 @@ use flashprove_iop::weight_layout::{Claim, Class, Factor, Group, Layout, Shape};
 use crate::lookup_public::PlacedCall;
 use crate::model_panels::PanelResult;
 use crate::model_stack::StackState;
-use crate::model_weight_merge::WeightMerge;
+use crate::model_weight_merge::{MergeView, WeightMerge};
 
 fn eq_low(p: &[E], i: usize) -> E {
     p.iter().enumerate().fold(E::ONE, |v, (j, &x)| {
@@ -168,11 +168,29 @@ pub fn run(
     stack: &StackState,
     merge: &WeightMerge,
 ) -> Result<ProjectionClaims, String> {
+    run_group(policy, placed, join, panels, stack, merge.view(), 0)
+}
+
+pub fn run_group(
+    policy: &[u8],
+    placed: &[PlacedCall],
+    join: &JoinGeometry,
+    panels: &PanelResult,
+    stack: &StackState,
+    merge: MergeView<'_>,
+    model_group: usize,
+) -> Result<ProjectionClaims, String> {
+    merge.validate_group(model_group)?;
+
+    let has_embedding = model_group == 0;
+    let total_claims = 32 + usize::from(has_embedding);
+    let layer_base = 4 * model_group;
+
     let lay = reference_layout(policy)?;
 
     if merge.rm.len() != lay.lk
-        || merge.claim_slots.len() != 33
-        || merge.coefficients.len() != 33
+        || merge.claim_slots.len() != total_claims
+        || merge.coefficients.len() != total_claims
         || stack.point.len() != 15
     {
         return Err("FACTORS: merge geometry".into());
@@ -249,9 +267,26 @@ pub fn run(
                 }
             };
 
-            let ui = lay.unit(x, lam as u32)?;
+            let global_layer = layer_base + lam;
+            let ui = lay.unit(x, global_layer as u32)?;
 
             let u = &lay.units[ui];
+
+            if u.layer as usize != global_layer {
+                return Err("FACTORS: incorrect global layer".into());
+            }
+
+            println!(
+                "FF_WEIGHT_UNIT model_group={} index={} local_layer={} global_layer={} unit={} x={} first={} rows={}",
+                model_group,
+                index,
+                lam,
+                global_layer,
+                ui,
+                x,
+                u.off,
+                u.rows,
+            );
 
             let wk = p.wy;
 
@@ -300,13 +335,17 @@ pub fn run(
         }
     }
 
-    // Embedding is always the last claim.
-    missing.push(32);
+    // Embedding belongs only to G0.
+    if has_embedding {
+        missing.push(32);
+    }
 
     claims.sort_by_key(|c| c.index);
     missing.sort_unstable();
 
-    if claims.len() != 28 || missing != [28, 29, 30, 31, 32] {
+    let expected_missing: Vec<usize> = (28..total_claims).collect();
+
+    if claims.len() != 28 || missing != expected_missing {
         return Err(format!(
             "FACTORS: claim inventory actual={} missing={missing:?}",
             claims.len()
@@ -319,7 +358,7 @@ pub fn run(
         }
     }
 
-    if indices.len() != 33 {
+    if indices.len() != total_claims {
         return Err("FACTORS: incomplete claim partition".into());
     }
 
@@ -328,7 +367,7 @@ pub fn run(
     for c in &claims {
         let reduced = c
             .claim
-            .reduce(&lay, &merge.rm, merge.coefficients[c.index])?;
+            .reduce(&lay, merge.rm, merge.coefficients[c.index])?;
 
         println!(
             "MODEL_WEIGHT_REDUCED index={} unit={} ka={:?}",
@@ -344,7 +383,11 @@ pub fn run(
         return Err("FACTORS: empty gamma".into());
     }
 
-    println!("MODEL_WEIGHT_FACTORS_OK constructed=28 pending=5 total=33");
+    println!(
+        "MODEL_WEIGHT_FACTORS_OK constructed=28 pending={} total={}",
+        missing.len(),
+        total_claims,
+    );
 
     println!("MODEL_WEIGHT_PENDING_INDICES={missing:?}");
 
@@ -354,7 +397,18 @@ pub fn run(
         nonzero
     );
 
-    println!("MODEL_GAMMA_SCOPE=PARTIAL_QK_AND_EMBEDDING_PENDING");
+    println!(
+        "FF_PROJECTION_FACTORS model_group={} layer_base={} constructed={} pending={} total={} rows={} nonzero={}",
+        model_group,
+        layer_base,
+        claims.len(),
+        missing.len(),
+        total_claims,
+        gamma.len(),
+        nonzero,
+    );
+
+    println!("MODEL_GAMMA_SCOPE=PARTIAL_WEIGHT_FACTORS_PENDING");
 
     Ok(ProjectionClaims {
         layout: lay,

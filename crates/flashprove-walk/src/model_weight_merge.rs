@@ -377,6 +377,90 @@ pub fn run_without_embedding(
     merge_core(proof, chain, state, claim_slots, rho)
 }
 
+/// Common read-only interface for the
+/// embedding and non-embedding merges.
+#[derive(Clone, Copy)]
+pub struct MergeView<'a> {
+    pub claim_slots: &'a [u32],
+    pub coefficients: &'a [E],
+    pub rm: &'a [E],
+    pub fvp: E,
+    pub beta: E,
+    pub outgoing_slot: u32,
+    pub embedding_slot: Option<u32>,
+    pub row: &'a Affine,
+}
+
+impl WeightMerge {
+    pub fn view(&self) -> MergeView<'_> {
+        MergeView {
+            claim_slots: &self.claim_slots,
+            coefficients: &self.coefficients,
+            rm: &self.rm,
+            fvp: self.fvp,
+            beta: self.beta,
+            outgoing_slot: self.outgoing_slot,
+            embedding_slot: Some(self.embedding_slot),
+            row: &self.row,
+        }
+    }
+}
+
+impl MergeCore {
+    pub fn view(&self) -> MergeView<'_> {
+        MergeView {
+            claim_slots: &self.claim_slots,
+            coefficients: &self.coefficients,
+            rm: &self.rm,
+            fvp: self.fvp,
+            beta: self.beta,
+            outgoing_slot: self.outgoing_slot,
+            embedding_slot: None,
+            row: &self.row,
+        }
+    }
+}
+
+impl MergeView<'_> {
+    pub fn validate_group(&self, group: usize) -> Result<(), String> {
+        if group >= 2 {
+            return Err("MERGE_VIEW: unsupported group".into());
+        }
+
+        let has_embedding = group == 0;
+        let expected = 32 + usize::from(has_embedding);
+
+        if self.claim_slots.len() != expected
+            || self.coefficients.len() != expected
+            || self.rm.len() != 11
+            || self.beta == E::ZERO
+            || self.embedding_slot.is_some() != has_embedding
+        {
+            return Err("MERGE_VIEW: invalid geometry".into());
+        }
+
+        for (i, &slot) in self.claim_slots[..32].iter().enumerate() {
+            if slot != 1870 + i as u32 {
+                return Err("MERGE_VIEW: ordinary slot order".into());
+            }
+        }
+
+        if let Some(slot) = self.embedding_slot {
+            if slot != 1980 || self.claim_slots[32] != slot {
+                return Err("MERGE_VIEW: embedding slot order".into());
+            }
+        }
+
+        if self.outgoing_slot != if has_embedding { 2005 } else { 2004 }
+            || self.row.slots.contains_key(&self.outgoing_slot)
+        {
+            return Err("MERGE_VIEW: invalid outgoing slot".into());
+        }
+
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
