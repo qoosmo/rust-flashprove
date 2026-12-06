@@ -2614,7 +2614,7 @@ fn run(args: &[String]) -> Result<(), String> {
             }
 
             println!("H_FUNCTIONAL_ALL_CONNECTED=PASS");
-            println!("H_ACCEPTANCE_POLICY_EQUATIONS=PENDING");
+
             println!("H_OUTPUT_WEIGHT_CLAIM=PENDING");
 
             println!("H_SETTLEMENT=PENDING");
@@ -2637,6 +2637,15 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("H_LEDGER_ENDPOINTS_NATIVE=PASS");
             println!("H_LEDGER_CARRIES_NATIVE=PASS");
             println!("H_LEDGER_LINES_NATIVE=PASS");
+
+            let head_policy = head_ledger.bind_policy(&policy)?;
+
+            if head_policy.equations.len() != 4 || head.session.left(31)? != 8191 {
+                return Err("H POLICY: invalid handoff".into());
+            }
+
+            println!("H_POLICY_CONNECTED=PASS");
+            println!("H_LOOKUP_LINES=PENDING");
             println!("H_LOGIT_ENDPOINT_BINDING=PENDING");
 
             println!("H_NORM_ENDPOINT_BINDINGS=PENDING");

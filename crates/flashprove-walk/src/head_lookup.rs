@@ -2625,9 +2625,224 @@ impl HeadEndpointBindings {
     }
 }
 
+/// Four acceptance-policy equations.
+/// These are outstanding claims, not a verdict.
+pub struct HeadPolicyBindings {
+    pub ledger: HeadLedgerBindings,
+    pub equations: Vec<(&'static str, U3Equation)>,
+}
+
+/// LEDG from vf_norm_digit_rows.h.
+/// c, b, u, k, z, zs.
+const HEAD_GAPS: [(u64, u32); 6] = [(0, 5), (5, 1), (6, 5), (11, 5), (16, 2), (18, 3)];
+
+fn head_gap(first: u64, number: usize, wsum: E) -> Result<U3Equation, String> {
+    if !matches!(first, 6400 | 6528) {
+        return Err("H POLICY: gap table".into());
+    }
+
+    let &(offset, n) = HEAD_GAPS.get(number).ok_or("H POLICY: gap number")?;
+
+    let mut a = head_constant(E::ZERO);
+
+    for j in 0..n {
+        let scale = head_base(1_u64 << (8 * j));
+
+        a.add_entry(first + 99 + offset + j as u64, scale);
+
+        a.hidden.constant += head_base(128) * wsum * scale;
+    }
+
+    Ok(a)
+}
+
+fn head_policy_words(policy: &[u8]) -> Result<(u64, u64, u64, u64), String> {
+    let text = std::str::from_utf8(policy).map_err(|_| "H POLICY: encoding")?;
+
+    let read = |name: &str| -> Result<u64, String> {
+        let mut values = text.lines().filter_map(|l| {
+            let mut w = l.split_whitespace();
+
+            if w.next() == Some(name) {
+                Some(w.collect::<Vec<_>>())
+            } else {
+                None
+            }
+        });
+
+        let v = values
+            .next()
+            .ok_or_else(|| format!("H POLICY: missing {name}"))?;
+
+        if v.len() != 1 || values.next().is_some() {
+            return Err(format!("H POLICY: malformed {name}"));
+        }
+
+        v[0].parse::<u64>()
+            .map_err(|_| format!("H POLICY: invalid {name}"))
+    };
+
+    let clip = read("C")?;
+    let theta = read("theta")?;
+    let cap = read("cap")?;
+    let f = read("F")?;
+
+    if theta > clip || cap > 64 || clip >= 1_u64 << 40 || f != 24 {
+        return Err("H POLICY: unsupported bounds".into());
+    }
+
+    Ok((clip, theta, cap, f))
+}
+
+impl HeadLedgerBindings {
+    pub fn bind_policy(self, policy: &[u8]) -> Result<HeadPolicyBindings, String> {
+        let covered = &self.endpoints.covered;
+        let norm = &covered.functional.bindings.digits.small.norm;
+        let state = &norm.planes.lookup.state;
+        let g = &norm.planes.lookup.public.geometry;
+
+        if state.at + 1 != 7968
+            || state.next_slot != 2854
+            || self.equations.len() != 22
+            || self.endpoints.equations.len() != 4
+            || g.channels != 512
+            || g.jv != 512
+            || g.vocabulary != 512
+        {
+            return Err("H POLICY: invalid entry".into());
+        }
+
+        let (clip, theta, cap, f) = head_policy_words(policy)?;
+
+        let count = covered.coverage.count as u64;
+        let r = head_base(count);
+        let erc = covered.erc;
+
+        let mut equations = Vec::new();
+
+        // B2: c + C*b + u - theta*hRC.
+        let mut b2 = head_gap(6528, 0, r)?;
+
+        b2.add_scaled(&head_gap(6528, 1, r)?, head_base(clip));
+
+        b2.add_scaled(&head_gap(6528, 2, r)?, E::ONE);
+
+        b2.hidden.constant -= r * head_base(theta);
+
+        equations.push(("policy-B2", b2));
+
+        // B3: b + z - cap.
+        let mut b3 = head_gap(6528, 1, r)?;
+
+        b3.add_scaled(&head_gap(6528, 4, r)?, E::ONE);
+
+        b3.hidden.constant -= head_base(if count == 0 { 0 } else { cap });
+
+        equations.push(("policy-B3", b3));
+
+        // B4: c + k - C, projected by phiC.
+        let mut b4 = head_gap(6400, 0, erc)?;
+
+        b4.add_scaled(&head_gap(6400, 3, erc)?, E::ONE);
+
+        b4.hidden.constant -= erc * head_base(clip);
+
+        equations.push(("policy-B4", b4));
+
+        // Z: zs + sum_v ex_v - 2^F.
+        // oE = 4*d + 3*JV.
+        let mut z = head_gap(6400, 5, erc)?;
+
+        let off_e = 128 * ((1_u64 << 24) - 1) / 255 + 1;
+        let oe = 4 * g.channels + 3 * g.jv;
+
+        z.hidden.constant +=
+            erc * (head_base(off_e) * head_base(g.jv) - head_base((g.jv - g.vocabulary + 1) << f));
+
+        for l in 0..3_u64 {
+            let scale = head_base(1_u64 << (8 * l));
+
+            for xh in 0..g.jv / 4 {
+                let j = 1280 + (oe + l * g.jv) / 4 + xh;
+
+                if !(1280..2560).contains(&j) {
+                    return Err("H POLICY: exponential table bounds".into());
+                }
+
+                z.add_entry(j, scale);
+            }
+        }
+
+        equations.push(("policy-Z", z));
+
+        let expected = [11, 3, 10, 387];
+
+        for ((name, a), n) in equations.iter().zip(expected) {
+            let m = a.materialize_masks(&state.slots)?;
+
+            if !m.coefficients.is_empty() || a.entries.len() != n {
+                return Err(format!("H POLICY: invalid equation {name}"));
+            }
+
+            for (&j, &v) in &a.entries {
+                println!("H_POLICY_U3 name={} index={} value={:?}", name, j, v,);
+            }
+
+            println!(
+                "H_POLICY_EQUATION name={} entries={} masks={} constant={:?}",
+                name,
+                a.entries.len(),
+                m.coefficients.len(),
+                m.constant,
+            );
+        }
+
+        println!(
+            "H_POLICY_PARAMETERS clip={} theta={} cap={} f={} cost_count={}",
+            clip, theta, cap, f, count,
+        );
+
+        println!("H_POLICY_INVENTORY equations=4 coefficients=411");
+
+        println!("H_POLICY_EQUATIONS_NATIVE=PASS");
+
+        Ok(HeadPolicyBindings {
+            ledger: self,
+            equations,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn head_policy_gap_exact() {
+        let a = head_gap(6400, 5, head_base(3)).unwrap();
+
+        assert_eq!(a.entries.len(), 3);
+        assert_eq!(a.entries[&6517], E::ONE);
+        assert_eq!(a.entries[&6518], head_base(256));
+        assert_eq!(a.entries[&6519], head_base(65536));
+
+        assert_eq!(a.hidden.constant, head_base(3 * 128 * (1 + 256 + 65536)),);
+
+        assert!(head_gap(6401, 5, E::ONE).is_err());
+        assert!(head_gap(6400, 6, E::ONE).is_err());
+    }
+
+    #[test]
+    fn head_policy_bounds() {
+        assert_eq!(
+            head_policy_words(b"C 256\ntheta 256\ncap 0\nF 24\n").unwrap(),
+            (256, 256, 0, 24),
+        );
+
+        assert!(head_policy_words(b"C 256\ntheta 257\ncap 0\nF 24\n").is_err());
+
+        assert!(head_policy_words(b"C 256\ntheta 256\ncap 65\nF 24\n").is_err());
+    }
 
     #[test]
     fn head_ledger_row_indices() {
