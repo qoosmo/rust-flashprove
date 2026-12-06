@@ -8835,3 +8835,386 @@ impl HeadBat {
         })
     }
 }
+
+/// First final-IOPP localization of the H relation.
+pub struct HeadLocSymbols {
+    pub folded: HeadFold,
+    pub draws: Vec<u64>,
+    pub symbols: Vec<Vec<E>>,
+    pub seed_round: usize,
+    pub loc_round: usize,
+}
+
+impl HeadFold {
+    pub fn read_head_loc_symbols(
+        self,
+        proof: &[u8],
+        chain: &ChainWalk,
+    ) -> Result<HeadLocSymbols, String> {
+        use flashprove_iop::fold;
+
+        let folded = self;
+
+        let seed_round = folded.next_round;
+        let loc_round = seed_round + 1;
+
+        if seed_round != 7994
+            || loc_round != 7995
+        {
+            return Err(
+                "H LOC: invalid boundary".into()
+            );
+        }
+
+        let seed = message(
+            proof,
+            chain,
+            seed_round,
+            "SEND seed",
+            RoundKind::Seed,
+        )?;
+
+        if seed.len() != 32 {
+            return Err(
+                "H LOC: commitment length".into()
+            );
+        }
+
+        let loc = chain.rounds
+            .get(loc_round - 1)
+            .ok_or("H LOC: missing round")?;
+
+        if loc.round != loc_round as u64
+            || loc.name != "LOC"
+            || loc.message_bytes != 24
+        {
+            return Err(
+                "H LOC: invalid transcript record".into()
+            );
+        }
+
+        let st = folded.session.statement();
+        let layout = &folded.single.layout;
+
+        if layout.k != 8
+            || layout.h != 0
+            || folded.single.gamma.len() != 8
+            || folded.single.kept_rows != 0
+            || !folded.single.kept.is_empty()
+            || folded.single.masks != 2
+            || folded.single.fresh != 32
+        {
+            return Err(
+                "H LOC: folded input geometry".into()
+            );
+        }
+
+        if layout.members != [29,30,31,33,34]
+            || layout.kept.iter().any(|&v| v)
+        {
+            return Err(
+                "H LOC: incorrect old members".into()
+            );
+        }
+
+        let mut trees =
+            std::collections::BTreeSet::new();
+
+        for &id in layout.members.iter()
+            .chain(std::iter::once(
+                &folded.single.fresh
+            ))
+        {
+            let place = folded.book.place(id)
+                .ok_or("H LOC: missing placement")?;
+
+            trees.insert(place.tree);
+        }
+
+        if trees.iter().copied()
+            .collect::<Vec<_>>() != [13,14,15]
+        {
+            return Err(
+                "H LOC: unexpected old trees".into()
+            );
+        }
+
+        let records: Vec<_> = chain.openings.iter()
+            .filter(|o| {
+                o.after_round == loc_round as u64
+            })
+            .collect();
+
+        if records.len() != trees.len() {
+            return Err(
+                "H LOC: opening inventory".into()
+            );
+        }
+
+        let opened_trees:
+            std::collections::BTreeSet<_> =
+            records.iter()
+                .map(|o| o.tree)
+                .collect();
+
+        if opened_trees != trees {
+            return Err(
+                "H LOC: opening tree identities".into()
+            );
+        }
+
+        let draws = records.first()
+            .ok_or("H LOC: missing openings")?
+            .draw_list.clone();
+
+        if draws.is_empty() {
+            return Err(
+                "H LOC: missing sampled positions".into()
+            );
+        }
+
+        let code = st.codes().base[
+            folded.single.code as usize
+        ];
+
+        if draws.iter().any(
+            |&x| x >= (1_u64 << code.log_n)
+        ) {
+            return Err(
+                "H LOC: position outside domain".into()
+            );
+        }
+
+        let mut distinct = draws.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+
+        for rec in &records {
+            if rec.draw_list != draws
+                || rec.draws != draws.len()
+                || rec.list != distinct
+            {
+                return Err(
+                    "H LOC: inconsistent position lists".into()
+                );
+            }
+
+            println!(
+                "H_LOC_TREE tree={} width={} draws={} distinct={}",
+                rec.tree,
+                rec.width,
+                draws.len(),
+                distinct.len(),
+            );
+        }
+
+        let mut symbols =
+            Vec::with_capacity(draws.len());
+
+        for (i,&x) in draws.iter().enumerate() {
+            let mut main =
+                vec![E::ZERO; 1 << layout.k];
+
+            let mut mask =
+                vec![E::ZERO; 1 << layout.h];
+
+            let mut used_main =
+                vec![false; main.len()];
+
+            let mut used_mask =
+                vec![false; mask.len()];
+
+            for (w,&o) in layout.members
+                .iter().enumerate()
+            {
+                let (m,z) = cs_oracle_symbols(
+                    st,
+                    &folded.book,
+                    chain,
+                    loc_round as u64,
+                    o,
+                    x,
+                )?;
+
+                cs_place_rows(
+                    &mut main,
+                    &mut used_main,
+                    layout.main_first[w],
+                    &m,
+                )?;
+
+                cs_place_rows(
+                    &mut mask,
+                    &mut used_mask,
+                    layout.mask_first[w],
+                    &z,
+                )?;
+            }
+
+            let (fresh_main,fresh_mask) =
+                cs_oracle_symbols(
+                    st,
+                    &folded.book,
+                    chain,
+                    loc_round as u64,
+                    folded.single.fresh,
+                    x,
+                )?;
+
+            if !fresh_main.is_empty()
+                || fresh_mask.len() != 1
+            {
+                return Err(
+                    "H LOC: fresh mask geometry".into()
+                );
+            }
+
+            let y = vec![
+                fold::fold_low(
+                    main,
+                    &folded.single.gamma,
+                    layout.k,
+                )[0],
+
+                fold::fold_low(
+                    mask,
+                    &folded.single.gamma,
+                    layout.h,
+                )[0],
+
+                fold::fold_low(
+                    fresh_mask,
+                    &folded.single.gamma,
+                    layout.h,
+                )[0],
+            ];
+
+            for (j,v) in y.iter().enumerate() {
+                println!(
+                    "H_LOC_SYMBOL draw={} x={} symbol={} value={},{},{}",
+                    i,
+                    x,
+                    j,
+                    v.0[0].value(),
+                    v.0[1].value(),
+                    v.0[2].value(),
+                );
+            }
+
+            symbols.push(y);
+        }
+
+        let mut seen =
+            std::collections::BTreeMap::new();
+
+        for (&x,y) in draws.iter().zip(&symbols) {
+            if let Some(old) = seen.insert(x,y) {
+                if old != y {
+                    return Err(
+                        "H LOC: repeated draw mismatch".into()
+                    );
+                }
+            }
+        }
+
+        if cs_oracle_symbols(
+            st,
+            &folded.book,
+            chain,
+            loc_round as u64,
+            u32::MAX,
+            draws[0],
+        ).is_ok() {
+            return Err(
+                "H LOC: unknown oracle accepted".into()
+            );
+        }
+
+        if cs_oracle_symbols(
+            st,
+            &folded.book,
+            chain,
+            loc_round as u64,
+            folded.single.fresh,
+            1_u64 << code.log_n,
+        ).is_ok() {
+            return Err(
+                "H LOC: outside-domain draw accepted".into()
+            );
+        }
+
+        for (j,name) in [
+            "MAIN",
+            "OLD_MASK",
+            "FRESH_MASK",
+        ].iter().enumerate() {
+            let v = symbols[0][j];
+
+            println!(
+                "H_LOC_FIRST_{}={},{},{}",
+                name,
+                v.0[0].value(),
+                v.0[1].value(),
+                v.0[2].value(),
+            );
+        }
+
+        println!(
+            "H_LOC_SYMBOL_INVENTORY draws={} distinct={} per_draw=3 total={}",
+            draws.len(),
+            distinct.len(),
+            3*draws.len(),
+        );
+
+        println!(
+            "H_IOPP_MASKS_RIDE={}",
+            folded.request.masks_ride,
+        );
+
+        for (i,stage) in folded.request
+            .last.iter().enumerate()
+        {
+            let c = st.codes().base[
+                stage.code as usize
+            ];
+
+            let z = st.codes().mask[
+                stage.mask_code as usize
+            ];
+
+            println!(
+                "H_IOPP_STAGE index={} code={} mask_code={} k={} h={} n_bits={} ell={} r={} mask_n_bits={} mask_ell={} mask_r={}",
+                i,
+                stage.code,
+                stage.mask_code,
+                stage.k,
+                stage.h,
+                c.log_n,
+                c.ell,
+                c.r,
+                z.log_n,
+                z.ell,
+                z.r,
+            );
+        }
+
+        if folded.session.require_all_tested().is_ok() {
+            return Err(
+                "H LOC: premature acceptance".into()
+            );
+        }
+
+        println!("H_LOC_UNKNOWN_ORACLE_REJECTED=PASS");
+        println!("H_LOC_BAD_POSITION_REJECTED=PASS");
+        println!("H_LOC_REPEAT_CONSISTENCY=PASS");
+        println!("H_LOC_SYMBOL_RECONSTRUCTION=PASS");
+
+        Ok(HeadLocSymbols {
+            folded,
+            draws,
+            symbols,
+            seed_round,
+            loc_round,
+        })
+    }
+}

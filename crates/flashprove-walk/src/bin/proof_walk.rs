@@ -2776,6 +2776,33 @@ fn run(args: &[String]) -> Result<(), String> {
 
             println!("H_LIVE_FIRST_FOLD_NATIVE=PASS");
 
+            let before_loc = head_fold.single.target;
+
+            let head_loc =
+                head_fold.read_head_loc_symbols(
+                    &proof,
+                    first,
+                )?;
+
+            if head_loc.seed_round != 7994
+                || head_loc.loc_round != 7995
+                || head_loc.draws.is_empty()
+                || head_loc.draws.len()
+                    != head_loc.symbols.len()
+                || head_loc.symbols.iter()
+                    .any(|y| y.len() != 3)
+                || head_loc.folded.single.target
+                    != before_loc
+            {
+                return Err(
+                    "H LOC: invalid handoff".into()
+                );
+            }
+
+            println!("H_LOC_TARGET_PRESERVED=PASS");
+            println!("H_LIVE_LOC_SYMBOLS_NATIVE=PASS");
+
+
 
             println!("H_CPP_DIFFERENTIAL=PENDING");
             println!("H_BAT_DISCHARGE=PENDING");
