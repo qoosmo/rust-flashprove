@@ -9639,3 +9639,526 @@ impl HeadLocSymbols {
         })
     }
 }
+
+/// Batched relation for one bound IOPP stage.
+pub struct IoppBat {
+    pub session: PscSession,
+    pub book: TreeBook,
+    pub request: BoundRequest,
+    pub group: GroupId,
+    pub carrying: u32,
+    pub fresh_mask: u32,
+    pub stage_index: usize,
+    pub fold_shape: flashprove_iop::fold::FoldShape,
+    pub row: flashprove_iop::relation::GroupRow,
+    pub next_round: usize,
+}
+
+/// Folded relation awaiting a code switch.
+pub struct IoppFold {
+    pub session: PscSession,
+    pub book: TreeBook,
+    pub request: BoundRequest,
+    pub stage_index: usize,
+    pub single: flashprove_iop::fold::SingleRows,
+    pub next_round: usize,
+}
+
+impl IoppStart {
+    pub fn batch_iopp(
+        mut self,
+        proof: &[u8],
+        chain: &ChainWalk,
+    ) -> Result<IoppBat, String> {
+        use flashprove_iop::{bat, fold};
+        use flashprove_iop::relation::{Row, RowKind};
+
+        // Only the initial IOPP BAT is a separate
+        // transcript round. Later BATs belong to CS.
+        if self.stage_index != 0
+            || self.next_round != 7996
+            || self.group != 5
+            || self.carrying != 35
+            || self.fresh_mask != 36
+        {
+            return Err(
+                "IOPP BAT: invalid initial state".into()
+            );
+        }
+
+        let stage = *self.request.last
+            .get(self.stage_index)
+            .ok_or("IOPP BAT: missing stage")?;
+
+        let round = self.next_round;
+
+        let raw = message(
+            proof,
+            chain,
+            round,
+            "BAT",
+            RoundKind::Algebraic,
+        )?;
+
+        if !raw.is_empty() {
+            return Err(
+                "IOPP BAT: unexpected message".into()
+            );
+        }
+
+        let input = self.session.begin_run(self.group)?;
+
+        if input.layout.k != stage.k
+            || input.layout.h != stage.h
+            || input.layout.members != [self.carrying]
+            || input.layout.kept.iter().any(|&v| v)
+        {
+            return Err(
+                "IOPP BAT: bound stage geometry".into()
+            );
+        }
+
+        if input.rows.len() != 656
+            || input.rows[0].kind != RowKind::Plain
+            || input.rows[1].kind != RowKind::Sample
+            || input.rows[2..].iter()
+                .any(|r| r.kind != RowKind::Generator)
+        {
+            return Err(
+                "IOPP BAT: incorrect row inventory".into()
+            );
+        }
+
+        let theta = chain.draw(round as u64)
+            .ok_or("IOPP BAT: missing challenge")?
+            .extension()
+            .map_err(|e| e.to_string())?;
+
+        let mut expected = E::ZERO;
+        let mut power = E::ONE;
+
+        for (i,r) in input.rows.iter().enumerate() {
+            expected += power*r.target;
+            power *= theta;
+
+            println!(
+                "IOPP_BAT_INPUT stage={} index={} kind={:?} target={:?}",
+                self.stage_index,
+                i,
+                r.kind,
+                r.target,
+            );
+        }
+
+        let fold_shape = fold::FoldShape {
+            code: stage.code,
+            mask_code: stage.mask_code,
+            layout: input.layout.clone(),
+        };
+
+        let row = bat::combine(
+            self.session.statement(),
+            self.group,
+            input,
+            theta,
+        );
+
+        if row.target != expected {
+            return Err(
+                "IOPP BAT: scalar recurrence".into()
+            );
+        }
+
+        fold::fold_shape_check(
+            self.session.statement(),
+            &fold_shape,
+        )?;
+
+        fold::fold_row_check(
+            self.session.statement(),
+            &fold_shape,
+            &row,
+        )?;
+
+        if !row.kept.is_empty() {
+            return Err(
+                "IOPP BAT: unexpected kept forms".into()
+            );
+        }
+
+        // Initial REQ-finish oracle has only
+        // main rows: old mask coefficients are zero.
+        if row.d.iter().any(|&x| x != E::ZERO) {
+            return Err(
+                "IOPP BAT: nonzero absent mask".into()
+            );
+        }
+
+        if self.session.begin_run(self.group).is_ok() {
+            return Err(
+                "IOPP BAT: group reopened".into()
+            );
+        }
+
+        if self.session.add_row(
+            self.group,
+            Row::new("late IOPP row", RowKind::Plain)
+        ).is_ok() {
+            return Err(
+                "IOPP BAT: late row accepted".into()
+            );
+        }
+
+        println!(
+            "IOPP_BAT_INVENTORY stage=0 plain=1 samples=1 generators=654 total=656"
+        );
+
+        println!(
+            "IOPP_BAT_TARGET stage=0 value={},{},{}",
+            row.target.0[0].value(),
+            row.target.0[1].value(),
+            row.target.0[2].value(),
+        );
+
+        println!("IOPP_BAT_SCALAR_RECURRENCE=PASS");
+        println!("IOPP_BAT_ABSENT_MASK_ZERO=PASS");
+        println!("IOPP_BAT_REOPEN_REJECTED=PASS");
+        println!("IOPP_BAT_LATE_ROW_REJECTED=PASS");
+        println!("IOPP_INITIAL_BAT_NATIVE=PASS");
+
+        Ok(IoppBat {
+            session: self.session,
+            book: self.book,
+            request: self.request,
+            group: self.group,
+            carrying: self.carrying,
+            fresh_mask: self.fresh_mask,
+            stage_index: self.stage_index,
+            fold_shape,
+            row,
+            next_round: round+1,
+        })
+    }
+}
+
+impl IoppBat {
+    pub fn reduce_iopp_fold(
+        self,
+        proof: &[u8],
+        chain: &ChainWalk,
+    ) -> Result<IoppFold, String> {
+        use flashprove_iop::fold;
+
+        let stage = self.request.last
+            .get(self.stage_index)
+            .ok_or("IOPP FOLD: missing stage")?;
+
+        let k = stage.k;
+        let h = stage.h;
+
+        let first = self.next_round;
+
+        if k == 0
+            || h > k
+            || self.stage_index+1 >= self.request.last.len()
+            || self.fold_shape.code != stage.code
+            || self.fold_shape.mask_code != stage.mask_code
+            || self.fold_shape.layout.k != k
+            || self.fold_shape.layout.h != h
+            || self.fold_shape.layout.members != [self.carrying]
+            || !self.row.kept.is_empty()
+        {
+            return Err(
+                "IOPP FOLD: inconsistent stage".into()
+            );
+        }
+
+        let st = self.session.statement();
+
+        fold::fold_shape_check(st, &self.fold_shape)?;
+        fold::fold_row_check(
+            st,
+            &self.fold_shape,
+            &self.row,
+        )?;
+
+        let fresh = st.checked_oracle(self.fresh_mask)?;
+
+        if fresh.shape.main_rows != 0
+            || fresh.shape.mask_rows != (1_u64 << h)
+            || fresh.shape.mask_code != Some(stage.mask_code)
+            || fresh.shape.answers != 0
+            || !fresh.sample_rows.is_empty()
+            || self.fold_shape.layout.members
+                .contains(&self.fresh_mask)
+        {
+            return Err(
+                "IOPP FOLD: invalid fresh mask".into()
+            );
+        }
+
+        let raw = message(
+            proof,
+            chain,
+            first,
+            "FOLD epsilon",
+            RoundKind::Epsilon,
+        )?;
+
+        let sigma = extension(raw)?;
+
+        let eps = chain.draw(first as u64)
+            .ok_or("IOPP FOLD: missing epsilon")?
+            .extension()
+            .map_err(|e| e.to_string())?;
+
+        let mut running =
+            fold::FoldVerifierRounds::new(
+                sigma,
+                eps,
+                self.row.target,
+            );
+
+        let mut direct = sigma+eps*self.row.target;
+
+        if running.claim() != direct {
+            return Err(
+                "IOPP FOLD: initial recurrence".into()
+            );
+        }
+
+        let mut gamma = Vec::with_capacity(k as usize);
+        let two = E::ONE+E::ONE;
+
+        for j in 0..k as usize {
+            let r = first+1+j;
+
+            let raw = message(
+                proof,
+                chain,
+                r,
+                "FOLD round",
+                RoundKind::Algebraic,
+            )?;
+
+            if raw.len() != 48 {
+                return Err(
+                    "IOPP FOLD: polynomial length".into()
+                );
+            }
+
+            let c0 = extension(&raw[..24])?;
+            let c2 = extension(&raw[24..])?;
+
+            let g = chain.draw(r as u64)
+                .ok_or("IOPP FOLD: missing gamma")?
+                .extension()
+                .map_err(|e| e.to_string())?;
+
+            let c1 = direct-two*c0-c2;
+
+            direct = c0+c1*g+c2*g*g;
+
+            running.round(c0,c2,g);
+
+            if running.claim() != direct {
+                return Err(
+                    "IOPP FOLD: recurrence mismatch".into()
+                );
+            }
+
+            gamma.push(g);
+
+            println!(
+                "IOPP_FOLD_ROUND stage={} index={} round={} target={:?}",
+                self.stage_index,
+                j,
+                r,
+                direct,
+            );
+        }
+
+        let mask_len = st.codes().mask[
+            stage.mask_code as usize
+        ].ell as usize;
+
+        let rows = 1_usize << h;
+
+        if self.row.d.len() != rows*mask_len {
+            return Err(
+                "IOPP FOLD: mask input length".into()
+            );
+        }
+
+        // Independent multilinear evaluation weights.
+        let weights: Vec<E> = (0..rows)
+            .map(|b| {
+                gamma[..h as usize].iter()
+                    .enumerate()
+                    .fold(E::ONE, |w,(i,&g)| {
+                        w * if (b >> i)&1 == 0 {
+                            E::ONE-g
+                        } else {
+                            g
+                        }
+                    })
+            })
+            .collect();
+
+        let tail = gamma[h as usize..].iter()
+            .fold(eps, |w,&g| w*g);
+
+        let expected_old: Vec<E> = (0..mask_len)
+            .map(|j| {
+                let mut acc = E::ZERO;
+
+                for b in 0..rows {
+                    acc += weights[b] *
+                        self.row.d[b+rows*j];
+                }
+
+                tail*acc
+            })
+            .collect();
+
+        let single = fold::fold_output(
+            st,
+            &self.fold_shape,
+            self.row,
+            self.fresh_mask,
+            eps,
+            &gamma,
+            direct,
+        );
+
+        if single.target != direct
+            || single.gamma != gamma
+            || single.fresh != self.fresh_mask
+            || single.masks != 2
+            || single.d.len() != 2
+            || single.kept_rows != 0
+            || !single.kept.is_empty()
+        {
+            return Err(
+                "IOPP FOLD: output metadata".into()
+            );
+        }
+
+        if !single.c.fits(
+            self.fold_shape.layout.log_ell
+        ) || single.d.iter()
+            .any(|d| d.len() != mask_len)
+        {
+            return Err(
+                "IOPP FOLD: output geometry".into()
+            );
+        }
+
+        if single.d[0] != expected_old {
+            return Err(
+                "IOPP FOLD: old mask mismatch".into()
+            );
+        }
+
+        // Independent fresh-mask formula for h=0.
+        // General h>0 fresh-mask differential remains
+        // a separate gate before later stages settle.
+        if h == 0 {
+            let mut expected =
+                vec![E::ZERO; mask_len];
+
+            expected[0] = gamma.iter()
+                .fold(E::ONE, |w,&g| w*g);
+
+            let mut col = 1_usize;
+
+            for i in 0..gamma.len() {
+                let t = gamma[i+1..].iter()
+                    .fold(E::ONE, |w,&g| w*g);
+
+                if i != 0 {
+                    expected[col] = gamma[i]*t;
+                    col += 1;
+                }
+
+                expected[col] =
+                    gamma[i]*gamma[i]*t;
+
+                col += 1;
+            }
+
+            expected[col] = E::ONE;
+            col += 1;
+
+            if col as u64 != fold::fold_mask_columns(k,h)
+                || single.d[1] != expected
+            {
+                return Err(
+                    "IOPP FOLD: fresh mask mismatch".into()
+                );
+            }
+
+            println!(
+                "IOPP_FOLD_FRESH_MASK_EXACT stage={} entries={} active={}",
+                self.stage_index,
+                mask_len,
+                col,
+            );
+        } else {
+            println!(
+                "IOPP_FOLD_FRESH_MASK_DIFFERENTIAL stage={} status=PENDING",
+                self.stage_index,
+            );
+        }
+
+        let next = first+1+k as usize;
+
+        let record = chain.rounds.get(next-1)
+            .ok_or("IOPP FOLD: missing SEND")?;
+
+        if record.round != next as u64
+            || record.name != "SEND seed"
+            || record.message_bytes != 32
+        {
+            return Err(
+                "IOPP FOLD: incorrect SEND boundary".into()
+            );
+        }
+
+        println!(
+            "IOPP_FOLD_TARGET stage={} value={},{},{}",
+            self.stage_index,
+            single.target.0[0].value(),
+            single.target.0[1].value(),
+            single.target.0[2].value(),
+        );
+
+        println!(
+            "IOPP_FOLD_OLD_MASK_EXACT stage={} entries={}",
+            self.stage_index,
+            mask_len,
+        );
+
+        println!(
+            "IOPP_FOLD_HANDOFF stage={} k={} h={} next_round={}",
+            self.stage_index,
+            k,
+            h,
+            next,
+        );
+
+        println!(
+            "IOPP_FOLD_NATIVE stage={} status=PASS",
+            self.stage_index,
+        );
+
+        Ok(IoppFold {
+            session: self.session,
+            book: self.book,
+            request: self.request,
+            stage_index: self.stage_index,
+            single,
+            next_round: next,
+        })
+    }
+}

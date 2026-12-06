@@ -2833,6 +2833,37 @@ fn run(args: &[String]) -> Result<(), String> {
 
             println!("H_LIVE_FINAL_LOC_NATIVE=PASS");
 
+            let iopp_bat =
+                iopp.batch_iopp(&proof, first)?;
+
+            if iopp_bat.next_round != 7997
+                || iopp_bat.stage_index != 0
+            {
+                return Err(
+                    "IOPP BAT: invalid FOLD handoff".into()
+                );
+            }
+
+            let iopp_fold =
+                iopp_bat.reduce_iopp_fold(&proof, first)?;
+
+            if iopp_fold.stage_index != 0
+                || iopp_fold.next_round != 7999
+                || iopp_fold.single.gamma.len() != 1
+                || iopp_fold.single.d.len() != 2
+                || iopp_fold.single.fresh != 36
+                || iopp_fold.single.d[0].iter()
+                    .any(|&x| x != flashprove_field::Ext3::ZERO)
+            {
+                return Err(
+                    "IOPP FOLD: invalid stage-0 handoff".into()
+                );
+            }
+
+            println!("IOPP_STAGE0_NATIVE=PASS");
+            println!("IOPP_STAGE0_CS_PENDING");
+
+
 
 
 
