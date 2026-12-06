@@ -2956,6 +2956,195 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("LIN_INDEX_MASK_HANDOFF=PASS");
             println!("LIN_FIRST_CONTEXT_PRESERVED=PASS");
 
+            // Read the pending-claim count through
+            // the canonical first-query parser.
+            let lin_parameters =
+                flashprove_transcript::first_query
+                    ::parse_parameters(&fp)
+                    .map_err(|e|e.to_string())?;
+
+            let mut pending_items =
+                lin_parameters.items.iter()
+                    .filter(|i| i.name == "pending rows");
+
+            let pending_item = pending_items.next()
+                .ok_or("LIN: missing pending rows parameter")?;
+
+            if pending_items.next().is_some() {
+                return Err(
+                    "LIN: duplicate pending rows parameter".into()
+                );
+            }
+
+            let pending_bytes: [u8;8] =
+                pending_item.value.as_slice()
+                    .try_into()
+                    .map_err(
+                        |_| "LIN: invalid pending count encoding"
+                    )?;
+
+            let pending_count =
+                u64::from_le_bytes(pending_bytes);
+
+            if pending_count != 3 {
+                return Err(format!(
+                    "LIN: unexpected pending count {}",
+                    pending_count,
+                ));
+            }
+
+            println!(
+                "LIN_BOUND_PENDING_ROWS={}",
+                pending_count,
+            );
+
+            println!(
+                "LIN_BOUND_PENDING_CANONICAL=PASS"
+            );
+
+            // The real PscSession is not cloneable.
+            // Construct an independent allocator over
+            // an exact copy of the live statement.
+            //
+            // This is a capacity/provenance probe,
+            // not a mutation of the live context.
+            {
+                let mut ledger_probe =
+                    flashprove_iop::psc_session::PscSession::new(
+                        terminal_session.statement().clone()
+                    );
+
+                let capacity =
+                    ledger_probe.admit_masks(4)?;
+
+                if capacity != 255 {
+                    return Err(format!(
+                        "LIN: incorrect index-mask capacity {}",
+                        capacity,
+                    ));
+                }
+
+                println!(
+                    "LIN_INDEX_MASK_CAPACITY={}",
+                    capacity,
+                );
+
+                let claims =
+                    ledger_probe.take_masks(
+                        4,
+                        pending_count as usize,
+                    )?;
+
+                let batt_count = 1+2*11;
+
+                let hiding =
+                    ledger_probe.take_masks(
+                        4,
+                        batt_count,
+                    )?;
+
+                for (i,m) in claims.iter().enumerate() {
+                    if m.oracle != 4
+                        || m.index != i as u32
+                    {
+                        return Err(
+                            "LIN: claim-mask provenance".into()
+                        );
+                    }
+
+                    println!(
+                        "LIN_CLAIM_MASK claim={} oracle={} index={}",
+                        i,m.oracle,m.index,
+                    );
+                }
+
+                for (i,m) in hiding.iter().enumerate() {
+                    if m.oracle != 4
+                        || m.index != (i+claims.len()) as u32
+                    {
+                        return Err(
+                            "LIN: BATT-mask provenance".into()
+                        );
+                    }
+
+                    println!(
+                        "LIN_BATT_MASK coefficient={} oracle={} index={}",
+                        i,m.oracle,m.index,
+                    );
+                }
+
+                let before = ledger_probe.left(4)?;
+
+                if before != 229 {
+                    return Err(
+                        "LIN: incorrect remaining capacity".into()
+                    );
+                }
+
+                if ledger_probe.take_masks(
+                    4,
+                    before as usize+1,
+                ).is_ok() {
+                    return Err(
+                        "LIN: mask overflow accepted".into()
+                    );
+                }
+
+                if ledger_probe.left(4)? != before {
+                    return Err(
+                        "LIN: failed allocation changed ledger".into()
+                    );
+                }
+
+                println!(
+                    "LIN_INDEX_MASK_OVERFLOW_REJECTED=PASS"
+                );
+
+                let rest = ledger_probe.take_masks(
+                    4,
+                    before as usize,
+                )?;
+
+                if rest.len() != 229
+                    || rest.first().map(|m|m.index) != Some(26)
+                    || rest.last().map(|m|m.index) != Some(254)
+                    || ledger_probe.left(4)? != 0
+                {
+                    return Err(
+                        "LIN: remaining mask geometry".into()
+                    );
+                }
+
+                if ledger_probe.take_masks(4,1).is_ok() {
+                    return Err(
+                        "LIN: SEND pad allocated".into()
+                    );
+                }
+
+                if ledger_probe.left(4)? != 0 {
+                    return Err(
+                        "LIN: exhausted ledger changed".into()
+                    );
+                }
+
+                println!(
+                    "LIN_INDEX_MASK_PAD_EXCLUDED=PASS"
+                );
+
+                println!(
+                    "LIN_INDEX_MASK_TRANSACTIONAL=PASS"
+                );
+
+                println!("LIN_CLAIM_MASKS=3/3");
+                println!("LIN_BATT_MASKS=23/23");
+
+                println!(
+                    "LIN_INDEX_MASK_ALLOCATION_PROBE=PASS"
+                );
+            }
+
+
+
             for round in 8022_usize..=8037 {
                 let rec = first.rounds.get(round-1)
                     .ok_or("LIN: missing first-chain round")?;
