@@ -2603,8 +2603,20 @@ fn run(args: &[String]) -> Result<(), String> {
             }
 
             println!("H_FUNCTIONAL_CONNECTED=PASS");
-            println!("H_REQUEST_COVERAGE_BINDING=PENDING");
-            println!("H_U3_ROW_WEIGHTS=PENDING");
+
+            let head_covered = head_functions.bind_coverage(&request)?;
+
+            if head_covered.functional.functions.len() != 15
+                || !head_covered.functional.pending.is_empty()
+                || head.session.left(31)? != 8191
+            {
+                return Err("H COVER: invalid handoff".into());
+            }
+
+            println!("H_FUNCTIONAL_ALL_CONNECTED=PASS");
+            println!("H_ACCEPTANCE_POLICY_EQUATIONS=PENDING");
+            println!("H_OUTPUT_WEIGHT_CLAIM=PENDING");
+
             println!("H_SETTLEMENT=PENDING");
 
             println!("H_NORM_ENDPOINT_BINDINGS=PENDING");

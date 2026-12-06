@@ -1947,9 +1947,255 @@ impl HeadDigitBindings {
     }
 }
 
+/// Upstream stFromCall and output-head coverage.
+/// Authentication remains an independent obligation.
+#[derive(Debug)]
+pub struct HeadCoverage {
+    pub tokens: Vec<u32>,
+    pub first: usize,
+    pub end: usize,
+    pub on: Vec<bool>,
+    pub cost: Vec<bool>,
+    pub win: Vec<u32>,
+    pub count: usize,
+}
+
+impl HeadCoverage {
+    pub fn parse(request: &[u8], token: u32, vocabulary: u32) -> Result<Self, String> {
+        if request.len() != 264 || vocabulary == 0 || token >= vocabulary {
+            return Err("H COVER: statement geometry".into());
+        }
+
+        let words: Vec<u32> = request
+            .chunks_exact(4)
+            .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+            .collect();
+
+        let tokens = words[..64].to_vec();
+        let first = words[64] as usize;
+        let end = words[65] as usize;
+
+        if first >= end
+            || end > 64
+            || (end < 64 && token != 0)
+            || tokens.iter().any(|&x| x >= vocabulary)
+        {
+            return Err("H COVER: invalid statement".into());
+        }
+
+        let mut on = vec![false; 64];
+        let mut cost = vec![false; 64];
+        let mut win = vec![0_u32; 64];
+
+        for t in first..end {
+            on[t] = true;
+            cost[t] = t < 63;
+
+            win[t] = if t < 63 { tokens[t + 1] } else { token };
+        }
+
+        let count = cost.iter().filter(|&&x| x).count();
+
+        Ok(Self {
+            tokens,
+            first,
+            end,
+            on,
+            cost,
+            win,
+            count,
+        })
+    }
+}
+
+pub struct HeadCoveredWeights {
+    pub functional: HeadFunctionalWeights,
+    pub coverage: HeadCoverage,
+    pub phi_c: Vec<E>,
+    pub rho_c: Vec<E>,
+    pub erc: E,
+}
+
+impl HeadFunctionalWeights {
+    pub fn bind_coverage(mut self, request: &[u8]) -> Result<HeadCoveredWeights, String> {
+        use flashprove_iop::lookup_tables::eq_table;
+        use flashprove_iop::smallness_reads::Functional;
+
+        let small = &self.bindings.digits.small;
+        let planes = &small.norm.planes;
+        let state = &planes.lookup.state;
+
+        if self.functions.len() != 12
+            || self.pending.len() != 3
+            || state.at + 1 != 7968
+            || state.next_slot != 2854
+        {
+            return Err("H COVER: invalid entry".into());
+        }
+
+        let coverage = HeadCoverage::parse(
+            request,
+            planes.lookup.public.token,
+            planes.lookup.public.geometry.vocabulary as u32,
+        )?;
+
+        let zt = &planes.call_points[0][14..20];
+
+        let mut phi_c = eq_table(zt)?;
+        let mut rho_c = vec![E::ZERO; 64];
+
+        for t in 0..64 {
+            if coverage.cost[t] {
+                rho_c[t] = E::ONE;
+            } else {
+                phi_c[t] = E::ZERO;
+            }
+        }
+
+        let erc = sum_weights(&phi_c);
+
+        if sum_weights(&rho_c) != head_base(coverage.count as u64) {
+            return Err("H COVER: cost count".into());
+        }
+
+        let phi_z = phi_c.repeat(4);
+
+        if sum_weights(&phi_z) != head_base(4) * erc {
+            return Err("H COVER: long projection".into());
+        }
+
+        for table in &small.tables {
+            let phi = match table.name {
+                "hf@phiZ" => phi_z.clone(),
+                "hr@phiC" => phi_c.clone(),
+                "hr@rhoC" => rho_c.clone(),
+                _ => continue,
+            };
+
+            if phi.len() != table.run {
+                return Err("H COVER: functional geometry".into());
+            }
+
+            for (j, &value) in phi.iter().enumerate() {
+                println!(
+                    "H_COST_COEFF name={} index={} value={:?}",
+                    table.name, j, value,
+                );
+            }
+
+            self.functions.push(Functional {
+                name: table.name.into(),
+                matrix: table.matrix,
+                first: table.first,
+                phi,
+            });
+        }
+
+        self.functions.sort_by_key(|f| f.first);
+
+        let mut next = 0_usize;
+        let mut reads = 0_usize;
+        let mut coefficients = 0_usize;
+
+        if self.functions.len() != 15 {
+            return Err("H COVER: functional count".into());
+        }
+
+        for (f, t) in self.functions.iter().zip(&small.tables) {
+            if f.name != t.name || f.first != next || f.matrix != t.matrix || f.phi.len() != t.run {
+                return Err("H COVER: allocation mismatch".into());
+            }
+
+            next += t.length;
+            reads += t.segments;
+            coefficients += f.phi.len();
+        }
+
+        if (next, reads, coefficients) != (11264, 707, 26112) {
+            return Err("H COVER: final inventory".into());
+        }
+
+        self.pending.clear();
+
+        for t in 0..64 {
+            println!(
+                "H_COVER_TOKEN t={} input={} on={} cost={} win={}",
+                t,
+                coverage.tokens[t],
+                u8::from(coverage.on[t]),
+                u8::from(coverage.cost[t]),
+                coverage.win[t],
+            );
+        }
+
+        println!(
+            "H_COVERAGE first={} end={} cost_count={} token={}",
+            coverage.first, coverage.end, coverage.count, planes.lookup.public.token,
+        );
+
+        println!("H_COST_ERC={erc:?}");
+
+        println!("H_FUNCTIONAL_COMPLETE functions=15 coefficients=26112 entries=11264 reads=707");
+
+        println!("H_REQUEST_COVERAGE_NATIVE=PASS");
+        println!("H_U3_ROW_WEIGHTS_NATIVE=PASS");
+
+        Ok(HeadCoveredWeights {
+            functional: self,
+            coverage,
+            phi_c,
+            rho_c,
+            erc,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn head_request_coverage_exact() {
+        let mut words: Vec<u32> = (0..64).collect();
+        words.extend([60, 64]);
+
+        let bytes: Vec<u8> = words.iter().flat_map(|x| x.to_le_bytes()).collect();
+
+        let c = HeadCoverage::parse(&bytes, 199, 512).unwrap();
+
+        assert_eq!(c.count, 3);
+        assert_eq!(c.win[60..], [61, 62, 63, 199]);
+        assert!(!c.on[59]);
+        assert!(c.on[63]);
+        assert!(!c.cost[63]);
+    }
+
+    #[test]
+    fn head_request_rejects_invalid_inputs() {
+        let mut words = vec![0_u32; 66];
+        words[65] = 64;
+
+        let encode = |w: &[u32]| -> Vec<u8> { w.iter().flat_map(|x| x.to_le_bytes()).collect() };
+
+        assert!(HeadCoverage::parse(&encode(&words), 512, 512,).is_err());
+
+        assert!(HeadCoverage::parse(&encode(&words)[..263], 199, 512,).is_err());
+
+        words[64] = 64;
+
+        assert!(HeadCoverage::parse(&encode(&words), 199, 512,).is_err());
+
+        words[64] = 0;
+        words[65] = 63;
+
+        assert!(HeadCoverage::parse(&encode(&words), 199, 512,).is_err());
+
+        assert!(HeadCoverage::parse(&encode(&words), 0, 512,).is_ok());
+
+        words[0] = 512;
+
+        assert!(HeadCoverage::parse(&encode(&words), 0, 512,).is_err());
+    }
 
     #[test]
     fn head_u3_allocation_exact() {
