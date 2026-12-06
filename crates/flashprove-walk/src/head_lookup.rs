@@ -2984,12 +2984,9 @@ impl HeadPolicyBindings {
                 .filter(|(t, _)| c.coverage.on[*t])
                 .fold(E::ZERO, |s, (_, x)| s + *x);
 
-            let pad_key = match call.name.as_str() {
-                "R16a" | "R16b" | "R8" => E::ZERO,
-                "FEa" | "FEb" => head_base(1_u64 << 40),
-                "FC" => head_base(1_u64 << 39),
-                _ => return Err("H LINE: unknown call".into()),
-            };
+            // Upstream tauAt(t0): use the canonical
+            // padding key from the reconstructed lookup table.
+            let pad_key = E::from_base(call.spec.padding_key);
 
             let mut key = head_constant(p.padding_weights[q] * pad_key);
 
