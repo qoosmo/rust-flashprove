@@ -298,7 +298,7 @@ fn run(args: &[String]) -> Result<(), String> {
         );
 
         let attention =
-            flashprove_walk::attention_lookup::run(&proof, first, &policy, g1.next_round)?;
+            flashprove_walk::attention_lookup::run(&proof, first, &policy, &scales, g1.next_round)?;
 
         println!(
             "A0_LOOKUP_HANDOFF slots={} equations={} next_round={} key_bits={} table_bits={}",

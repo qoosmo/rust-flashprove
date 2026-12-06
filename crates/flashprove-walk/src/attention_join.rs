@@ -133,8 +133,25 @@ pub fn key_join(endpoints: &A0Endpoints) -> Result<Affine, String> {
     // Om = 2*Smax+C
     //
     // These are the H821 fixture parameters.
-    let c = 2307_u64 << 8;
-    let smax = 128_u64 * 2047 * 2047;
+    let public = &a.lookup.public;
+
+    let call = public
+        .calls
+        .get(1)
+        .ok_or("A0 JOIN: missing public KFD call")?;
+
+    if call.kind != flashprove_iop::attention_forest::Kind::KFD {
+        return Err("A0 JOIN: invalid public KFD call".into());
+    }
+
+    let u0 = public.softmax.len() as u64;
+
+    let c = u0 << call.shift;
+
+    let dh = 1_u64 << public.geometry.ldh;
+
+    let smax = dh * 2047 * 2047;
+
     let om = 2 * smax + c;
 
     let kfd = a
@@ -144,7 +161,11 @@ pub fn key_join(endpoints: &A0Endpoints) -> Result<Affine, String> {
         .ok_or("A0 JOIN: missing KFD")?;
 
     // KFD's padding key is not zero.
-    let padding_key = 4295557632_u64;
+    let padding_key = *public
+        .tables
+        .get(1)
+        .and_then(|table| table.get(u0 as usize))
+        .ok_or("A0 JOIN: missing public padding key")?;
 
     keys[1].constant += kfd.padding_weight * e(padding_key);
 

@@ -170,7 +170,88 @@ pub fn table(call: &Call, softmax: &[u64], ldh: u32) -> Result<(u64, Vec<u64>), 
     Ok((t0, rows))
 }
 
-pub fn reconstruct(policy: &[u8]) -> Result<PublicAttention, String> {
+/// Attention shifts from the H821 public scale file.
+///
+/// Upstream cp_verify.cpp:1352-1382:
+///
+/// p3 = NE > 0
+/// KW = 13
+/// nMoe = p3 ? L/2 : 0
+/// KL.size() = KW*L + 3*nMoe
+/// klSh(l) = KL[KW*l + 11]
+///
+/// The appended MoE records do not change
+/// the offsets of the standard layer records.
+pub fn attention_shifts(
+    scales: &[u8],
+    layers: usize,
+    experts: u64,
+    log_group: u32,
+    group: usize,
+) -> Result<Vec<u32>, &'static str> {
+    const WORDS_PER_LAYER: usize = 13;
+    const SHIFT_WORD: usize = 11;
+    const WORD_BYTES: usize = 4;
+
+    if layers == 0 || log_group > 16 {
+        return Err("A0 KL: invalid layer geometry");
+    }
+
+    let per_group = 1_usize << log_group;
+
+    if layers % per_group != 0 {
+        return Err("A0 KL: incomplete layer group");
+    }
+
+    let moe_records = if experts > 0 { layers / 2 } else { 0 };
+
+    let layer_words = layers
+        .checked_mul(WORDS_PER_LAYER)
+        .ok_or("A0 KL: layer length overflow")?;
+
+    let moe_words = moe_records
+        .checked_mul(3)
+        .ok_or("A0 KL: MoE length overflow")?;
+
+    let expected = layer_words
+        .checked_add(moe_words)
+        .and_then(|n| n.checked_mul(WORD_BYTES))
+        .ok_or("A0 KL: file length overflow")?;
+
+    if scales.len() != expected {
+        return Err("A0 KL: invalid scale-file length");
+    }
+
+    if group >= layers / per_group {
+        return Err("A0 KL: group index out of bounds");
+    }
+
+    let first = group * per_group;
+
+    let mut result = Vec::with_capacity(per_group);
+
+    for layer in first..first + per_group {
+        let offset = (WORDS_PER_LAYER * layer + SHIFT_WORD) * WORD_BYTES;
+
+        let bytes: [u8; 4] = scales
+            .get(offset..offset + WORD_BYTES)
+            .ok_or("A0 KL: missing shift word")?
+            .try_into()
+            .map_err(|_| "A0 KL: invalid shift word")?;
+
+        let shift = u32::from_le_bytes(bytes);
+
+        if !(4..=12).contains(&shift) {
+            return Err("A0 KL: attention shift out of range");
+        }
+
+        result.push(shift);
+    }
+
+    Ok(result)
+}
+
+pub fn reconstruct(policy: &[u8], scales: &[u8], group: usize) -> Result<PublicAttention, String> {
     let source = std::str::from_utf8(policy).map_err(|_| "A0: policy encoding")?;
 
     let mut words = BTreeMap::new();
@@ -218,6 +299,8 @@ pub fn reconstruct(policy: &[u8]) -> Result<PublicAttention, String> {
     // is independently implemented.
     for (key, expected) in [
         ("lt", 6),
+        ("L", 8),
+        ("NE", 4),
         ("ll", 2),
         ("H", 4),
         ("G", 2),
@@ -243,10 +326,25 @@ pub fn reconstruct(policy: &[u8]) -> Result<PublicAttention, String> {
         lgk: get("G")?.trailing_zeros(),
         ldh: get("dh")?.trailing_zeros(),
         heads: get("H")?,
-        shifts: vec![get("sh")? as u32; 1_usize << get("ll")?],
+        shifts: attention_shifts(
+            scales,
+            usize::try_from(get("L")?).map_err(|_| "A0 KL: layer count overflow")?,
+            get("NE")?,
+            u32::try_from(get("ll")?).map_err(|_| "A0 KL: group size overflow")?,
+            group,
+        )?,
         nmin: get("nmin")? as u32,
         kfd: get("kFD")? as u32,
     };
+
+    println!(
+        "A0_KL_SHIFTS group={} shifts={:?} source=KL",
+        group, geometry.shifts,
+    );
+
+    if geometry.shifts.is_empty() || geometry.shifts.iter().any(|&sh| sh != geometry.shifts[0]) {
+        return Err("A0 KL: unsupported mixed-shift group".into());
+    }
 
     let calls = attention_forest::expand(&geometry, &lines)?;
 
@@ -343,13 +441,14 @@ pub fn run(
     proof: &[u8],
     chain: &ChainWalk,
     policy: &[u8],
+    scales: &[u8],
     first_round: usize,
 ) -> Result<A0Lookup, String> {
     if chain.label != 0x46524d01 || first_round != 1667 {
         return Err("A0: invalid entry boundary".into());
     }
 
-    let public = reconstruct(policy)?;
+    let public = reconstruct(policy, scales, 0)?;
 
     // ChainWalk indices are zero-based.
     let at = first_round - 1;
@@ -979,6 +1078,102 @@ impl A0Lookup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn kl_fixture(shifts: &[u32], moe: bool) -> Vec<u8> {
+        let extra = if moe { 3 * (shifts.len() / 2) } else { 0 };
+
+        let mut bytes = vec![0_u8; 4 * (shifts.len() * 13 + extra)];
+
+        for (layer, &shift) in shifts.iter().enumerate() {
+            let at = 4 * (13 * layer + 11);
+
+            bytes[at..at + 4].copy_from_slice(&shift.to_le_bytes());
+        }
+
+        bytes
+    }
+
+    #[test]
+    fn exact_kl_group_selection_with_moe() {
+        let kl = kl_fixture(&[4, 5, 6, 7, 9, 10, 11, 12], true);
+
+        assert_eq!(kl.len(), 464);
+
+        assert_eq!(attention_shifts(&kl, 8, 4, 2, 0).unwrap(), [4, 5, 6, 7],);
+
+        assert_eq!(attention_shifts(&kl, 8, 4, 2, 1).unwrap(), [9, 10, 11, 12],);
+    }
+
+    #[test]
+    fn exact_kl_without_moe() {
+        let kl = kl_fixture(&[12; 8], false);
+
+        assert_eq!(kl.len(), 416);
+
+        assert_eq!(attention_shifts(&kl, 8, 0, 2, 0).unwrap(), [12; 4],);
+    }
+
+    #[test]
+    fn kl_layout_mismatch_rejected() {
+        let ordinary = kl_fixture(&[12; 8], false);
+        let moe = kl_fixture(&[12; 8], true);
+
+        assert!(attention_shifts(&ordinary, 8, 4, 2, 0).is_err());
+
+        assert!(attention_shifts(&moe, 8, 0, 2, 0).is_err());
+    }
+
+    #[test]
+    fn kl_truncated_and_extended_rejected() {
+        let mut kl = kl_fixture(&[12; 8], true);
+
+        kl.pop();
+
+        assert!(attention_shifts(&kl, 8, 4, 2, 0).is_err());
+
+        kl.extend_from_slice(&[0, 0]);
+
+        assert!(attention_shifts(&kl, 8, 4, 2, 0).is_err());
+    }
+
+    #[test]
+    fn kl_invalid_group_rejected() {
+        let kl = kl_fixture(&[12; 8], true);
+
+        for group in [2, usize::MAX] {
+            assert!(attention_shifts(&kl, 8, 4, 2, group).is_err());
+        }
+    }
+
+    #[test]
+    fn kl_invalid_shift_rejected() {
+        for invalid in [0, 3, 13, 256, u32::MAX] {
+            let kl = kl_fixture(&[12, 12, invalid, 12, 12, 12, 12, 12], true);
+
+            assert!(attention_shifts(&kl, 8, 4, 2, 0).is_err());
+        }
+    }
+
+    #[test]
+    fn kl_shift_mutation_changes_public_tables() {
+        let a = kl_fixture(&[12; 8], true);
+        let b = kl_fixture(&[8; 8], true);
+
+        let sh_a = attention_shifts(&a, 8, 4, 2, 0).unwrap()[0];
+
+        let sh_b = attention_shifts(&b, 8, 4, 2, 0).unwrap()[0];
+
+        let softmax = softmax_table(12, 8).unwrap();
+
+        let (t0, a) = table(&call(Kind::KFD, sh_a), &softmax, 7).unwrap();
+
+        let (_, b) = table(&call(Kind::KFD, sh_b), &softmax, 7).unwrap();
+
+        assert_ne!(a, b);
+
+        assert_eq!(a[t0 as usize], 4304412672);
+        assert_eq!(b[t0 as usize], 4295557632);
+    }
 
     fn call(kind: Kind, shift: u32) -> Call {
         Call {
