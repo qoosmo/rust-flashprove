@@ -215,15 +215,29 @@ pub fn run(endpoints: A0Endpoints) -> Result<A0Batch, String> {
     println!("A0_AFFINE_U3_SETTLEMENT_NATIVE=PASS");
 
     println!("A0_CPP_DIFFERENTIAL=PENDING");
-    println!("A0_PHYSICAL_REQ_ASSEMBLY=PENDING");
-    println!("A0_REQ_DISCHARGE=PENDING");
-
-    Ok(A0Batch {
+    let result = A0Batch {
         endpoints,
         batch,
         masks,
         target,
-    })
+    };
+
+    let eq = crate::model_physical_req::assemble_a0(&result)?;
+
+    crate::model_physical_req::export_a0_physical(&eq)?;
+
+    println!(
+        "A0_PHYSICAL_REQ terms={} masks={} target={:?}",
+        eq.terms.len(),
+        eq.on_masks.len(),
+        eq.target,
+    );
+
+    println!("A0_PHYSICAL_REQ_ASSEMBLY=PASS");
+    println!("A0_PHYSICAL_EXACT_DIFFERENTIAL=PENDING");
+    println!("A0_REQ_DISCHARGE=PENDING");
+
+    Ok(result)
 }
 
 #[cfg(test)]

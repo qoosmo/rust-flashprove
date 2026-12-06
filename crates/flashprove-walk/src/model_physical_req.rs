@@ -1080,3 +1080,393 @@ mod tests {
         }
     }
 }
+
+/// Logical dimensions of A0's physical arrays.
+/// The qa matrix is inherited from G0.
+const A0_SYMBOLS: [(&str, usize, usize, usize); 5] = [
+    ("M0", 1, 2048, 120),
+    ("M1", 1, 4096, 4),
+    ("M2", 1, 8192, 32),
+    ("M3", 1, 8192, 1024),
+    ("M6", 0, 8192, 96),
+];
+
+const A0_ZZ_HALF: usize = 30720;
+const A0_ZZ_COLS: usize = 61440;
+
+fn a0_digit_term(
+    t: &crate::model_smallness_claims::ArrayTerm,
+    batching: E,
+) -> Result<ReqTerm, &'static str> {
+    let (rows, cols) = match t.array {
+        "ZZ" => (128, A0_ZZ_COLS),
+        "BZ" => (32, 2048),
+        _ => return Err("A0 PHYSICAL: digit array"),
+    };
+
+    if t.rows.len() != rows || t.columns.is_empty() {
+        return Err("A0 PHYSICAL: digit geometry");
+    }
+
+    let end = t
+        .first_column
+        .checked_add(t.columns.len())
+        .ok_or("A0 PHYSICAL: digit overflow")?;
+
+    if end > cols {
+        return Err("A0 PHYSICAL: digit bounds");
+    }
+
+    let (row_scale, on_rows) = factor_rows(&t.rows)?;
+
+    let mut columns = vec![E::ZERO; cols.next_power_of_two()];
+
+    columns[t.first_column..end].copy_from_slice(&t.columns);
+
+    Ok(ReqTerm {
+        born: 1,
+        array: t.array.into(),
+        scale: batching * t.scale * row_scale,
+        on_rows,
+        on_columns: IndexWeights::written(columns),
+    })
+}
+
+fn a0_zz_row(combination: &[E], mut columns: Vec<E>) -> Result<ReqTerm, &'static str> {
+    if combination.len() != ZZ_ROWS || columns.len() != A0_ZZ_COLS {
+        return Err("A0 PHYSICAL: ZZ geometry");
+    }
+
+    let (scale, on_rows) = factor_rows(combination)?;
+
+    columns.resize(A0_ZZ_COLS.next_power_of_two(), E::ZERO);
+
+    Ok(ReqTerm {
+        born: 1,
+        array: "ZZ".into(),
+        scale,
+        on_rows,
+        on_columns: IndexWeights::written(columns),
+    })
+}
+
+fn a0_symbol_term(
+    tie: &flashprove_iop::smallness_ties::MatrixTie,
+    chi: E,
+) -> Result<ReqTerm, &'static str> {
+    let &(name, born, logical_rows, logical_columns) = A0_SYMBOLS
+        .get(tie.matrix)
+        .ok_or("A0 PHYSICAL: symbol index")?;
+
+    let packed = logical_rows.div_ceil(3);
+
+    if chi == E::ZERO
+        || tie.low_weights.len() != logical_rows
+        || tie.high_weights.len() != logical_rows
+        || tie.symbol_rows.len() != packed
+        || tie.symbol_columns.len() != logical_columns
+    {
+        return Err("A0 PHYSICAL: symbol geometry");
+    }
+
+    let base = power(chi, ZZ_ROWS);
+
+    let on_rows = IndexWeights::powers(base, packed.next_power_of_two().trailing_zeros())?;
+
+    for (j, &expected) in tie.symbol_rows.iter().enumerate() {
+        if on_rows.at(j as u64)? != expected {
+            return Err("A0 PHYSICAL: symbol row coefficient");
+        }
+    }
+
+    let mut columns = vec![E::ZERO; logical_columns.next_power_of_two()];
+
+    columns[..logical_columns].copy_from_slice(&tie.symbol_columns);
+
+    Ok(ReqTerm {
+        born,
+        array: name.into(),
+        scale: E::ONE,
+        on_rows,
+        on_columns: IndexWeights::written(columns),
+    })
+}
+
+/// Assemble the A0 physical equation.
+/// The input already contains the settled affine
+/// equation and complete ordinary batching order.
+pub fn assemble_a0(a: &crate::attention_batch::A0Batch) -> Result<ReqEquation, &'static str> {
+    let s = &a.endpoints.u3.settlement;
+
+    if s.chi == E::ZERO
+        || s.claims.total != 1191
+        || a.batch.next != 1191
+        || s.bound.bindings.len() != 4
+        || s.ties.len() != 5
+        || s.reads.rows.len() != 838
+        || s.reads.covered_entries != 34152
+        || s.reads.combination_weights.len() != ZZ_ROWS
+    {
+        return Err("A0 PHYSICAL: initial inventory");
+    }
+
+    let mut eq = partial_equation(&a.batch.row, &a.masks, 1, 34152, 65536, 3076)?;
+
+    if eq.target != a.target {
+        return Err("A0 PHYSICAL: target mismatch");
+    }
+
+    // Ordinary digit binding claims 344..348.
+    // These have not yet been batched on the
+    // physical array side.
+    let expected = [
+        ("ZZ join", 2),
+        ("BZ leaves", 1),
+        ("BZ bits", 1),
+        ("BZ count", 1),
+    ];
+
+    let mut w = power(s.chi, 344);
+
+    for (claim, (name, count)) in s.bound.bindings.iter().zip(expected) {
+        if claim.name != name || claim.terms.len() != count {
+            return Err("A0 PHYSICAL: binding order");
+        }
+
+        for t in &claim.terms {
+            eq.terms.push(a0_digit_term(t, w)?);
+        }
+
+        w *= s.chi;
+    }
+
+    // Matrix ties and functional reads already
+    // contain their leadF batching powers.
+    let combination = &s.reads.combination_weights;
+
+    let mut tie_columns = vec![E::ZERO; A0_ZZ_COLS];
+
+    let mut read_columns = vec![E::ZERO; A0_ZZ_COLS];
+
+    let mut next = 0_usize;
+
+    for (mu, tie) in s.ties.iter().enumerate() {
+        if tie.matrix != mu || tie.zz_first != next || &tie.combination_weights != combination {
+            return Err("A0 PHYSICAL: matrix tie order");
+        }
+
+        add_digit_window(
+            &mut tie_columns,
+            A0_ZZ_HALF,
+            tie.zz_first,
+            &tie.low_weights,
+            &tie.high_weights,
+        )?;
+
+        next = next
+            .checked_add(tie.low_weights.len())
+            .ok_or("A0 PHYSICAL: tie overflow")?;
+
+        eq.terms.push(a0_symbol_term(tie, s.chi)?);
+    }
+
+    if next != A0_ZZ_HALF {
+        return Err("A0 PHYSICAL: incomplete tie coverage");
+    }
+
+    let mut previous = None;
+
+    for read in &s.reads.rows {
+        if let Some(p) = previous {
+            if p + ZZ_ROWS != read.exponent {
+                return Err("A0 PHYSICAL: read order");
+            }
+        }
+
+        previous = Some(read.exponent);
+
+        let tie = s
+            .ties
+            .get(read.matrix)
+            .ok_or("A0 PHYSICAL: read matrix index")?;
+
+        let end = read
+            .zz_first
+            .checked_add(read.zz_low.len())
+            .ok_or("A0 PHYSICAL: read overflow")?;
+
+        let matrix_end = tie
+            .zz_first
+            .checked_add(tie.low_weights.len())
+            .ok_or("A0 PHYSICAL: matrix overflow")?;
+
+        if read.zz_first < tie.zz_first || end > matrix_end {
+            return Err("A0 PHYSICAL: foreign read window");
+        }
+
+        add_digit_window(
+            &mut read_columns,
+            A0_ZZ_HALF,
+            read.zz_first,
+            &read.zz_low,
+            &read.zz_high,
+        )?;
+    }
+
+    if previous.and_then(|p| p.checked_add(ZZ_ROWS)) != Some(s.reads.next_exponent) {
+        return Err("A0 PHYSICAL: final read exponent");
+    }
+
+    eq.terms.push(a0_zz_row(combination, tie_columns)?);
+
+    eq.terms.push(a0_zz_row(combination, read_columns)?);
+
+    validate_a0_handoff(&eq)?;
+
+    Ok(eq)
+}
+
+fn a0_shape(born: usize, array: &str) -> Result<(usize, usize), &'static str> {
+    match (born, array) {
+        (1, "U3") => Ok((1, 34152)),
+        (1, "ZZ") => Ok((128, 61440)),
+        (1, "BZ") => Ok((32, 2048)),
+        _ => {
+            let &(_, _, r, c) = A0_SYMBOLS
+                .iter()
+                .find(|&&(name, origin, _, _)| array == name && born == origin)
+                .ok_or("A0 PHYSICAL: array identity")?;
+
+            Ok((r.div_ceil(3), c))
+        }
+    }
+}
+
+pub fn validate_a0_handoff(eq: &ReqEquation) -> Result<(), &'static str> {
+    use std::collections::BTreeMap;
+
+    let expected = BTreeMap::from([
+        ((1, "U3"), 1_usize),
+        ((1, "ZZ"), 4),
+        ((1, "BZ"), 3),
+        ((1, "M0"), 1),
+        ((1, "M1"), 1),
+        ((1, "M2"), 1),
+        ((1, "M3"), 1),
+        ((0, "M6"), 1),
+    ]);
+
+    let mut actual = BTreeMap::new();
+
+    for t in &eq.terms {
+        let (r, c) = a0_shape(t.born, &t.array)?;
+
+        t.on_rows.at((r - 1) as u64)?;
+        t.on_columns.at((c - 1) as u64)?;
+
+        *actual.entry((t.born, t.array.as_str())).or_insert(0_usize) += 1;
+    }
+
+    if actual != expected || eq.terms.len() != 13 {
+        return Err("A0 PHYSICAL: incomplete term inventory");
+    }
+
+    if eq.on_masks.len() != 3076 || eq.on_masks.contains(&E::ZERO) {
+        return Err("A0 PHYSICAL: mask inventory");
+    }
+
+    Ok(())
+}
+
+/// Diagnostic-only factor export.
+/// Never imports reference coefficients.
+pub fn export_a0_physical(eq: &ReqEquation) -> Result<(), &'static str> {
+    if std::env::var_os("RUSTFLASH_A0_DUMP").is_none() {
+        return Ok(());
+    }
+
+    validate_a0_handoff(eq)?;
+
+    for (id, t) in eq.terms.iter().enumerate() {
+        let (r, c) = a0_shape(t.born, &t.array)?;
+
+        println!(
+            "A0_PHYS_RUST_TERM {} {} {} {} {}",
+            id, t.born, t.array, r, c,
+        );
+
+        for i in 0..r {
+            println!(
+                "A0_PHYS_RUST row {} {} {:?}",
+                id,
+                i,
+                t.scale * t.on_rows.at(i as u64)?,
+            );
+        }
+
+        for j in 0..c {
+            println!(
+                "A0_PHYS_RUST col {} {} {:?}",
+                id,
+                j,
+                t.on_columns.at(j as u64)?,
+            );
+        }
+    }
+
+    println!("A0_PHYS_RUST_END {}", eq.terms.len());
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod a0_physical_tests {
+    use super::*;
+
+    #[test]
+    fn exact_a0_physical_geometry() {
+        assert_eq!(a0_shape(1, "U3"), Ok((1, 34152)));
+        assert_eq!(a0_shape(1, "ZZ"), Ok((128, 61440)));
+        assert_eq!(a0_shape(1, "BZ"), Ok((32, 2048)));
+        assert_eq!(a0_shape(1, "M0"), Ok((683, 120)));
+        assert_eq!(a0_shape(1, "M1"), Ok((1366, 4)));
+        assert_eq!(a0_shape(1, "M2"), Ok((2731, 32)));
+        assert_eq!(a0_shape(1, "M3"), Ok((2731, 1024)));
+        assert_eq!(a0_shape(0, "M6"), Ok((2731, 96)));
+    }
+
+    #[test]
+    fn wrong_a0_origin_rejected() {
+        assert!(a0_shape(1, "M6").is_err());
+        assert!(a0_shape(0, "U3").is_err());
+        assert!(a0_shape(0, "M0").is_err());
+        assert!(a0_shape(1, "M4").is_err());
+    }
+
+    #[test]
+    fn exact_a0_zz_padding() {
+        let combination = vec![E::ONE; 128];
+
+        let mut cols = vec![E::ZERO; A0_ZZ_COLS];
+
+        cols[0] = E::ONE;
+        cols[A0_ZZ_HALF] = E::ONE;
+        cols[A0_ZZ_COLS - 1] = E::ONE;
+
+        let t = a0_zz_row(&combination, cols).unwrap();
+
+        assert_eq!(t.born, 1);
+        assert_eq!(t.on_columns.at(0), Ok(E::ONE));
+        assert_eq!(t.on_columns.at(30720), Ok(E::ONE));
+        assert_eq!(t.on_columns.at(61439), Ok(E::ONE));
+        assert_eq!(t.on_columns.at(61440), Ok(E::ZERO));
+        assert_eq!(t.on_columns.at(65535), Ok(E::ZERO));
+    }
+
+    #[test]
+    fn invalid_a0_zz_geometry_rejected() {
+        assert!(a0_zz_row(&[E::ONE; 64], vec![E::ZERO; A0_ZZ_COLS],).is_err());
+
+        assert!(a0_zz_row(&[E::ONE; 128], vec![E::ZERO; A0_ZZ_COLS - 1],).is_err());
+    }
+}
