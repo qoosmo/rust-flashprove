@@ -6358,6 +6358,380 @@ impl Group3Start {
     }
 }
 
+/// Outstanding A1 relation after native FOLD.
+/// The additional REPLY and CS remain pending.
+pub struct A1Fold {
+    pub session: PscSession,
+    pub book: TreeBook,
+    pub request: BoundRequest,
+    pub layout: ReqLayout,
+    pub bindings: OracleBindings,
+    pub single: flashprove_iop::fold::SingleRows,
+    pub next_round: usize,
+}
+
+impl A1Bat {
+    pub fn reduce_a1_fold(self, proof: &[u8], chain: &ChainWalk) -> Result<A1Fold, String> {
+        use flashprove_iop::fold;
+
+        let k = self.fold_shape.layout.k;
+        let h = self.fold_shape.layout.h;
+
+        let first = self.next_round;
+
+        if k != 7 || h != 0 || first != 6399 {
+            return Err("A1 FOLD: unexpected reference geometry".into());
+        }
+
+        // The FOLD mask was committed during initial SEND.
+        // Consequently this round contains only sigma.
+        let raw = message(proof, chain, first, "FOLD epsilon", RoundKind::Epsilon)?;
+
+        let sigma = extension(raw)?;
+
+        let eps = chain
+            .draw(first as u64)
+            .ok_or("A1 FOLD: missing epsilon draw")?
+            .extension()
+            .map_err(|e| e.to_string())?;
+
+        let mut running = fold::FoldVerifierRounds::new(sigma, eps, self.row.target);
+
+        let mut direct = sigma + eps * self.row.target;
+
+        if direct != running.claim() {
+            return Err("A1 FOLD: initial target mismatch".into());
+        }
+
+        println!(
+            "A1_FOLD_START round={} k={} h={} sigma={:?} epsilon={:?} target={:?}",
+            first, k, h, sigma, eps, direct
+        );
+
+        let mut gamma = Vec::with_capacity(k as usize);
+
+        let two = E::ONE + E::ONE;
+
+        for j in 0..k as usize {
+            let r = first + 1 + j;
+
+            let raw = message(proof, chain, r, "FOLD round", RoundKind::Algebraic)?;
+
+            if raw.len() != 48 {
+                return Err("A1 FOLD: invalid polynomial message".into());
+            }
+
+            let c0 = extension(&raw[..24])?;
+            let c2 = extension(&raw[24..])?;
+
+            let g = chain
+                .draw(r as u64)
+                .ok_or("A1 FOLD: missing round draw")?
+                .extension()
+                .map_err(|e| e.to_string())?;
+
+            let before = direct;
+
+            // Direct recurrence independent of
+            // FoldVerifierRounds::round().
+            let c1 = before - two * c0 - c2;
+
+            if c0 + (c0 + c1 + c2) != before {
+                return Err("A1 FOLD: sumcheck identity".into());
+            }
+
+            direct = c0 + c1 * g + c2 * g * g;
+
+            running.round(c0, c2, g);
+
+            if running.claim() != direct {
+                return Err("A1 FOLD: recurrence mismatch".into());
+            }
+
+            gamma.push(g);
+
+            println!(
+                "A1_FOLD_POLYNOMIAL index={} c0={:?} c1={:?} c2={:?} gamma={:?}",
+                j, c0, c1, c2, g,
+            );
+
+            println!(
+                "A1_FOLD_ROUND index={} round={} rows_before={} rows_after={} target={:?}",
+                j,
+                r,
+                1_u64 << (k as usize - j),
+                1_u64 << (k as usize - j - 1),
+                direct
+            );
+        }
+
+        let next = first + k as usize + 1;
+
+        if next != 6407 {
+            return Err("A1 FOLD: wrong REPLY boundary".into());
+        }
+
+        // FOLD ends at the additional A1 REPLY.
+        // Inspect its boundary only.
+        // Do not consume or accept its contents here.
+        let next_record = chain
+            .rounds
+            .get(next - 1)
+            .ok_or("A1 FOLD: missing next boundary")?;
+
+        if next_record.round != next as u64
+            || next_record.name != "REPLY"
+            || next_record.message_bytes != 24
+        {
+            return Err(format!(
+                "A1 FOLD: unexpected next round {} {:?}",
+                next_record.round, next_record.name
+            ));
+        }
+
+        let st = self.session.statement();
+
+        let base_len = st.codes().base[self.fold_shape.code as usize].ell;
+
+        let mask_len = st.codes().mask[self.fold_shape.mask_code as usize].ell;
+
+        // Independent mask-coefficient checks.
+        // h=0: there is no mask-row dimension to fold.
+        let old_factor = gamma.iter().fold(eps, |x, &g| x * g);
+
+        let expected_old: Vec<E> = self.row.d.iter().map(|&x| x * old_factor).collect();
+
+        let kept_before = self.row.kept.clone();
+
+        if kept_before.len() != 1 || kept_before[0].oracle != 24 || self.fresh_mask != 26 {
+            return Err("A1 FOLD: unexpected oracle identity".into());
+        }
+        let main_before = self.row.c.clone();
+
+        let single = fold::fold_output(
+            st,
+            &self.fold_shape,
+            self.row,
+            self.fresh_mask,
+            eps,
+            &gamma,
+            direct,
+        );
+
+        if single.target != direct
+            || single.gamma != gamma
+            || single.fresh != self.fresh_mask
+            || single.masks != 2
+            || single.d.len() != 2
+        {
+            return Err("A1 FOLD: output metadata".into());
+        }
+
+        if !single.c.fits(self.fold_shape.layout.log_ell) {
+            return Err("A1 FOLD: folded main length".into());
+        }
+
+        if single.d.iter().any(|d| d.len() != mask_len as usize) {
+            return Err("A1 FOLD: mask length".into());
+        }
+
+        if single.d[0] != expected_old {
+            return Err("A1 FOLD: old mask coefficient mismatch".into());
+        }
+
+        // Explicit hiding polynomial weights for h=0:
+        // g_1^2 * prod_{j>1} g_j,
+        // then g_i and g_i^2 times the subsequent product,
+        // together with the leading constant contribution.
+        let mut fresh_expected = vec![E::ZERO; mask_len as usize];
+
+        fresh_expected[0] = gamma.iter().fold(E::ONE, |x, &g| x * g);
+
+        let mut col = 1_usize;
+
+        for i in 0..gamma.len() {
+            let tail = gamma[i + 1..].iter().fold(E::ONE, |x, &g| x * g);
+
+            if i != 0 {
+                fresh_expected[col] = gamma[i] * tail;
+                col += 1;
+            }
+
+            fresh_expected[col] = gamma[i] * gamma[i] * tail;
+            col += 1;
+        }
+
+        fresh_expected[col] = E::ONE;
+        col += 1;
+
+        if col as u64 != fold::fold_mask_columns(k, h) || single.d[1] != fresh_expected {
+            return Err("A1 FOLD: fresh mask coefficient mismatch".into());
+        }
+
+        println!(
+            "A1_FOLD_MASK_DIFFERENTIAL old={} fresh={} active_fresh={}",
+            expected_old.len(),
+            fresh_expected.len(),
+            col,
+        );
+
+        // Verify the exact kept-oracle scaling on
+        // deterministic boundary positions.
+        let kept_factor = gamma.iter().fold(eps, |x, &g| x * (E::ONE - g));
+
+        if single.kept.len() != kept_before.len() || single.kept.len() != 1 {
+            return Err("A1 FOLD: kept oracle inventory".into());
+        }
+
+        let mut kept_checks = 0_usize;
+
+        for (old, new) in kept_before.iter().zip(&single.kept) {
+            if old.oracle != new.oracle {
+                return Err("A1 FOLD: kept identity mismatch".into());
+            }
+
+            let bits = st.table_bits(old.oracle, flashprove_iop::relation::Part::Main);
+
+            let len = 1_u64 << bits;
+
+            if !new.c.fits(bits) {
+                return Err("A1 FOLD: kept form geometry".into());
+            }
+
+            for j in [0, 1, len / 2, len - 1] {
+                if new.c.at(j) != kept_factor * old.c.at(j) {
+                    return Err("A1 FOLD: kept coefficient mismatch".into());
+                }
+
+                kept_checks += 1;
+            }
+
+            println!("A1_FOLD_KEPT oracle={} entries={}", old.oracle, len);
+        }
+
+        // Independently evaluate a fixed set of folded
+        // main coefficients using the multilinear basis.
+        let mut weights = vec![E::ONE];
+
+        for &g in &gamma {
+            let mut next = Vec::with_capacity(weights.len() * 2);
+
+            for &w in &weights {
+                next.push(w * (E::ONE - g));
+            }
+
+            for &w in &weights {
+                next.push(w * g);
+            }
+
+            weights = next;
+        }
+
+        if weights.len() != (1_usize << k) {
+            return Err("A1 FOLD: basis length".into());
+        }
+
+        let positions = [
+            0_u64,
+            1,
+            base_len / 4,
+            base_len / 2,
+            base_len - 2,
+            base_len - 1,
+        ];
+
+        for j in positions {
+            let mut want = E::ZERO;
+
+            for (i, &weight) in weights.iter().enumerate() {
+                let index = (j << k) | i as u64;
+                want += weight * main_before.at(index);
+            }
+
+            want *= eps;
+
+            if single.c.at(j) != want {
+                return Err(format!("A1 FOLD: main coefficient mismatch at {j}"));
+            }
+        }
+
+        println!("A1_FOLD_MAIN_COEFFICIENT_CHECKS={}", positions.len());
+
+        println!("A1_FOLD_KEPT_COEFFICIENT_CHECKS={kept_checks}");
+
+        // Negative recurrence test: changing the final
+        // c0 changes the final claim by (1 - 2*g).
+        let last = first + k as usize;
+
+        let raw = message(proof, chain, last, "FOLD round", RoundKind::Algebraic)?;
+
+        let last_c0 = extension(&raw[..24])?;
+        let last_c2 = extension(&raw[24..])?;
+        let last_g = gamma[k as usize - 1];
+
+        let mut mutated = fold::FoldVerifierRounds::new(sigma, eps, E::ZERO);
+
+        // Isolated local recurrence test with identical
+        // incoming claim and challenge.
+        let mut honest = mutated;
+
+        honest.round(last_c0, last_c2, last_g);
+
+        mutated.round(last_c0 + E::ONE, last_c2, last_g);
+
+        let delta = E::ONE - two * last_g;
+
+        if mutated.claim() - honest.claim() != delta || delta == E::ZERO {
+            return Err("A1 FOLD: mutation recurrence test".into());
+        }
+
+        println!("A1_FOLD_MUTATION_PROPAGATED=PASS");
+
+        if single.kept_rows != 1 || col != 15 {
+            return Err("A1 FOLD: output inventory".into());
+        }
+
+        println!(
+            "A1_FOLD_TARGET={},{},{}",
+            single.target.0[0].value(),
+            single.target.0[1].value(),
+            single.target.0[2].value(),
+        );
+
+        println!(
+            "A1_FOLD_OUTPUT main={} mask_rows={} mask_columns={} kept={} kept_rows={} fresh={} next_round={}",
+            base_len,
+            single.d.len(),
+            mask_len,
+            single.kept.len(),
+            single.kept_rows,
+            single.fresh,
+            next,
+        );
+
+        println!("A1_FOLD_SCALAR_RECURRENCE=PASS");
+        println!("A1_FOLD_COEFFICIENT_CHECKS=PASS");
+        println!("A1_FOLD_NATIVE=PASS");
+        println!(
+            "A1_REPLY_BOUNDARY round={} bytes={}",
+            next_record.round, next_record.message_bytes,
+        );
+
+        println!("A1_REPLY=PENDING");
+        println!("A1_CS_DISCHARGE=PENDING");
+
+        Ok(A1Fold {
+            session: self.session,
+            book: self.book,
+            request: self.request,
+            layout: self.layout,
+            bindings: self.bindings,
+            single,
+            next_round: next,
+        })
+    }
+}
+
 #[cfg(test)]
 mod cs_opening_tests {
     use super::*;
