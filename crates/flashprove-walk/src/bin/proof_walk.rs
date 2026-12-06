@@ -1610,7 +1610,42 @@ fn run(args: &[String]) -> Result<(), String> {
         println!("G1_REQ_EQUATION_NATIVE=PASS");
         println!("G1_CPP_DIFFERENTIAL=PENDING");
         println!("G1_PHYSICAL_EXACT=PENDING");
-        println!("G1_REQ_ADMISSION=PENDING");
+
+        let admitted = group2.admit_group2_equation(&proof, first, &physical)?;
+
+        if admitted.group != 2
+            || admitted.carrying != 14
+            || admitted.fresh_mask != 19
+            || admitted.next_round != 4856
+            || admitted.session.left(16)? != 4988
+        {
+            return Err("G1 REQ: final live handoff mismatch".into());
+        }
+
+        if lin_pending.matrix_rows() != 59392
+            || lin_pending.psi().len() != 11
+            || lin_pending.beta() != weight_merge.beta
+            || lin_pending.target() != weight_merge.fvp
+        {
+            return Err("G1 REQ: pending weight claim lost".into());
+        }
+
+        println!(
+            "G1_LIN_PENDING_PRESERVED slot={} rows={} columns={} target={:?}",
+            weight_merge.outgoing_slot,
+            lin_pending.matrix_rows(),
+            1_u64 << lin_pending.psi().len(),
+            lin_pending.target(),
+        );
+
+        println!(
+            "G1_BAT_HANDOFF group={} carrying={} fresh={} next_round={}",
+            admitted.group, admitted.carrying, admitted.fresh_mask, admitted.next_round,
+        );
+
+        println!("G1_REQ_ADMISSION_NATIVE=PASS");
+        println!("G1_WEIGHT_LIN_DISCHARGE=PENDING");
+        println!("G1_BAT=PENDING");
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {
