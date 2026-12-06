@@ -73,9 +73,16 @@ impl Batch {
         Ok(batch)
     }
 
+    pub fn head(chi: E) -> Result<Self, String> {
+        let mut b = Self::new(chi)?;
+        b.diagnostic_prefix = "H";
+        Ok(b)
+    }
+
     fn advance(&mut self) {
         let enabled = match self.diagnostic_prefix {
             "A0" => std::env::var_os("RUSTFLASH_A0_DUMP").is_some(),
+            "H" => std::env::var_os("RUSTFLASH_H_DUMP").is_some(),
             "A1" => std::env::var_os("RUSTFLASH_A1_DUMP").is_some(),
             "G1" => std::env::var_os("RUSTFLASH_G1_DUMP").is_some(),
             _ => std::env::var_os("RUSTFLASH_G0_DUMP").is_some(),

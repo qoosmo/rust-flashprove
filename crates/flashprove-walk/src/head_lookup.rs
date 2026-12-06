@@ -3835,6 +3835,140 @@ impl HeadWeightBindings {
     }
 }
 
+pub struct HeadBatch {
+    pub settlement: HeadSettlement,
+    pub batch: crate::model_segment_batch::Batch,
+    pub masks: flashprove_iop::hidden::MaskEquation,
+    pub target: E,
+}
+
+impl HeadSettlement {
+    pub fn settle(self) -> Result<HeadBatch, String> {
+        use crate::model_segment_batch::{check_free_slot, Batch};
+
+        let bound = &self
+            .weight
+            .join
+            .policy
+            .ledger
+            .endpoints
+            .covered
+            .functional
+            .bindings;
+
+        let state = &bound.digits.small.norm.planes.lookup.state;
+
+        if self.claims.total != 897
+            || state.next_slot != 2879
+            || state.at + 1 != 7984
+            || self.ordinary.len() != 111
+            || self.digit_rows.len() != 67
+            || self.ties.len() != 5
+            || self.reads.rows.len() != 707
+            || self.suffix.len() != 3
+        {
+            return Err("H BATCH: invalid entry".into());
+        }
+
+        let mut batch = Batch::head(self.chi)?;
+
+        for row in &self.ordinary {
+            batch.equation(row, E::ONE);
+        }
+
+        batch.boundary(111, "H-ordinary")?;
+
+        for row in &self.digit_rows {
+            batch.equation(row, E::ONE);
+        }
+
+        batch.boundary(178, "H-digit-forest")?;
+
+        for claim in &bound.bindings {
+            batch.affine(&claim.affine);
+        }
+
+        batch.boundary(182, "H-digit-bindings")?;
+
+        for tie in &self.ties {
+            batch.prebatched_constant(tie.constant);
+        }
+
+        batch.boundary(187, "H-matrix-ties")?;
+
+        for read in &self.reads.rows {
+            batch.prebatched_read(read);
+        }
+
+        batch.boundary(894, "H-functional-reads")?;
+
+        for row in &self.suffix {
+            batch.equation(row, E::ONE);
+        }
+
+        batch.boundary(897, "H-final-suffix")?;
+
+        if batch.power != (0..897).fold(E::ONE, |p, _| p * self.chi)
+            || batch.row.entries.keys().any(|&j| j >= 11264)
+        {
+            return Err("H BATCH: power or U3 bounds".into());
+        }
+
+        let masks = check_free_slot(
+            &batch.row.hidden,
+            &state.slots,
+            state.next_slot,
+            self.weight.merge.outgoing_slot,
+        )?;
+
+        if masks.coefficients.len() != 2878 || masks.coefficients.contains_key(&2878) {
+            return Err("H BATCH: mask inventory".into());
+        }
+
+        let target = E::ZERO - masks.constant;
+
+        println!("H_DIFF chi {:?}", self.chi);
+
+        println!("H_RAW_CONSTANT {:?}", batch.row.hidden.constant,);
+
+        println!(
+            "H_SETTLEMENT_SHIFT {:?}",
+            masks.constant - batch.row.hidden.constant,
+        );
+
+        for j in 0..2879 {
+            let w = masks.coefficients.get(&j).copied().unwrap_or(E::ZERO);
+
+            println!("H_DIFF mask {} {:?}", j, w);
+        }
+
+        for j in 0..11264 {
+            let w = batch.row.entries.get(&j).copied().unwrap_or(E::ZERO);
+
+            println!("H_DIFF u3 {} {:?}", j, w);
+        }
+
+        println!("H_DIFF constant {:?}", masks.constant);
+        println!("H_DIFF target {:?}", target);
+
+        println!(
+            "H_BATCH_INVENTORY claims=897 slots=2879 masks=2878 u3_nonzero={} u3_domain=11264",
+            batch.row.entries.len(),
+        );
+
+        println!("H_FREE_SLOT=2878");
+        println!("H_BATCH_TARGET={target:?}");
+        println!("H_AFFINE_BATCH_NATIVE=PASS");
+
+        Ok(HeadBatch {
+            settlement: self,
+            batch,
+            masks,
+            target,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

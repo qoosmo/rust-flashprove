@@ -1931,3 +1931,254 @@ mod a1_origin_tests {
         assert!(a1_origin(0, "M0").is_err());
     }
 }
+
+// H: four new matrices and one inherited
+// G1 residual-stream matrix.
+const H_SYMBOLS: [(&str, usize, usize, usize); 5] = [
+    ("M0", 4, 16384, 20),
+    ("M1", 4, 4096, 16),
+    ("M2", 4, 4096, 2),
+    ("M3", 4, 8192, 1536),
+    ("M7", 2, 8192, 20),
+];
+
+pub fn assemble_head(a: &crate::head_lookup::HeadBatch) -> Result<ReqEquation, &'static str> {
+    let s = &a.settlement;
+
+    let bindings = &s
+        .weight
+        .join
+        .policy
+        .ledger
+        .endpoints
+        .covered
+        .functional
+        .bindings
+        .bindings;
+
+    if s.claims.total != 897
+        || a.batch.next != 897
+        || bindings.len() != 4
+        || s.ties.len() != 5
+        || s.reads.rows.len() != 707
+        || s.reads.covered_entries != 11264
+        || s.reads.combination_weights.len() != 128
+    {
+        return Err("H PHYSICAL: initial inventory");
+    }
+
+    let mut eq = partial_equation(&a.batch.row, &a.masks, 4, 11264, 16384, 2879)?;
+
+    if eq.target != a.target {
+        return Err("H PHYSICAL: target mismatch");
+    }
+
+    // Four digit-binding claims, five terms.
+    let expected = [
+        ("ZZ join", 2),
+        ("BZ leaves", 1),
+        ("BZ bits", 1),
+        ("BZ count", 1),
+    ];
+
+    let mut w = power(s.chi, 178);
+
+    for (claim, (name, count)) in bindings.iter().zip(expected) {
+        if claim.name != name || claim.terms.len() != count {
+            return Err("H PHYSICAL: digit order");
+        }
+
+        for t in &claim.terms {
+            eq.terms.push(digit_term(t, 4, w)?);
+        }
+
+        w *= s.chi;
+    }
+
+    // Matrix ties and read rows already
+    // contain their full leadF coefficients.
+    const HALF: usize = 40960;
+    const COLS: usize = 81920;
+
+    let combination = &s.reads.combination_weights;
+
+    let mut tie_columns = vec![E::ZERO; COLS];
+    let mut read_columns = vec![E::ZERO; COLS];
+
+    let mut next = 0;
+
+    for (mu, tie) in s.ties.iter().enumerate() {
+        let (name, born, rows, cols) = H_SYMBOLS[mu];
+
+        let packed = rows.div_ceil(3);
+
+        if tie.matrix != mu
+            || tie.zz_first != next
+            || &tie.combination_weights != combination
+            || tie.low_weights.len() != rows
+            || tie.high_weights.len() != rows
+            || tie.symbol_rows.len() != packed
+            || tie.symbol_columns.len() != cols
+        {
+            return Err("H PHYSICAL: tie geometry");
+        }
+
+        add_digit_window(
+            &mut tie_columns,
+            HALF,
+            tie.zz_first,
+            &tie.low_weights,
+            &tie.high_weights,
+        )?;
+
+        next += rows;
+
+        let base = power(s.chi, 128);
+
+        let on_rows = IndexWeights::powers(base, packed.next_power_of_two().trailing_zeros())?;
+
+        for (j, &v) in tie.symbol_rows.iter().enumerate() {
+            if on_rows.at(j as u64)? != v {
+                return Err("H PHYSICAL: symbol row");
+            }
+        }
+
+        let mut columns = vec![E::ZERO; cols.next_power_of_two()];
+
+        columns[..cols].copy_from_slice(&tie.symbol_columns);
+
+        eq.terms.push(ReqTerm {
+            born,
+            array: name.into(),
+            scale: E::ONE,
+            on_rows,
+            on_columns: IndexWeights::written(columns),
+        });
+    }
+
+    if next != HALF {
+        return Err("H PHYSICAL: incomplete tie coverage");
+    }
+
+    for read in &s.reads.rows {
+        let tie = s.ties.get(read.matrix).ok_or("H PHYSICAL: read matrix")?;
+
+        let end = read
+            .zz_first
+            .checked_add(read.zz_low.len())
+            .ok_or("H PHYSICAL: read overflow")?;
+
+        if read.zz_first < tie.zz_first || end > tie.zz_first + tie.low_weights.len() {
+            return Err("H PHYSICAL: foreign read");
+        }
+
+        add_digit_window(
+            &mut read_columns,
+            HALF,
+            read.zz_first,
+            &read.zz_low,
+            &read.zz_high,
+        )?;
+    }
+
+    for mut columns in [tie_columns, read_columns] {
+        columns.resize(131072, E::ZERO);
+
+        eq.terms.push(zz_virtual_row(4, combination, columns)?);
+    }
+
+    validate_head_handoff(&eq)?;
+
+    Ok(eq)
+}
+
+fn head_shape(born: usize, array: &str) -> Result<(usize, usize), &'static str> {
+    match (born, array) {
+        (4, "U3") => Ok((1, 11264)),
+        (4, "ZZ") => Ok((128, 81920)),
+        (4, "BZ") => Ok((32, 2048)),
+        _ => {
+            let &(_, _, r, c) = H_SYMBOLS
+                .iter()
+                .find(|&&(name, origin, _, _)| name == array && origin == born)
+                .ok_or("H PHYSICAL: array identity")?;
+
+            Ok((r.div_ceil(3), c))
+        }
+    }
+}
+
+pub fn validate_head_handoff(eq: &ReqEquation) -> Result<(), &'static str> {
+    use std::collections::BTreeMap;
+
+    let expected = BTreeMap::from([
+        ((4, "U3"), 1_usize),
+        ((4, "ZZ"), 4),
+        ((4, "BZ"), 3),
+        ((4, "M0"), 1),
+        ((4, "M1"), 1),
+        ((4, "M2"), 1),
+        ((4, "M3"), 1),
+        ((2, "M7"), 1),
+    ]);
+
+    let mut actual = BTreeMap::new();
+
+    for t in &eq.terms {
+        let (r, c) = head_shape(t.born, &t.array)?;
+
+        t.on_rows.at((r - 1) as u64)?;
+        t.on_columns.at((c - 1) as u64)?;
+
+        *actual.entry((t.born, t.array.as_str())).or_insert(0_usize) += 1;
+    }
+
+    if actual != expected || eq.terms.len() != 13 {
+        return Err("H PHYSICAL: term inventory");
+    }
+
+    if eq.on_masks.len() != 2879
+        || eq.on_masks[2878] != E::ZERO
+        || eq.on_masks[..2878].contains(&E::ZERO)
+    {
+        return Err("H PHYSICAL: mask inventory");
+    }
+
+    Ok(())
+}
+
+pub fn export_head_physical(eq: &ReqEquation) -> Result<(), &'static str> {
+    validate_head_handoff(eq)?;
+
+    for (i, t) in eq.terms.iter().enumerate() {
+        let (r, c) = head_shape(t.born, &t.array)?;
+
+        println!(
+            "H_PHYSICAL_TERM id={} born={} array={} rows={} columns={} scale={:?}",
+            i, t.born, t.array, r, c, t.scale,
+        );
+
+        for j in 0..r {
+            println!(
+                "H_PHYSICAL_FACTOR term={} axis=row index={} value={:?}",
+                i,
+                j,
+                t.on_rows.at(j as u64)?,
+            );
+        }
+
+        for j in 0..c {
+            println!(
+                "H_PHYSICAL_FACTOR term={} axis=column index={} value={:?}",
+                i,
+                j,
+                t.on_columns.at(j as u64)?,
+            );
+        }
+    }
+
+    println!("H_PHYSICAL_REQ terms=13 arrays=8 masks=2879");
+    println!("H_PHYSICAL_REQ_ASSEMBLY=PASS");
+
+    Ok(())
+}

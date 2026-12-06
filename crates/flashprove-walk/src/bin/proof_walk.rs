@@ -2676,7 +2676,25 @@ fn run(args: &[String]) -> Result<(), String> {
             }
 
             println!("H_SETTLEMENT_CONNECTED=PASS");
-            println!("H_FINAL_AFFINE_BATCH=PENDING");
+
+            let head_batch = head_settlement.settle()?;
+
+            let head_equation = flashprove_walk::model_physical_req::assemble_head(&head_batch)?;
+
+            flashprove_walk::model_physical_req::export_head_physical(&head_equation)?;
+
+            if head_equation.terms.len() != 13
+                || head_equation.on_masks.len() != 2879
+                || head_equation.target != head_batch.target
+                || head.session.left(31)? != 8191
+            {
+                return Err("H PHYSICAL: invalid handoff".into());
+            }
+
+            println!("H_PHYSICAL_CONNECTED=PASS");
+            println!("H_CPP_DIFFERENTIAL=PENDING");
+            println!("H_BAT_DISCHARGE=PENDING");
+
             println!("H_REQ_EQUATION=PENDING");
 
             println!("H_NORM_ENDPOINT_BINDINGS=PENDING");
