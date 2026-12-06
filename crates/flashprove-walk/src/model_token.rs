@@ -23,7 +23,7 @@ fn e(n: u64) -> E {
     E::from_base(Fp::from_canonical(n).unwrap())
 }
 
-fn powers(x: E, n: usize) -> Vec<E> {
+pub(crate) fn powers(x: E, n: usize) -> Vec<E> {
     let mut out = Vec::with_capacity(n);
     let mut p = E::ONE;
 
@@ -35,7 +35,7 @@ fn powers(x: E, n: usize) -> Vec<E> {
     out
 }
 
-fn point(
+pub(crate) fn point(
     chain: &ChainWalk,
     at: usize,
     name: &str,
@@ -58,7 +58,7 @@ fn point(
         .collect()
 }
 
-fn prefix(
+pub(crate) fn prefix(
     proof: &[u8],
     chain: &ChainWalk,
     state: &mut LookupState,

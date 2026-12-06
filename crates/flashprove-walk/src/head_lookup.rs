@@ -987,9 +987,342 @@ impl HeadLookup {
     }
 }
 
+/// A reconstructed masked head product or token PSC.
+/// Endpoint and committed-array ties remain outstanding.
+#[derive(Debug)]
+pub struct HeadReduction {
+    pub point: Vec<E>,
+    pub end_first: u32,
+    pub ends: Vec<E>,
+    pub claim_first: u32,
+    pub row: flashprove_iop::hidden::Affine,
+}
+
+pub struct HeadNormalization {
+    pub planes: HeadPlanes,
+    pub pv: Vec<E>,
+    pub convolution_first: u32,
+    pub convolution_weights: Vec<E>,
+    pub products_first: u32,
+    pub product_weights: Vec<E>,
+    pub norm: HeadReduction,
+    pub ledger: HeadReduction,
+    pub reciprocal: HeadReduction,
+    pub logits: HeadReduction,
+}
+
+fn head_products(values: &[E], weights: &[E]) -> Result<E, &'static str> {
+    if values.len() != 4 || weights.len() != 7 {
+        return Err("H NORM: ledger product geometry");
+    }
+
+    let a = values[0];
+    let b = values[1];
+    let lo = values[2];
+    let hi = values[3];
+
+    let products = [a * a, a * b, b * b, lo * a, lo * b, hi * a, hi * b];
+
+    Ok(products
+        .iter()
+        .zip(weights)
+        .fold(E::ZERO, |s, (&x, &w)| s + x * w))
+}
+
+/// Shared PSC reduction for the three token
+/// sumchecks of the output head.
+fn head_token_psc(
+    proof: &[u8],
+    chain: &crate::ChainWalk,
+    state: &mut crate::lookup_levels::LookupState,
+    point: &[E],
+    shown: usize,
+    products: Option<&[E]>,
+) -> Result<HeadReduction, String> {
+    use crate::model_token::prefix;
+    use crate::psc_channel::PscChannel;
+    use flashprove_iop::hidden::{reduce_mask_only, Affine};
+    use flashprove_iop::psc::{self, Weight};
+
+    if !matches!(point.len(), 6 | 15)
+        || !matches!(shown, 2 | 4)
+        || (shown == 4) != products.is_some()
+    {
+        return Err("H TOKEN: invalid geometry".into());
+    }
+
+    let at = state.at;
+    let first = prefix(proof, chain, state, 1, 24)?;
+
+    let start = Affine::slot(first);
+    let target = state.slots.public_part(&start)?;
+
+    let weights = point
+        .iter()
+        .map(|&z| Weight::equality(z, 3))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut channel = PscChannel::new(proof, chain, state.at)?;
+
+    let reduction = psc::reduce(&mut channel, &weights, target, shown, 2, 0, |_, v| {
+        let value = if let Some(w) = products {
+            head_products(v, w)?
+        } else {
+            v[0] * v[1]
+        };
+
+        Ok(vec![value])
+    })?;
+
+    let hp = 2 * point.len() + 3;
+
+    if reduction.point.len() != point.len()
+        || reduction.fresh_hp.len() != hp
+        || reduction.ends.len() != shown
+    {
+        return Err("H TOKEN: unexpected PSC output".into());
+    }
+
+    let end_first = state.next_slot + hp as u32;
+
+    let (row, next) = reduce_mask_only(&mut state.slots, state.next_slot, &start, &reduction)?;
+
+    state.next_slot = next;
+    state.at = channel.next_index();
+
+    if state.next_slot != end_first + shown as u32 {
+        return Err("H TOKEN: invalid slot accounting".into());
+    }
+
+    println!(
+        "H_TOKEN_PSC start_round={} vars={} claim={} end_first={} next_slot={} next_round={}",
+        at + 1,
+        point.len(),
+        first,
+        end_first,
+        state.next_slot,
+        state.at + 1,
+    );
+
+    Ok(HeadReduction {
+        point: reduction.point,
+        end_first,
+        ends: reduction.ends,
+        claim_first: first,
+        row,
+    })
+}
+
+impl HeadPlanes {
+    pub fn reduce_normalization(
+        mut self,
+        proof: &[u8],
+        chain: &crate::ChainWalk,
+    ) -> Result<HeadNormalization, String> {
+        use crate::model_token::{point, powers, prefix};
+        use crate::psc_channel::PscChannel;
+
+        use flashprove_iop::hidden::{reduce_mask_only, Affine};
+
+        use flashprove_iop::psc::{self, Weight};
+        use flashprove_iop::psc_weights::inverse;
+
+        if self.lookup.state.at + 1 != 7246
+            || self.lookup.state.next_slot != 1531
+            || self.lookup.state.equations.len() != 74
+            || self.call_points.len() != 6
+        {
+            return Err("H NORM: invalid entry".into());
+        }
+
+        let state = &mut self.lookup.state;
+
+        let pv = point(chain, state.at, "ZERO", 6, 0)?;
+        state.at += 1;
+
+        let convolution_first = prefix(proof, chain, state, 9, 0)?;
+
+        let gamma = point(chain, state.at, "BAT-sigma", 1, 9 * 24)?[0];
+
+        state.at += 1;
+
+        let convolution_weights = powers(gamma, 9);
+
+        let half = inverse(head_base(2)).ok_or("H NORM: inverse of two")?;
+
+        let scale = inverse(head_base(512)).ok_or("H NORM: inverse of 512")?;
+
+        let mut start = Affine::default();
+
+        for (j, &w) in convolution_weights.iter().enumerate() {
+            start.add_scaled(&Affine::slot(convolution_first + j as u32), w * scale);
+        }
+
+        let mut rho = vec![half; 9];
+        rho.extend_from_slice(&pv);
+
+        let weights = rho
+            .iter()
+            .rev()
+            .map(|&z| Weight::equality(z, 3))
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let target = state.slots.public_part(&start)?;
+
+        let mut channel = PscChannel::new(proof, chain, state.at)?;
+
+        let reduction = psc::reduce(&mut channel, &weights, target, 2, 2, 0, |_, v| {
+            Ok(vec![v[0] * v[1]])
+        })?;
+
+        if reduction.point.len() != 15
+            || reduction.fresh_hp.len() != 33
+            || reduction.ends.len() != 2
+        {
+            return Err("H NORM: product geometry".into());
+        }
+
+        let end_first = state.next_slot + 33;
+
+        let (row, next) = reduce_mask_only(&mut state.slots, state.next_slot, &start, &reduction)?;
+
+        state.next_slot = next;
+        state.at = channel.next_index();
+
+        let _line = point(chain, state.at, "LINE", 1, 0)?[0];
+
+        state.at += 1;
+
+        // Restore high-bit-first product coordinates.
+        let mut norm_point = reduction.point;
+        norm_point.reverse();
+
+        let norm = HeadReduction {
+            point: norm_point,
+            end_first,
+            ends: reduction.ends,
+            claim_first: convolution_first,
+            row,
+        };
+
+        state.equations.push(norm.row.clone());
+
+        println!(
+            "H_NORM_SQUARES vars=15 first={} left={} right={} next_slot={} next_round={}",
+            convolution_first,
+            end_first,
+            end_first + 1,
+            state.next_slot,
+            state.at + 1,
+        );
+
+        let products_first = prefix(proof, chain, state, 7, 0)?;
+
+        let omega = point(chain, state.at, "BAT-sigma", 1, 7 * 24)?[0];
+
+        state.at += 1;
+
+        let product_weights = powers(omega, 7);
+
+        let ledger = head_token_psc(proof, chain, state, &pv, 4, Some(&product_weights))?;
+
+        state.equations.push(ledger.row.clone());
+
+        // NF and HD0 belong to R16a.
+        // Their key points have a common token suffix.
+        let zt = &self.call_points[0][14..20];
+
+        let reciprocal = head_token_psc(proof, chain, state, zt, 2, None)?;
+
+        state.equations.push(reciprocal.row.clone());
+
+        // Six token variables followed by nine
+        // channel variables, summed uniformly.
+        let mut logit_point = zt.to_vec();
+        logit_point.extend([half; 9]);
+
+        let logits = head_token_psc(proof, chain, state, &logit_point, 2, None)?;
+
+        state.equations.push(logits.row.clone());
+
+        state.slots.require_initialized(state.next_slot as usize)?;
+
+        if state.equations.len() != 78 || state.next_slot != 1656 {
+            return Err(format!(
+                "H NORM: final accounting slots={} equations={} round={}",
+                state.next_slot,
+                state.equations.len(),
+                state.at + 1,
+            ));
+        }
+
+        let next = chain
+            .rounds
+            .get(state.at)
+            .ok_or("H NORM: missing U3 boundary")?;
+
+        if next.name != "SEND seed" {
+            return Err(format!(
+                "H NORM: expected U3 SEND at {}, got {}",
+                state.at + 1,
+                next.name,
+            ));
+        }
+
+        println!("H_NORM_PV={pv:?}");
+        println!("H_NORM_GAMMA={gamma:?}");
+        println!("H_NORM_OMEGA={omega:?}");
+
+        println!("H_NORM_SQUARE_POINT={:?}", norm.point);
+        println!("H_NORM_LEDGER_POINT={:?}", ledger.point);
+        println!("H_NORM_RECIPROCAL_POINT={:?}", reciprocal.point);
+        println!("H_NORM_LOGIT_POINT={:?}", logits.point);
+
+        println!(
+            "H_NORM_COMPLETE slots={} equations={} next_round={} token={}",
+            state.next_slot,
+            state.equations.len(),
+            state.at + 1,
+            self.lookup.public.token,
+        );
+
+        println!("H_NORMALIZATION_NATIVE=PASS");
+        println!("H_LOGIT_PSC_NATIVE=PASS");
+
+        Ok(HeadNormalization {
+            planes: self,
+            pv,
+            convolution_first,
+            convolution_weights,
+            products_first,
+            product_weights,
+            norm,
+            ledger,
+            reciprocal,
+            logits,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn head_ledger_product_order() {
+        let values = [head_base(2), head_base(3), head_base(5), head_base(7)];
+
+        let expected = [4, 6, 9, 10, 15, 14, 21];
+
+        for (j, &v) in expected.iter().enumerate() {
+            let mut weights = vec![E::ZERO; 7];
+            weights[j] = E::ONE;
+
+            assert_eq!(head_products(&values, &weights).unwrap(), head_base(v),);
+        }
+
+        assert!(head_products(&values[..3], &[E::ONE; 7]).is_err());
+    }
 
     #[test]
     fn head_planes_accept_truncated_partition() {

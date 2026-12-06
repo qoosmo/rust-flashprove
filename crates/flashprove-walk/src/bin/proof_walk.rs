@@ -2530,7 +2530,26 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("H_NORMALIZATION_HANDOFF round=7246 slots=1531 equations=74");
             println!("H_PHYSICAL_BINDING=PENDING");
 
-            println!("H_NORMALIZATION=PENDING");
+            let head_norm = head_planes.reduce_normalization(&proof, first)?;
+
+            if head_norm.planes.lookup.public.token != head.token
+                || head_norm.planes.lookup.state.equations.len() != 78
+                || head_norm.planes.lookup.state.next_slot != 1656
+                || head.session.left(31)? != 8191
+            {
+                return Err("H NORM: invalid U3 handoff".into());
+            }
+
+            println!(
+                "H_U3_HANDOFF next_round={} slots={} equations={} token={}",
+                head_norm.planes.lookup.state.at + 1,
+                head_norm.planes.lookup.state.next_slot,
+                head_norm.planes.lookup.state.equations.len(),
+                head_norm.planes.lookup.public.token,
+            );
+
+            println!("H_U3_PLAN=PENDING");
+            println!("H_NORM_ENDPOINT_BINDINGS=PENDING");
 
             println!("H_TOKEN_PROOF=PENDING");
         } else {
