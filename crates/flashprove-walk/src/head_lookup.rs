@@ -1546,6 +1546,112 @@ impl HeadNormalization {
     }
 }
 
+/// Native head digit-forest state.
+/// Physical ZZ/BZ bindings remain outstanding.
+pub struct HeadDigits {
+    pub small: HeadSmallness,
+    pub forest: crate::model_smallness_forest::DigitForest,
+}
+
+impl HeadSmallness {
+    pub fn reduce_digits(
+        mut self,
+        proof: &[u8],
+        chain: &crate::ChainWalk,
+        policy: &[u8],
+    ) -> Result<HeadDigits, String> {
+        let state = &mut self.norm.planes.lookup.state;
+
+        if state.at + 1 != 7309
+            || state.next_slot != 1656
+            || state.equations.len() != 78
+            || self.smallness.plan.matrix_rows != 40960
+        {
+            return Err("H DIGITS: invalid entry".into());
+        }
+
+        let forest =
+            crate::model_smallness_forest::run(proof, chain, state, &self.smallness, policy)?;
+
+        let g = &forest.geometry;
+
+        if forest.first_slot != 1656
+            || forest.first_equation != 78
+            || g.v != 24
+            || g.d != 11
+            || g.nt != 2
+            || g.padding_per_call != 3145728
+            || state.next_slot != 2854
+            || state.equations.len() != 145
+        {
+            return Err(format!(
+                "H DIGITS: accounting slots={} equations={} next_round={}",
+                state.next_slot,
+                state.equations.len(),
+                state.at + 1,
+            ));
+        }
+
+        state.slots.require_initialized(state.next_slot as usize)?;
+
+        let mut terms = 0_usize;
+
+        for eq in &state.equations[78..] {
+            let row = state.slots.materialize(eq)?;
+
+            if row.coefficients.is_empty() || row.coefficients.keys().any(|&j| j >= state.next_slot)
+            {
+                return Err("H DIGITS: invalid affine row".into());
+            }
+
+            terms += row.coefficients.len();
+        }
+
+        let next = chain
+            .rounds
+            .get(state.at)
+            .ok_or("H DIGITS: missing final batch")?;
+
+        if next.name != "BAT-sigma" || next.message_bytes != 0 || next.round != 7968 {
+            return Err(format!(
+                "H DIGITS: expected final BAT-sigma, got {} {} bytes={}",
+                next.round, next.name, next.message_bytes,
+            ));
+        }
+
+        println!(
+            "H_DIGIT_GEOMETRY dt={} nt={} v={} d={} real={} padded={} padding={}",
+            g.dt, g.nt, g.v, g.d, g.real_per_call, g.padded_per_call, g.padding_per_call,
+        );
+
+        println!(
+            "H_DIGIT_ROWS equations={} slots={} mask_terms={}",
+            g.equations(),
+            g.slots(),
+            terms,
+        );
+
+        println!("H_DIGIT_THETA={:?}", forest.theta);
+        println!("H_DIGIT_ALPHA={:?}", forest.alpha);
+        println!("H_DIGIT_LEAVES_A={:?}", forest.leaves_a);
+        println!("H_DIGIT_BIT_COEFFICIENT={:?}", forest.bit_coefficient);
+
+        println!(
+            "H_DIGIT_HANDOFF next_round={} slots={} equations={}",
+            state.at + 1,
+            state.next_slot,
+            state.equations.len(),
+        );
+
+        println!("H_DIGIT_FOREST_NATIVE=PASS");
+
+        Ok(HeadDigits {
+            small: self,
+            forest,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

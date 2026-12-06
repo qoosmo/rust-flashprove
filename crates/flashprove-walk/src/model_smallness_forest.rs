@@ -197,7 +197,9 @@ pub fn run(
             g.v,
             g.d
         ),
-        (65536, 128, 23, 1, 2, 24, 11) | (30720, 128, 22, 1, 2, 23, 11)
+        (65536, 128, 23, 1, 2, 24, 11)
+            | (30720, 128, 22, 1, 2, 23, 11)
+            | (40960, 128, 23, 1, 2, 24, 11)
     );
 
     if !supported || state.next_slot != smallness.first_slot {
@@ -379,6 +381,45 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_head_digit_geometry() {
+        let g = Geometry::from_shape(40960, 128, 24).unwrap();
+
+        assert_eq!(g.dt, 23);
+        assert_eq!(g.rk, 1);
+        assert_eq!(g.nt, 2);
+        assert_eq!(g.v, 24);
+        assert_eq!(g.d, 11);
+
+        assert_eq!(g.real_per_call, 5242880);
+        assert_eq!(g.padded_per_call, 8388608);
+        assert_eq!(g.padding_per_call, 3145728);
+
+        assert_eq!(g.equations(), 67);
+        assert_eq!(g.slots(), 1198);
+    }
+
+    #[test]
+    fn exact_head_padding_factor() {
+        let g = Geometry::from_shape(40960, 128, 24).unwrap();
+
+        let alpha = e(19);
+        let theta = e(7);
+
+        // 3145728 = 3 * 2^20.
+        let x = alpha * (alpha - theta);
+
+        let mut direct = x * x * x;
+
+        for _ in 0..20 {
+            direct *= direct;
+        }
+
+        assert_eq!(padding_factor(&g, theta, alpha), direct,);
+
+        assert_ne!(padding_factor(&g, theta + E::ONE, alpha), direct,);
+    }
 
     #[test]
     fn exact_reference_geometry() {

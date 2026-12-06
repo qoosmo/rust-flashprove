@@ -2559,7 +2559,19 @@ fn run(args: &[String]) -> Result<(), String> {
 
             println!("H_SMALLNESS_CONNECTED=PASS");
             println!("H_U3_ROW_WEIGHTS=PENDING");
-            println!("H_SMALLNESS_FOREST=PENDING");
+
+            let head_digits = head_small.reduce_digits(&proof, first, &policy)?;
+
+            if head_digits.small.norm.planes.lookup.public.token != head.token
+                || head_digits.small.norm.planes.lookup.state.next_slot != 2854
+                || head.session.left(31)? != 8191
+            {
+                return Err("H DIGITS: invalid settlement handoff".into());
+            }
+
+            println!("H_DIGIT_FOREST_CONNECTED=PASS");
+            println!("H_DIGIT_BINDINGS=PENDING");
+            println!("H_SETTLEMENT=PENDING");
 
             println!("H_NORM_ENDPOINT_BINDINGS=PENDING");
 
