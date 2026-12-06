@@ -115,6 +115,7 @@ jobs:
           set -Eeuo pipefail
           F="$PWD/upstream-g0-reference/examples/accepted-proof"
 
+          RUSTFLASH_H_DUMP=1 \
           RUSTFLASH_G1_DUMP=1 \
           RUSTFLASH_A0_DUMP=1 \
           RUSTFLASH_PHYSICAL_DUMP=1 \
@@ -422,6 +423,37 @@ jobs:
           fi
 
           echo "H_NATIVE_EXECUTION=PASS"
+
+      - name: Export H constant diagnostics
+        run: |
+          set -Eeuo pipefail
+
+          grep '^H_CONST_PREFIX ' \
+            reports/rust-proof-walk.txt \
+            > reports/h-rust-prefix.txt
+
+          grep '^H_CONST_CPP ' \
+            reports/cpp-stderr.txt \
+            > reports/h-cpp-prefix.txt
+
+          grep '^H_CLAIM_SECTION ' \
+            reports/rust-proof-walk.txt \
+            > reports/h-claim-sections.txt
+
+          echo "Rust prefix records:"
+          wc -l reports/h-rust-prefix.txt
+
+          echo "C++ prefix records:"
+          wc -l reports/h-cpp-prefix.txt
+
+      - name: Upload compact H constant evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: h-constant-diagnostic
+          path: |
+            reports/h-rust-prefix.txt
+            reports/h-cpp-prefix.txt
+            reports/h-claim-sections.txt
 
       - name: Compare H aggregate settlement
         run: |

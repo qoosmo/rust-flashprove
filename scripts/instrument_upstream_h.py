@@ -6,6 +6,56 @@ import sys
 
 root = Path(sys.argv[1])
 
+p = root / "verifier/src/vf_subproof_engine.h"
+
+s = p.read_text()
+
+anchor = "    c0 = c0 + w * a.c;"
+
+assert s.count(anchor) == 1
+assert "H_CONST_CPP" not in s
+
+addition = r'''
+    // Diagnostic-only H constant prefixes.
+    if (G_ == "H:") {
+      const Ex values[2] = {w * a.c, c0};
+
+      for (int kind = 0; kind < 2; kind++) {
+        const blk::E x = toBlkE(values[kind]);
+
+        std::fprintf(
+            stderr,
+            "H_CONST_CPP %u %d %llu %llu %llu\n",
+            nClaim,
+            kind,
+            (unsigned long long)x.c[0].v,
+            (unsigned long long)x.c[1].v,
+            (unsigned long long)x.c[2].v);
+      }
+    }
+'''
+
+s = s.replace(
+    anchor,
+    anchor + "\n" + addition,
+    1,
+)
+
+declaration = "static blk::E toBlkE(const Ex &x);"
+
+if declaration not in s:
+    assert s.count("#pragma once") == 1
+
+    s = s.replace(
+        "#pragma once",
+        "#pragma once\n" + declaration + "\n",
+        1,
+    )
+
+p.write_text(s)
+
+print("H_CPP_PREFIX_INSTRUMENTATION=PASS")
+
 p = root / "verifier/src/vf_subproof_segment.h"
 
 s = p.read_text()
