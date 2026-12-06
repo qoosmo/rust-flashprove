@@ -6905,6 +6905,311 @@ impl A1Fold {
     }
 }
 
+/// A1 folded symbols and the client-bound head token.
+/// Group 4 has not yet been admitted.
+pub struct A1CsSymbols {
+    pub folded: A1Fold,
+    pub token: u32,
+    pub vocabulary: u32,
+    pub draws: Vec<u64>,
+    pub symbols: Vec<Vec<E>>,
+    pub seed_round: usize,
+    pub loc_round: usize,
+}
+
+impl A1Reply {
+    pub fn read_a1_cs_symbols(
+        self,
+        proof: &[u8],
+        chain: &ChainWalk,
+    ) -> Result<A1CsSymbols, String> {
+        use flashprove_iop::fold;
+
+        let A1Reply {
+            folded,
+            token,
+            vocabulary,
+        } = self;
+
+        if token >= vocabulary {
+            return Err("A1 CS: invalid bound reply".into());
+        }
+
+        let seed_round = folded.next_round;
+        let loc_round = seed_round + 1;
+
+        if seed_round != 6408 || loc_round != 6409 {
+            return Err("A1 CS: reference boundary".into());
+        }
+
+        let seed = message(proof, chain, seed_round, "SEND seed", RoundKind::Seed)?;
+
+        if seed.is_empty() || seed.len() % 32 != 0 {
+            return Err("A1 CS: invalid commitment message".into());
+        }
+
+        let loc = chain
+            .rounds
+            .get(loc_round - 1)
+            .ok_or("A1 CS: missing LOC round")?;
+
+        if loc.round != loc_round as u64 || loc.name != "LOC" {
+            return Err(format!("A1 CS: expected LOC, got {:?}", loc.name));
+        }
+
+        let st = folded.session.statement();
+        let layout = &folded.single.layout;
+
+        if layout.k != 7
+            || layout.h != 0
+            || folded.single.gamma.len() != 7
+            || folded.single.kept_rows != 1
+            || folded.single.masks != 2
+        {
+            return Err("A1 CS: folded relation geometry".into());
+        }
+
+        let retained: Vec<_> = layout
+            .members
+            .iter()
+            .zip(&layout.kept)
+            .filter_map(|(&id, &keep)| keep.then_some(id))
+            .collect();
+
+        if retained != [24] || folded.single.fresh != 26 {
+            return Err("A1 CS: incorrect retained or fresh identity".into());
+        }
+
+        let mut trees = std::collections::BTreeSet::new();
+
+        for &id in layout
+            .members
+            .iter()
+            .chain(std::iter::once(&folded.single.fresh))
+        {
+            let place = folded
+                .book
+                .place(id)
+                .ok_or("A1 CS: missing old tree placement")?;
+
+            trees.insert(place.tree);
+        }
+
+        if trees.iter().copied().collect::<Vec<_>>() != [10, 11, 12] {
+            return Err("A1 CS: unexpected old tree set".into());
+        }
+
+        let records: Vec<_> = chain
+            .openings
+            .iter()
+            .filter(|o| o.after_round == loc_round as u64)
+            .collect();
+
+        if records.len() != trees.len() {
+            return Err("A1 CS: opening inventory".into());
+        }
+
+        let opened_trees: std::collections::BTreeSet<_> = records.iter().map(|o| o.tree).collect();
+
+        if opened_trees != trees {
+            return Err("A1 CS: opening tree identities".into());
+        }
+
+        let first = records.first().ok_or("A1 CS: no openings")?;
+
+        let draws = first.draw_list.clone();
+
+        if draws.is_empty() {
+            return Err("A1 CS: no sampled positions".into());
+        }
+
+        let code = st.codes().base[folded.single.code as usize];
+
+        if draws.iter().any(|&x| x >= (1_u64 << code.log_n)) {
+            return Err("A1 CS: draw outside code domain".into());
+        }
+
+        let mut distinct = draws.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+
+        for rec in &records {
+            if rec.draw_list != draws || rec.draws != draws.len() || rec.list != distinct {
+                return Err("A1 CS: inconsistent position lists".into());
+            }
+
+            let tree = folded.book.tree(rec.tree);
+
+            println!(
+                "A1_CS_TREE tree={} main={} mask={} width={} draws={} distinct={}",
+                rec.tree,
+                tree.main_width(),
+                tree.mask_width(),
+                rec.width,
+                draws.len(),
+                distinct.len(),
+            );
+        }
+
+        let mut symbols = Vec::with_capacity(draws.len());
+
+        for (i, &x) in draws.iter().enumerate() {
+            let mut main = vec![E::ZERO; 1 << layout.k];
+            let mut mask = vec![E::ZERO; 1 << layout.h];
+
+            let mut used_main = vec![false; main.len()];
+            let mut used_mask = vec![false; mask.len()];
+
+            let mut kept = Vec::new();
+
+            for (w, &o) in layout.members.iter().enumerate() {
+                let (m, z) = cs_oracle_symbols(st, &folded.book, chain, loc_round as u64, o, x)?;
+
+                if layout.kept[w] {
+                    if !z.is_empty() {
+                        return Err("A1 CS: kept mask rows".into());
+                    }
+
+                    kept.extend(m);
+                } else {
+                    cs_place_rows(&mut main, &mut used_main, layout.main_first[w], &m)?;
+                }
+
+                cs_place_rows(&mut mask, &mut used_mask, layout.mask_first[w], &z)?;
+            }
+
+            if kept.len() != folded.single.kept_rows as usize {
+                return Err("A1 CS: kept symbol count".into());
+            }
+
+            let (fresh_main, fresh_mask) = cs_oracle_symbols(
+                st,
+                &folded.book,
+                chain,
+                loc_round as u64,
+                folded.single.fresh,
+                x,
+            )?;
+
+            if !fresh_main.is_empty() || fresh_mask.len() != (1_usize << layout.h) {
+                return Err("A1 CS: fresh mask geometry".into());
+            }
+
+            let mut y = vec![fold::fold_low(main, &folded.single.gamma, layout.k)[0]];
+
+            y.extend(kept);
+
+            y.push(fold::fold_low(mask, &folded.single.gamma, layout.h)[0]);
+
+            y.push(fold::fold_low(fresh_mask, &folded.single.gamma, layout.h)[0]);
+
+            if y.len() != 4 {
+                return Err("A1 CS: wrong symbol inventory".into());
+            }
+
+            for (j, v) in y.iter().enumerate() {
+                println!(
+                    "A1_CS_SYMBOL draw={} x={} symbol={} value={},{},{}",
+                    i,
+                    x,
+                    j,
+                    v.0[0].value(),
+                    v.0[1].value(),
+                    v.0[2].value(),
+                );
+            }
+
+            symbols.push(y);
+        }
+
+        // Repeated draws must yield exactly the same symbols.
+        let mut seen = std::collections::BTreeMap::new();
+
+        for (&x, y) in draws.iter().zip(&symbols) {
+            if let Some(old) = seen.insert(x, y) {
+                if old != y {
+                    return Err("A1 CS: repeated draw mismatch".into());
+                }
+            }
+        }
+
+        // Negative opening-identity test.
+        let invalid = cs_oracle_symbols(
+            st,
+            &folded.book,
+            chain,
+            loc_round as u64,
+            u32::MAX,
+            draws[0],
+        );
+
+        if invalid.is_ok() {
+            return Err("A1 CS: unknown oracle accepted".into());
+        }
+
+        println!("A1_CS_UNKNOWN_ORACLE_REJECTED=PASS");
+
+        let outside = 1_u64 << code.log_n;
+
+        if cs_oracle_symbols(
+            st,
+            &folded.book,
+            chain,
+            loc_round as u64,
+            folded.single.fresh,
+            outside,
+        )
+        .is_ok()
+        {
+            return Err("A1 CS: outside-domain position accepted".into());
+        }
+
+        println!("A1_CS_BAD_POSITION_REJECTED=PASS");
+
+        for (name, j) in [
+            ("MAIN", 0_usize),
+            ("KEPT", 1),
+            ("OLD_MASK", 2),
+            ("FRESH_MASK", 3),
+        ] {
+            let v = symbols[0][j];
+
+            println!(
+                "A1_CS_FIRST_{}={},{},{}",
+                name,
+                v.0[0].value(),
+                v.0[1].value(),
+                v.0[2].value(),
+            );
+        }
+
+        println!(
+            "A1_CS_SYMBOL_INVENTORY draws={} distinct={} per_draw=4 total={}",
+            draws.len(),
+            distinct.len(),
+            4 * draws.len(),
+        );
+
+        println!(
+            "A1_CS_REPLY_PRESERVED token={} vocabulary={}",
+            token, vocabulary,
+        );
+
+        println!("A1_CS_SYMBOL_RECONSTRUCTION=PASS");
+        println!("A1_CS_HEAD_ADMISSION=PENDING");
+
+        Ok(A1CsSymbols {
+            folded,
+            token,
+            vocabulary,
+            draws,
+            symbols,
+            seed_round,
+            loc_round,
+        })
+    }
+}
+
 #[cfg(test)]
 mod cs_opening_tests {
     use super::*;

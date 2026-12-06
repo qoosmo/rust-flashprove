@@ -2387,7 +2387,42 @@ fn run(args: &[String]) -> Result<(), String> {
             );
 
             println!("A1_REPLY_DISCHARGE=PASS");
-            println!("A1_CS=PENDING");
+
+            let cs = reply.read_a1_cs_symbols(&proof, first)?;
+
+            if cs.seed_round != 6408
+                || cs.loc_round != 6409
+                || cs.draws.is_empty()
+                || cs.draws.len() != cs.symbols.len()
+                || cs.symbols.iter().any(|row| row.len() != 4)
+                || cs.token >= cs.vocabulary
+                || cs.folded.single.target != before
+                || cs.folded.single.fresh != 26
+                || cs.folded.single.kept_rows != 1
+            {
+                return Err("A1 CS: invalid head symbol handoff".into());
+            }
+
+            if lin_pending.matrix_rows() != 59392
+                || lin_pending.target() != weight_merge.fvp
+                || weight_merge.outgoing_slot != 2004
+            {
+                return Err("A1 CS: pending G1 LIN obligation lost".into());
+            }
+
+            println!(
+    "A1_HEAD_SYMBOL_HANDOFF draws={} symbols={} seed_round={} loc_round={} token={} vocabulary={}",
+    cs.draws.len(),
+    cs.symbols.len() * 4,
+    cs.seed_round,
+    cs.loc_round,
+    cs.token,
+    cs.vocabulary,
+);
+
+            println!("A1_CS_SYMBOL_NATIVE=PASS");
+            println!("A1_CS_HEAD_ADMISSION=PENDING");
+
             println!("H_TOKEN_PROOF=PENDING");
         } else {
             println!("A1_REPLY_DISCHARGE=PENDING");
