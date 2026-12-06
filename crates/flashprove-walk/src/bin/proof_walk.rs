@@ -2966,7 +2966,7 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("IOPP_ALL_CS_NATIVE=PASS");
             println!("IOPP_ALL_FOLDS_NATIVE=PASS");
 
-            let (mut terminal_session,terminal_book) =
+            let (mut terminal_session,mut terminal_book) =
                 base.verify_iopp_base(&proof,first)?;
 
             println!("IOPP_LIVE_BASE_NATIVE=PASS");
@@ -3301,7 +3301,100 @@ fn run(args: &[String]) -> Result<(), String> {
 
             println!("LIN_ALL_PENDING_ROWS_LIVE=3/3");
             println!("LIN_BATT_HANDOFF=PASS");
-            println!("LIN_W_ADMISSION=PENDING");
+
+            let lin_first =
+                flashprove_walk::model_weight_pending::admit_lin_first(
+                    &proof,
+                    first,
+                    &fp,
+                    &mut terminal_session,
+                    &mut terminal_book,
+                    lin_batt,
+                )?;
+
+            let lin_group =
+                terminal_session.statement()
+                    .checked_group(lin_first.group)?;
+
+            if lin_group.in_run
+                || !lin_group.members.contains(&4)
+                || !lin_group.members.contains(&lin_first.w)
+            {
+                return Err(
+                    "LIN: incorrect first-chain handoff".into()
+                );
+            }
+
+            // No sampled oracle may remain
+            // unassigned to a proximity group.
+            let mut sampled = 0_usize;
+            let mut ungrouped = Vec::new();
+            let mut pending_groups = Vec::new();
+
+            for id in 0_u32.. {
+                let o = match terminal_session.statement()
+                    .checked_oracle(id)
+                {
+                    Ok(o)=>o,
+                    Err(_)=>break,
+                };
+
+                if o.sampled {
+                    sampled += 1;
+
+                    if o.groups.is_empty() {
+                        ungrouped.push(id);
+                    }
+                }
+            }
+
+            for id in 0_u32.. {
+                let g = match terminal_session.statement()
+                    .checked_group(id)
+                {
+                    Ok(g)=>g,
+                    Err(_)=>break,
+                };
+
+                if !g.in_run {
+                    pending_groups.push(id);
+                }
+            }
+
+            if !ungrouped.is_empty()
+                || pending_groups != vec![lin_first.group]
+            {
+                return Err(
+                    "LIN: unexpected first-chain lifecycle".into()
+                );
+            }
+
+            println!(
+                "LIN_FIRST_SAMPLED_ORACLES={}",
+                sampled,
+            );
+
+            println!(
+                "LIN_FIRST_UNGROUPED_SAMPLED_IDS={:?}",
+                ungrouped,
+            );
+
+            println!(
+                "LIN_FIRST_PENDING_GROUPS={:?}",
+                pending_groups,
+            );
+
+            if terminal_session.require_all_tested().is_ok() {
+                return Err(
+                    "LIN: premature global settlement".into()
+                );
+            }
+
+            println!("LIN_PREMATURE_SETTLEMENT_REJECTED=PASS");
+            println!("LIN_W_ADMISSION=PASS");
+            println!("LIN_FIRST_LIVE_HANDOFF=PASS");
+            println!("LIN_SECOND_CHAIN_AUTHENTICATION=PENDING");
+
 
             println!("MAIN_REQ_LIFECYCLE_AUDIT=PENDING");
             println!("MAIN_REQ_CPP_DIFFERENTIAL=PENDING");

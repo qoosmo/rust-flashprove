@@ -664,3 +664,555 @@ pub fn reduce_batt(
         next_round,
     })
 }
+
+
+
+/// State preserved across the shared LIN chain.
+///
+/// The Eval row has been admitted but its
+/// cryptographic discharge is still pending.
+pub struct LinFirstLive {
+    pub w: u32,
+    pub group: u32,
+    pub split: Option<u32>,
+    pub fresh_mask: Option<u32>,
+    pub claim: BattPending,
+    pub shape: flashprove_iop::shapes::LinShape,
+}
+
+pub fn admit_lin_first(
+    proof: &[u8],
+    chain: &crate::ChainWalk,
+    parameters: &[u8],
+    session: &mut flashprove_iop::psc_session::PscSession,
+    book: &mut flashprove_iop::book::TreeBook,
+    claim: BattPending,
+) -> Result<LinFirstLive,String> {
+    use flashprove_iop::book::OracleNotice;
+
+    use flashprove_iop::relation::{
+        Part,
+        Row,
+        RowKind,
+        VectorLay,
+    };
+
+    use flashprove_iop::shapes::{
+        LinShape,
+        OracleShape,
+    };
+
+    use flashprove_iop::{
+        send,
+        tensor::Tensor,
+    };
+
+    use flashprove_transcript::{
+        first_query::parse_parameters,
+        RoundKind,
+    };
+
+    // The LIN shape comes from the bound first query.
+    let parsed =
+        parse_parameters(parameters)
+            .map_err(|e|e.to_string())?;
+
+    let mut items = parsed.items.iter()
+        .filter(|i|
+            i.name == "the test on the table"
+        );
+
+    let item = items.next()
+        .ok_or("LIN FIRST: missing shape")?;
+
+    if items.next().is_some() {
+        return Err(
+            "LIN FIRST: duplicate shape".into()
+        );
+    }
+
+    let shape =
+        LinShape::parse(&item.value)
+            .map_err(|e|e.to_string())?;
+
+    if let Some(fault) =
+        shape.fault_with(session.statement().codes())
+    {
+        return Err(format!(
+            "LIN FIRST: invalid shape: {fault}"
+        ));
+    }
+
+    if claim.point.len() != shape.k_col() as usize
+        || claim.weights.len() != shape.matrix_rows as usize
+    {
+        return Err(
+            "LIN FIRST: invalid BATT geometry".into()
+        );
+    }
+
+    let w_code = shape.w.code
+        .ok_or("LIN FIRST: W has no main code")?;
+
+    let lay = VectorLay::of(
+        session.statement().codes(),
+        &shape.w,
+        shape.w_rows_high,
+    );
+
+    let columns = 1_u64 << shape.k_col();
+
+    if columns > (1_u64 << lay.bits()) {
+        return Err(
+            "LIN FIRST: W does not fit".into()
+        );
+    }
+
+    println!(
+        "LIN_FIRST_SHAPE rows={} columns={} w_code={} own_mask_code={} w_rows={} rows_high={} split={} masks_ahead={}",
+        shape.matrix_rows,
+        columns,
+        w_code,
+        shape.own_mask_code,
+        shape.w.main_rows,
+        shape.w_rows_high,
+        shape.own_split_needed(),
+        shape.masks_ahead,
+    );
+
+    // Reproduce lin_message_w(S).
+    let mut notices = vec![
+        OracleNotice {
+            shape: shape.w,
+            leaf_class: shape.w_leaf_class,
+        },
+    ];
+
+    if shape.own_split_needed() {
+        notices.push(OracleNotice {
+            shape: shape.own_split,
+            leaf_class: shape.own_split_leaf_class,
+        });
+    }
+
+    if shape.masks_ahead {
+        let stage = shape.test_own.first()
+            .ok_or("LIN FIRST: missing own test")?;
+
+        notices.push(OracleNotice {
+            shape: OracleShape {
+                code: None,
+                main_rows: 0,
+                main_deg: 1,
+                mask_rows: 1_u64 << stage.h,
+                mask_code: Some(stage.mask_code),
+                answers: 0,
+            },
+            leaf_class: shape.w_leaf_class,
+        });
+    }
+
+    let round = claim.next_round;
+
+    let read_round = |
+        r:usize,
+        name:&str,
+        kind:RoundKind,
+    | -> Result<&[u8],String> {
+        let rec = chain.rounds.get(r-1)
+            .ok_or("LIN FIRST: missing round")?;
+
+        if rec.round != r as u64
+            || rec.name != name
+            || rec.kind != kind
+        {
+            return Err(format!(
+                "LIN FIRST: unexpected round {r}"
+            ));
+        }
+
+        let end = rec.message_offset
+            .checked_add(rec.message_bytes)
+            .ok_or("LIN FIRST: message overflow")?;
+
+        proof.get(rec.message_offset..end)
+            .ok_or_else(||
+                "LIN FIRST: truncated message".into()
+            )
+    };
+
+    let seed_bytes = read_round(
+        round,
+        "SEND seed",
+        RoundKind::Seed,
+    )?;
+
+    let answer_bytes = read_round(
+        round+1,
+        "SEND answer",
+        RoundKind::Empty,
+    )?;
+
+    let shapes:Vec<_> = notices.iter()
+        .map(|n|n.shape)
+        .collect();
+
+    let expected_answers:usize = shapes.iter()
+        .map(|s|s.answers as usize)
+        .sum();
+
+    if answer_bytes.len() != 24*expected_answers {
+        return Err(
+            "LIN FIRST: answer count".into()
+        );
+    }
+
+    let answers = answer_bytes
+        .chunks_exact(24)
+        .map(|b|E::from_le_bytes(b)
+            .map_err(|_|"LIN FIRST: noncanonical answer")
+        )
+        .collect::<Result<Vec<_>,_>>()?;
+
+    let (bits,count) = send::seed_shape(
+        session.statement().codes(),
+        &shapes,
+    );
+
+    let mut draw = chain.draw(round as u64)
+        .ok_or("LIN FIRST: missing seed draw")?;
+
+    let mut seeds = Vec::new();
+
+    for _ in 0..count {
+        let z = (0..bits)
+            .map(|_|draw.extension()
+                .map_err(|e|e.to_string())
+            )
+            .collect::<Result<Vec<_>,_>>()?;
+
+        let beta = draw.extension_nonzero()
+            .map_err(|e|e.to_string())?;
+
+        seeds.push(send::SampleSeed {
+            z,
+            beta,
+        });
+    }
+
+    // Register W and any riding messages through
+    // the existing live statement and TreeBook.
+    let first_tree = book.trees();
+
+    let ids = session.enter_send(
+        book,
+        &notices,
+    )?;
+
+    let new_trees = book.trees()-first_tree;
+
+    if seed_bytes.len() != 32*new_trees {
+        return Err(
+            "LIN FIRST: commitment count".into()
+        );
+    }
+
+    for (j,root) in seed_bytes
+        .chunks_exact(32)
+        .enumerate()
+    {
+        let recorded = chain.roots
+            .get(first_tree+j)
+            .ok_or("LIN FIRST: missing root")?;
+
+        if root != recorded.as_slice() {
+            return Err(
+                "LIN FIRST: root mismatch".into()
+            );
+        }
+
+        println!(
+            "LIN_FIRST_ROOT tree={} root={}",
+            first_tree+j,
+            root.iter()
+                .map(|b|format!("{b:02x}"))
+                .collect::<String>(),
+        );
+    }
+
+    session.admit_send(
+        &ids,
+        &seeds,
+        &answers,
+    )?;
+
+    let w = ids[0];
+
+    let split = if shape.own_split_needed() {
+        Some(ids[1])
+    } else {
+        None
+    };
+
+    let fresh_mask = if shape.masks_ahead {
+        ids.last().copied()
+    } else {
+        None
+    };
+
+    // Reproduce lin_first_rows(S).
+    let group = session.new_group(
+        "LIN: a request's own rows",
+        w_code,
+        shape.own_mask_code,
+    )?;
+
+    let mut input_oracles =
+        std::collections::BTreeSet::new();
+
+    for m in &claim.masks {
+        input_oracles.insert(m.id.oracle);
+    }
+
+    for &o in &input_oracles {
+        session.join(group,o,false)?;
+    }
+
+    session.join(group,w,false)?;
+
+    if let Some(o) = split {
+        session.join(group,o,false)?;
+    }
+
+    // Reproduce lin_eval_row(S).
+    let mut row = Row::new(
+        "LIN: the claim on W",
+        RowKind::Plain,
+    );
+
+    row.target = claim.target;
+
+    for m in &claim.masks {
+        row.add_unit(
+            m.id.oracle,
+            Part::Mask,
+            u64::from(m.id.index),
+            m.coeff,
+        );
+    }
+
+    row.add(
+        w,
+        Part::Main,
+        lay.on_table(
+            Tensor::eq(
+                &claim.point,
+                E::ONE,
+            )
+        ),
+    );
+
+    // Independent coefficient reconstruction.
+    // Check all physical W entries, including
+    // zero padding beyond the logical vector.
+    for physical in 0..(1_u64 << lay.bits()) {
+        let logical = lay.entry_at(physical);
+
+        let expected = if logical < columns {
+            claim.point.iter()
+                .enumerate()
+                .fold(E::ONE,|a,(j,&z)| {
+                    a * if (logical>>j)&1 == 1 {
+                        z
+                    } else {
+                        E::ONE-z
+                    }
+                })
+        } else {
+            E::ZERO
+        };
+
+        let actual =
+            row.coefficient(
+                w,
+                Part::Main,
+                physical,
+            );
+
+        if actual != expected {
+            return Err(format!(
+                "LIN FIRST: W coefficient mismatch at {physical}"
+            ));
+        }
+    }
+
+    // Every index-mask coefficient must be
+    // preserved, including zero coefficients
+    // outside the allocated prefix.
+    let st = session.statement();
+
+    for &o in &input_oracles {
+        let bits =
+            st.table_bits(o,Part::Mask);
+
+        for j in 0..(1_u64<<bits) {
+            let expected = claim.masks.iter()
+                .filter(|m|
+                    m.id.oracle == o
+                    && u64::from(m.id.index)==j
+                )
+                .fold(E::ZERO,|a,m|
+                    a+m.coeff
+                );
+
+            if row.coefficient(o,Part::Mask,j)
+                != expected
+            {
+                return Err(
+                    "LIN FIRST: mask coefficient mismatch".into()
+                );
+            }
+        }
+    }
+
+    println!(
+        "LIN_EVAL_W1={:?}",
+        row.coefficient(
+            w,
+            Part::Main,
+            lay.index(1),
+        ),
+    );
+
+    println!("LIN_EVAL_TARGET={:?}",row.target);
+
+    println!(
+        "LIN_EVAL_PHYSICAL_W_COEFFICIENTS={}/{}",
+        1_u64 << lay.bits(),
+        1_u64 << lay.bits(),
+    );
+
+    println!(
+        "LIN_EVAL_MASK_TERMS={}",
+        row.units.len(),
+    );
+
+    // A changed mask coefficient must change
+    // the admitted physical linear functional.
+    let mut corrupt = row.clone();
+
+    let first = corrupt.units.first_mut()
+        .ok_or("LIN FIRST: no mask terms")?;
+
+    first.coeff += E::ONE;
+
+    let oracle = first.oracle;
+    let index = first.index;
+
+    if corrupt.coefficient(
+        oracle,
+        Part::Mask,
+        index,
+    ) == row.coefficient(
+        oracle,
+        Part::Mask,
+        index,
+    ) {
+        return Err(
+            "LIN FIRST: ineffective mutation".into()
+        );
+    }
+
+    println!("LIN_EVAL_MASK_MUTATION_DETECTED=PASS");
+
+    session.add_row(group,row)?;
+
+    let st = session.statement();
+
+    let g = st.checked_group(group)?;
+
+    if g.in_run
+        || g.rows.len()!=1
+        || !g.members.contains(&w)
+    {
+        return Err(
+            "LIN FIRST: group admission".into()
+        );
+    }
+
+    for &o in &input_oracles {
+        if !g.members.contains(&o)
+            || !st.checked_oracle(o)?
+                .groups.contains(&group)
+        {
+            return Err(
+                "LIN FIRST: index-mask membership".into()
+            );
+        }
+    }
+
+    if !st.checked_oracle(w)?.sampled {
+        return Err(
+            "LIN FIRST: W not sampled".into()
+        );
+    }
+
+    if session.left(4)? != 229 {
+        return Err(
+            "LIN FIRST: unexpected mask consumption".into()
+        );
+    }
+
+    let seal = read_round(
+        round+2,
+        "SEAL",
+        RoundKind::Seal,
+    )?;
+
+    if !seal.is_empty()
+        || chain.seal.is_none()
+        || round+2 != chain.rounds.len()
+    {
+        return Err(
+            "LIN FIRST: invalid seal boundary".into()
+        );
+    }
+
+    println!(
+        "LIN_FIRST_GROUP group={} w={} split={:?} fresh_mask={:?} members={:?}",
+        group,
+        w,
+        split,
+        fresh_mask,
+        g.members,
+    );
+
+    println!(
+        "LIN_FIRST_W_LAYOUT row_bits={} place_bits={} rows_high={}",
+        lay.row_bits,
+        lay.place_bits,
+        lay.rows_high,
+    );
+
+    println!(
+        "LIN_FIRST_NEXT_CONTEXT trees={} rounds={}",
+        book.trees(),
+        chain.rounds.len(),
+    );
+
+    println!("LIN_W_SEND_ADMISSION=PASS");
+    println!("LIN_W_SAMPLE_ADMISSION=PASS");
+    println!("LIN_EVAL_ROW_ADMISSION=PASS");
+    println!("LIN_INDEX_MASK_GROUP_ADMISSION=PASS");
+    println!("LIN_FIRST_SEAL_BOUNDARY=PASS");
+    println!("LIN_FIRST_NATIVE=PASS");
+
+    Ok(LinFirstLive {
+        w,
+        group,
+        split,
+        fresh_mask,
+        claim,
+        shape,
+    })
+}
