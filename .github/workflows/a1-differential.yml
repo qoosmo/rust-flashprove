@@ -1,0 +1,570 @@
+name: A1 independent settlement differential
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - migration/d9a-psc
+    paths:
+      - '.github/workflows/a1-differential.yml'
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM_SHA: 9e2bdd8ff5bf9c62f18263d7dac189b0400b260c
+
+jobs:
+  differential:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.97.1'
+          components: clippy
+
+      - name: Build native Rust verifier
+        run: |
+          set -Eeuo pipefail
+          mkdir -p reports
+          rustc --version | tee reports/rust-version.txt
+          cargo +1.97.1 clippy --workspace --all-targets -- -D warnings 2>&1 | tee reports/clippy.txt
+          cargo +1.97.1 test --workspace --release 2>&1 | tee reports/tests.txt
+          cargo +1.97.1 build --release -p flashprove-walk --bin proof_walk 2>&1 | tee reports/build.txt
+
+      - name: Checkout pinned reference
+        run: |
+          set -Eeuo pipefail
+          git clone --filter=blob:none --no-checkout \
+            https://github.com/anthropics/FlashProve.git upstream-g0-reference
+          git -C upstream-g0-reference sparse-checkout init --cone
+          git -C upstream-g0-reference sparse-checkout set \
+            verifier blocks prover examples/accepted-proof
+          git -C upstream-g0-reference checkout --detach "$UPSTREAM_SHA"
+          test "$(git -C upstream-g0-reference rev-parse HEAD)" = "$UPSTREAM_SHA"
+
+      - name: Instrument and build C++ reference
+        run: |
+          set -Eeuo pipefail
+          python3 scripts/instrument_upstream_openings.py upstream-g0-reference
+          python3 scripts/instrument_upstream_all_chains.py upstream-g0-reference
+          python3 scripts/instrument_upstream_notes.py upstream-g0-reference
+          python3 scripts/instrument_upstream_g0.py upstream-g0-reference
+          python3 scripts/instrument_upstream_constants.py upstream-g0-reference
+          python3 scripts/instrument_upstream_operands.py upstream-g0-reference
+          python3 scripts/instrument_upstream_fine.py upstream-g0-reference
+          python3 scripts/instrument_upstream_physical.py upstream-g0-reference
+          python3 scripts/instrument_upstream_a0.py upstream-g0-reference
+          python3 scripts/instrument_upstream_g1.py upstream-g0-reference
+          python3 scripts/instrument_upstream_a1.py upstream-g0-reference
+          (cd upstream-g0-reference && bash verifier/build.sh)
+
+      - name: Execute independent C++ reference
+        run: |
+          set -Eeuo pipefail
+          mkdir -p reports/logs
+          F="$PWD/upstream-g0-reference/examples/accepted-proof"
+
+          RUSTFLASH_NOTES_LOG="$PWD/reports/logs/notes" \
+          RUSTFLASH_CHAINS_LOG="$PWD/reports/logs/chains" \
+          RUSTFLASH_OPENINGS_LOG="$PWD/reports/logs/openings" \
+            upstream-g0-reference/bin/cp_verify \
+              "$F/config" "$F/ivk" "$F/example.req" \
+              "$F/example.y" "$F/example.proof" \
+              -id "$(cat "$F/ID.txt")" -q \
+              > reports/cpp-verdict.txt \
+              2> reports/cpp-stderr.txt
+
+          cat reports/cpp-verdict.txt
+          test "$(tail -n 1 reports/cpp-verdict.txt)" = YES
+
+          grep '^G0_DIFF ' reports/cpp-stderr.txt \
+            > reports/cpp-g0.txt
+
+          test "$(wc -l < reports/cpp-g0.txt)" -eq 3207
+
+          chains=$(grep -l '^chain label=46524d01 ' \
+            reports/logs/chains.*)
+          pid="${chains##*.}"
+
+          cp "reports/logs/chains.$pid" reports/request-chains.log
+          cp "reports/logs/openings.$pid" reports/request-openings.log
+
+          python3 scripts/extract_proof_inputs.py \
+            reports/request-chains.log \
+            reports/request-openings.log \
+            "$F/example.proof" reports/inputs
+
+          diff -u tests/vectors/accepted-proof.proof.schedule \
+            reports/inputs/proof.schedule
+
+          diff -u tests/vectors/accepted-proof.notes.txt \
+            "reports/logs/notes.$pid"
+
+      - name: Execute native Rust on the same proof
+        id: native_execution
+        run: |
+          set -Eeuo pipefail
+          F="$PWD/upstream-g0-reference/examples/accepted-proof"
+
+          RUSTFLASH_A1_DUMP=1 \
+          RUSTFLASH_G1_DUMP=1 \
+          RUSTFLASH_A0_DUMP=1 \
+          RUSTFLASH_PHYSICAL_DUMP=1 \
+          RUSTFLASH_G0_DUMP=1 \
+            target/release/proof_walk \
+              "$F/example.proof" "$F/example.req" \
+              "$F/config/policy.txt" "$F/config/layout.txt" \
+              "$F/config/KL.bin" reports/inputs \
+              tests/vectors/accepted-proof.proof.schedule \
+              --request-start yes \
+              --lookup-tie yes \
+              --psc-inventory yes \
+              > reports/rust-proof-walk.txt \
+              2> reports/rust-errors.txt
+
+          grep '^G0_DIFF ' reports/rust-proof-walk.txt \
+            > reports/rust-g0.txt
+
+          grep -qx 'unaccounted_bytes=0' \
+            reports/rust-proof-walk.txt
+
+          grep -q '^SHARED_CHAIN_VERIFIED notes=45 ' \
+            reports/rust-proof-walk.txt
+
+      - name: Compare public constant contributions
+        run: |
+          set -Eeuo pipefail
+          python3 scripts/compare_g0_constants.py \
+            reports/rust-proof-walk.txt reports/cpp-stderr.txt \
+            | tee reports/g0-constants.txt
+
+      - name: Compare exact G0 coefficients
+        if: always() && steps.native_execution.outcome == 'success'
+        run: |
+          set -Eeuo pipefail
+          python3 scripts/compare_g0_settlement.py \
+            reports/rust-g0.txt reports/cpp-g0.txt \
+            | tee reports/g0-differential.txt
+
+      - name: Compare physical coefficient inventory
+        if: always() && steps.native_execution.outcome == 'success'
+        run: |
+          set -Eeuo pipefail
+          python3 scripts/compare_physical_inventory.py \
+            reports/rust-proof-walk.txt reports/cpp-stderr.txt \
+            | tee reports/g0-physical-inventory.txt
+
+      - name: Compare actual public lookup state
+        if: always() && steps.native_execution.outcome == 'success'
+        run: |
+          set -Eeuo pipefail
+          python3 scripts/compare_a0_public.py \
+            reports/rust-proof-walk.txt reports/cpp-stderr.txt \
+            | tee reports/a0-public-differential.txt
+
+      - name: Compare exact A0 settlement
+        if: always() && steps.native_execution.outcome == 'success'
+        run: |
+          set -Eeuo pipefail
+          grep '^A0_CPP_SEGMENT ' reports/cpp-stderr.txt
+          grep '^A0_PHYS_CPP_ARRAY ' reports/cpp-stderr.txt
+          python3 scripts/compare_a0_settlement.py \
+            reports/rust-proof-walk.txt reports/cpp-stderr.txt \
+            | tee reports/a0-differential.txt
+
+      - name: Reject mutated A0 coefficient
+        run: |
+          set -Eeuo pipefail
+          python3 - <<'PYM'
+          from pathlib import Path
+          import re
+          p = Path("reports/rust-proof-walk.txt")
+          s = p.read_text()
+          pattern = r"(^A0_DIFF u3 0 Ext3\(\[Fp\()(\d+)"
+          matches = list(re.finditer(pattern,s,re.M))
+          assert len(matches) == 1
+          m = matches[0]
+          P = 2**64 - 2**32 + 1
+          value = (int(m.group(2))+1)%P
+          s = s[:m.start(2)] + str(value) + s[m.end(2):]
+          Path("reports/rust-a0-mutated.txt").write_text(s)
+          PYM
+          if python3 scripts/compare_a0_settlement.py \
+            reports/rust-a0-mutated.txt reports/cpp-stderr.txt \
+            > reports/a0-negative.txt; then
+              echo "ERROR: mutated coefficient accepted"
+              exit 1
+          fi
+          grep -x 'A0_CPP_DIFFERENTIAL=FAIL' reports/a0-negative.txt
+          grep -q '^A0_U3 MISMATCH 0 ' reports/a0-negative.txt
+          echo "A0_NEGATIVE_COEFFICIENT_TEST=PASS"
+
+
+      - name: Compare exact G0 physical equation
+        if: always() && steps.native_execution.outcome == 'success'
+        run: |
+          set -Eeuo pipefail
+          python3 scripts/compare_physical_exact.py \
+            reports/rust-proof-walk.txt \
+            reports/cpp-stderr.txt \
+            | tee reports/g0-physical-exact.txt
+
+      - name: Compare exact A0 physical equation
+        if: always() && steps.native_execution.outcome == 'success'
+        run: |
+          set -Eeuo pipefail
+          grep '^A0_PHYS_RUST' reports/rust-proof-walk.txt \
+            > reports/rust-a0-physical.txt
+          grep '^A0_PHYS_CPP' reports/cpp-stderr.txt \
+            > reports/cpp-a0-physical.txt
+          python3 scripts/compare_a0_physical_exact.py \
+            reports/rust-a0-physical.txt \
+            reports/cpp-a0-physical.txt \
+            | tee reports/a0-physical-exact.txt
+
+      - name: Compare exact G1 settlement
+        if: always() && steps.native_execution.outcome == 'success'
+        run: |
+          set -Eeuo pipefail
+          grep '^G1_CPP_SEGMENT ' reports/cpp-stderr.txt
+          grep '^G1_PHYS_CPP_ARRAY ' reports/cpp-stderr.txt
+          python3 scripts/compare_g1_settlement.py \
+            reports/rust-proof-walk.txt \
+            reports/cpp-stderr.txt \
+            | tee reports/g1-settlement.txt
+
+      - name: Compare exact G1 physical equation
+        if: always() && steps.native_execution.outcome == 'success'
+        run: |
+          set -Eeuo pipefail
+          grep '^G1_PHYS_RUST' reports/rust-proof-walk.txt \
+            > reports/rust-g1-physical.txt
+          grep '^G1_PHYS_CPP' reports/cpp-stderr.txt \
+            > reports/cpp-g1-physical.txt
+          python3 scripts/compare_g1_physical_exact.py \
+            reports/rust-g1-physical.txt \
+            reports/cpp-g1-physical.txt \
+            | tee reports/g1-physical-exact.txt
+
+      - name: Reject mutated G1 U3 coefficient
+        if: always() && steps.native_execution.outcome == 'success'
+        run: |
+          set -Eeuo pipefail
+          python3 - <<'PYM'
+          from pathlib import Path
+          import re
+
+          p = Path("reports/rust-proof-walk.txt")
+          s = p.read_text()
+          pattern = r"(^G1_DIFF u3 0 Ext3\(\[Fp\()(\d+)"
+
+          matches = list(re.finditer(pattern,s,re.M))
+          assert len(matches) == 1
+
+          m = matches[0]
+          P = 2**64 - 2**32 + 1
+          v = (int(m.group(2))+1)%P
+
+          s = s[:m.start(2)] + str(v) + s[m.end(2):]
+
+          Path("reports/rust-g1-mutated.txt").write_text(s)
+          PYM
+
+          if python3 scripts/compare_g1_settlement.py \
+            reports/rust-g1-mutated.txt \
+            reports/cpp-stderr.txt \
+            > reports/g1-negative-u3.txt; then
+              echo "ERROR: mutated G1 U3 accepted"
+              exit 1
+          fi
+
+          grep -q '^G1_U3 MISMATCH 0 ' \
+            reports/g1-negative-u3.txt
+
+          grep -x 'G1_CPP_DIFFERENTIAL=FAIL' \
+            reports/g1-negative-u3.txt
+
+          echo "G1_NEGATIVE_U3_TEST=PASS"
+
+      - name: Reject mutated G1 physical coefficient
+        if: always() && steps.native_execution.outcome == 'success'
+        run: |
+          set -Eeuo pipefail
+          python3 - <<'PYM'
+          from pathlib import Path
+          import re
+
+          p = Path("reports/rust-g1-physical.txt")
+          s = p.read_text()
+
+          headers = [
+              l.split()
+              for l in s.splitlines()
+              if l.startswith("G1_PHYS_RUST_TERM ")
+          ]
+
+          ids = [
+              h[1] for h in headers
+              if h[2:4] == ["2","M5"]
+          ]
+
+          assert len(ids) == 1
+
+          t = ids[0]
+
+          pattern = (
+              rf"(^G1_PHYS_RUST col {t} 0 "
+              r"Ext3\(\[Fp\()(\d+)"
+          )
+
+          matches = list(re.finditer(pattern,s,re.M))
+          assert len(matches) == 1
+
+          m = matches[0]
+          P = 2**64 - 2**32 + 1
+          v = (int(m.group(2))+1)%P
+
+          s = s[:m.start(2)] + str(v) + s[m.end(2):]
+
+          Path("reports/rust-g1-physical-mutated.txt").write_text(s)
+          PYM
+
+          if python3 scripts/compare_g1_physical_exact.py \
+            reports/rust-g1-physical-mutated.txt \
+            reports/cpp-g1-physical.txt \
+            > reports/g1-negative-physical.txt; then
+              echo "ERROR: mutated physical factor accepted"
+              exit 1
+          fi
+
+          grep -F "G1_PHYSICAL_MISMATCH (2, 'M5')" \
+            reports/g1-negative-physical.txt
+
+          grep -x 'G1_PHYSICAL_EXACT=FAIL' \
+            reports/g1-negative-physical.txt
+
+          echo "G1_NEGATIVE_PHYSICAL_TEST=PASS"
+
+      - name: Reject incorrect inherited stream origin
+        if: always() && steps.native_execution.outcome == 'success'
+        run: |
+          set -Eeuo pipefail
+          python3 - <<'PYM'
+          from pathlib import Path
+
+          p = Path("reports/rust-g1-physical.txt")
+          lines = p.read_text().splitlines()
+          changed = 0
+
+          for j,line in enumerate(lines):
+              if not line.startswith("G1_PHYS_RUST_TERM "):
+                  continue
+
+              h = line.split()
+
+              if h[2:4] == ["0","M7"]:
+                  h[2] = "1"
+                  lines[j] = " ".join(h)
+                  changed += 1
+
+          assert changed == 1
+
+          Path(
+              "reports/rust-g1-wrong-origin.txt"
+          ).write_text("\n".join(lines)+"\n")
+          PYM
+
+          if python3 scripts/compare_g1_physical_exact.py \
+            reports/rust-g1-wrong-origin.txt \
+            reports/cpp-g1-physical.txt \
+            > reports/g1-negative-origin.txt 2>&1; then
+              echo "ERROR: wrong origin accepted"
+              exit 1
+          fi
+
+          grep -q 'AssertionError' \
+            reports/g1-negative-origin.txt
+
+          echo "G1_NEGATIVE_ORIGIN_TEST=PASS"
+
+      - name: Compare exact A1 settlement
+        if: always() && steps.native_execution.outcome == 'success'
+        run: |
+          set -Eeuo pipefail
+          grep '^A1_CPP_SEGMENT ' reports/cpp-stderr.txt
+          grep '^A1_PHYS_CPP_ARRAY ' reports/cpp-stderr.txt
+          python3 scripts/compare_a1_settlement.py \
+            reports/rust-proof-walk.txt \
+            reports/cpp-stderr.txt \
+            | tee reports/a1-settlement.txt
+
+      - name: Compare exact A1 physical equation
+        if: always() && steps.native_execution.outcome == 'success'
+        run: |
+          set -Eeuo pipefail
+          grep '^A1_PHYS_RUST' reports/rust-proof-walk.txt \
+            > reports/rust-a1-physical.txt
+          grep '^A1_PHYS_CPP' reports/cpp-stderr.txt \
+            > reports/cpp-a1-physical.txt
+          python3 scripts/compare_a1_physical_exact.py \
+            reports/rust-a1-physical.txt \
+            reports/cpp-a1-physical.txt \
+            | tee reports/a1-physical-exact.txt
+
+      - name: Reject mutated A1 U3 coefficient
+        if: always() && steps.native_execution.outcome == 'success'
+        run: |
+          set -Eeuo pipefail
+          python3 - <<'PYM'
+          from pathlib import Path
+          import re
+
+          p = Path("reports/rust-proof-walk.txt")
+          s = p.read_text()
+          pattern = r"(^A1_DIFF u3 0 Ext3\(\[Fp\()(\d+)"
+
+          matches = list(re.finditer(pattern,s,re.M))
+          assert len(matches) == 1
+
+          m = matches[0]
+          P = 2**64 - 2**32 + 1
+          v = (int(m.group(2))+1)%P
+
+          s = s[:m.start(2)] + str(v) + s[m.end(2):]
+
+          Path("reports/rust-a1-mutated.txt").write_text(s)
+          PYM
+
+          if python3 scripts/compare_a1_settlement.py \
+            reports/rust-a1-mutated.txt \
+            reports/cpp-stderr.txt \
+            > reports/a1-negative-u3.txt; then
+              echo "ERROR: mutated A1 U3 accepted"
+              exit 1
+          fi
+
+          grep -q '^A1_U3 MISMATCH 0 ' \
+            reports/a1-negative-u3.txt
+
+          grep -x 'A1_CPP_DIFFERENTIAL=FAIL' \
+            reports/a1-negative-u3.txt
+
+          echo "A1_NEGATIVE_U3_TEST=PASS"
+
+      - name: Reject mutated A1 physical coefficient
+        if: always() && steps.native_execution.outcome == 'success'
+        run: |
+          set -Eeuo pipefail
+          python3 - <<'PYM'
+          from pathlib import Path
+          import re
+
+          p = Path("reports/rust-a1-physical.txt")
+          s = p.read_text()
+
+          headers = [
+              l.split()
+              for l in s.splitlines()
+              if l.startswith("A1_PHYS_RUST_TERM ")
+          ]
+
+          ids = [
+              h[1] for h in headers
+              if h[2:4] == ["2","M6"]
+          ]
+
+          assert len(ids) == 1
+
+          t = ids[0]
+
+          pattern = (
+              rf"(^A1_PHYS_RUST col {t} 0 "
+              r"Ext3\(\[Fp\()(\d+)"
+          )
+
+          matches = list(re.finditer(pattern,s,re.M))
+          assert len(matches) == 1
+
+          m = matches[0]
+          P = 2**64 - 2**32 + 1
+          v = (int(m.group(2))+1)%P
+
+          s = s[:m.start(2)] + str(v) + s[m.end(2):]
+
+          Path("reports/rust-a1-physical-mutated.txt").write_text(s)
+          PYM
+
+          if python3 scripts/compare_a1_physical_exact.py \
+            reports/rust-a1-physical-mutated.txt \
+            reports/cpp-a1-physical.txt \
+            > reports/a1-negative-physical.txt; then
+              echo "ERROR: mutated physical factor accepted"
+              exit 1
+          fi
+
+          grep -F "A1_PHYSICAL_MISMATCH (2, 'M6')" \
+            reports/a1-negative-physical.txt
+
+          grep -x 'A1_PHYSICAL_EXACT=FAIL' \
+            reports/a1-negative-physical.txt
+
+          echo "A1_NEGATIVE_PHYSICAL_TEST=PASS"
+
+      - name: Reject incorrect inherited stream origin
+        if: always() && steps.native_execution.outcome == 'success'
+        run: |
+          set -Eeuo pipefail
+          python3 - <<'PYM'
+          from pathlib import Path
+
+          p = Path("reports/rust-a1-physical.txt")
+          lines = p.read_text().splitlines()
+          changed = 0
+
+          for j,line in enumerate(lines):
+              if not line.startswith("A1_PHYS_RUST_TERM "):
+                  continue
+
+              h = line.split()
+
+              if h[2:4] == ["2","M6"]:
+                  h[2] = "3"
+                  lines[j] = " ".join(h)
+                  changed += 1
+
+          assert changed == 1
+
+          Path(
+              "reports/rust-a1-wrong-origin.txt"
+          ).write_text("\n".join(lines)+"\n")
+          PYM
+
+          if python3 scripts/compare_a1_physical_exact.py \
+            reports/rust-a1-wrong-origin.txt \
+            reports/cpp-a1-physical.txt \
+            > reports/a1-negative-origin.txt 2>&1; then
+              echo "ERROR: wrong origin accepted"
+              exit 1
+          fi
+
+          grep -q 'AssertionError' \
+            reports/a1-negative-origin.txt
+
+          echo "A1_NEGATIVE_ORIGIN_TEST=PASS"
+
+      - name: Upload differential evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a1-differential
+          path: reports/
+          if-no-files-found: warn
