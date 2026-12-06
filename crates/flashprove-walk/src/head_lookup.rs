@@ -1304,9 +1304,280 @@ impl HeadPlanes {
     }
 }
 
+/// Logical evaluation-table allocation.
+/// Row-weight binding is a subsequent obligation.
+#[derive(Debug, Clone)]
+pub struct HeadTable {
+    pub name: &'static str,
+    pub matrix: usize,
+    pub first: usize,
+    pub length: usize,
+    pub run: usize,
+    pub segments: usize,
+}
+
+pub struct HeadSmallness {
+    pub norm: HeadNormalization,
+    pub tables: Vec<HeadTable>,
+    pub smallness: crate::model_smallness::SmallnessState,
+}
+
+fn head_allocation(plan: &flashprove_iop::smallness::Plan) -> Result<Vec<HeadTable>, String> {
+    if plan.matrices.len() != 5 {
+        return Err("H ALLOC: matrix inventory".into());
+    }
+
+    // Exact upstream addFun() order:
+    // vf_output_head_check.inc.
+    let specs = [
+        ("hf@Z", 0, 256),
+        ("hf@phiZ", 0, 256),
+        ("xbL@Z_V", 4, 256),
+        ("xbL@Y_N", 4, 256),
+        ("hd@zt_FC", 1, 64),
+        ("hd@r_H", 1, 64),
+        ("hr@zt_ROW", 2, 64),
+        ("hr@P_V", 2, 64),
+        ("hr@r_tV", 2, 64),
+        ("hr@rt_N", 2, 64),
+        ("hr@phiC", 2, 64),
+        ("hr@rhoC", 2, 64),
+        ("bH-bits-0", 3, 8192),
+        ("bH-bits-1", 3, 8192),
+        ("bH-pin", 3, 8192),
+    ];
+
+    let mut first = 0_usize;
+    let mut tables = Vec::new();
+
+    for (name, matrix, run) in specs {
+        let m = &plan.matrices[matrix];
+
+        if m.rows % run != 0 {
+            return Err("H ALLOC: invalid functional run".into());
+        }
+
+        let segments = m.rows / run;
+
+        let length = m.columns.checked_mul(segments).ok_or("H ALLOC: overflow")?;
+
+        tables.push(HeadTable {
+            name,
+            matrix,
+            first,
+            length,
+            run,
+            segments,
+        });
+
+        first = first
+            .checked_add(length)
+            .ok_or("H ALLOC: offset overflow")?;
+    }
+
+    let mut covered = vec![false; first];
+
+    for t in &tables {
+        let m = &plan.matrices[t.matrix];
+
+        for c in 0..m.columns {
+            for j in 0..t.segments {
+                let i = t.first + c * t.segments + j;
+
+                let x = covered.get_mut(i).ok_or("H ALLOC: bounds")?;
+
+                if *x {
+                    return Err("H ALLOC: overlap".into());
+                }
+
+                *x = true;
+            }
+        }
+    }
+
+    if covered.iter().any(|&x| !x) || first != 11264 {
+        return Err("H ALLOC: incomplete U3 coverage".into());
+    }
+
+    Ok(tables)
+}
+
+impl HeadNormalization {
+    pub fn receive_smallness(
+        mut self,
+        proof: &[u8],
+        chain: &crate::ChainWalk,
+        policy: &[u8],
+    ) -> Result<HeadSmallness, String> {
+        use flashprove_iop::model_plan::ModelPlan;
+        use flashprove_iop::smallness::{Matrix, Plan};
+
+        let state = &mut self.planes.lookup.state;
+
+        if state.at + 1 != 7304 || state.next_slot != 1656 || state.equations.len() != 78 {
+            return Err("H SMALL: invalid entry".into());
+        }
+
+        let model = ModelPlan::reference(policy, 1)?;
+
+        model.validate_coverage()?;
+
+        let g = &self.planes.lookup.public.geometry;
+
+        let source = std::str::from_utf8(policy).map_err(|_| "H SMALL: policy encoding")?;
+
+        let tau: Vec<_> = source
+            .lines()
+            .filter_map(|l| {
+                let mut w = l.split_whitespace();
+                if w.next() == Some("tau") {
+                    Some(w.collect::<Vec<_>>())
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        if tau != [vec!["128"]] {
+            return Err("H SMALL: invalid tau".into());
+        }
+
+        let geometry = [
+            (g.m, g.k),
+            (g.md, g.kd),
+            (g.mr, g.kr),
+            (8192, g.kb),
+            (model.border.rows, model.border.columns),
+        ];
+
+        let names = ["hf0", "hd", "hr", "bH", "xbL"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+
+        let plan = Plan::new(
+            geometry
+                .into_iter()
+                .map(|(rows, columns)| Matrix {
+                    rows: rows as usize,
+                    columns: columns as usize,
+                })
+                .collect(),
+            128,
+        )?;
+
+        if plan.matrix_rows != 40960
+            || plan.matrix_columns != 1594
+            || plan.trit_count()? != 204032
+            || plan.zz_columns() != 81920
+        {
+            return Err(format!(
+                "H SMALL: invalid geometry rows={} columns={} trits={} zz={}",
+                plan.matrix_rows,
+                plan.matrix_columns,
+                plan.trit_count()?,
+                plan.zz_columns(),
+            ));
+        }
+
+        let tables = head_allocation(&plan)?;
+
+        let reads: usize = tables.iter().map(|t| t.segments).sum();
+
+        // 2*64 + 2*32 + 2*64 + 6*64 + 3.
+        if tables.len() != 15 || reads != 707 {
+            return Err("H ALLOC: read inventory".into());
+        }
+
+        let offsets = &self.planes.offsets;
+
+        if tables[12].first != offsets.tb0 as usize
+            || tables[13].first != offsets.tb1 as usize
+            || tables[14].first != offsets.tp as usize
+        {
+            return Err("H ALLOC: plane offsets disagree".into());
+        }
+
+        for (i, m) in plan.matrices.iter().enumerate() {
+            println!(
+                "H_SMALL_MATRIX index={} rows={} columns={}",
+                i, m.rows, m.columns,
+            );
+        }
+
+        for t in &tables {
+            println!(
+                "H_U3_TABLE name={} matrix={} first={} length={} run={} segments={}",
+                t.name, t.matrix, t.first, t.length, t.run, t.segments,
+            );
+        }
+
+        println!(
+            "H_U3_ALLOCATED functions=15 entries=11264 reads={} gaps=0 overlaps=0",
+            reads,
+        );
+
+        let smallness = crate::model_smallness::receive(proof, chain, state, plan, names)?;
+
+        if state.at + 1 != 7309
+            || state.next_slot != 1656
+            || smallness.first_slot != 1656
+            || smallness.trits.len() != 204032
+        {
+            return Err("H SMALL: invalid reception accounting".into());
+        }
+
+        println!(
+            "H_SMALL_HANDOFF next_round={} slots={} trits={} zz_columns={}",
+            state.at + 1,
+            state.next_slot,
+            smallness.trits.len(),
+            smallness.plan.zz_columns(),
+        );
+
+        println!("H_U3_ALLOCATION_NATIVE=PASS");
+        println!("H_SMALLNESS_SEND_RNG_NATIVE=PASS");
+
+        Ok(HeadSmallness {
+            norm: self,
+            tables,
+            smallness,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn head_u3_allocation_exact() {
+        use flashprove_iop::smallness::{Matrix, Plan};
+
+        let plan = Plan::new(
+            [(16384, 20), (4096, 16), (4096, 2), (8192, 1536), (8192, 20)]
+                .into_iter()
+                .map(|(rows, columns)| Matrix { rows, columns })
+                .collect(),
+            128,
+        )
+        .unwrap();
+
+        let t = head_allocation(&plan).unwrap();
+
+        assert_eq!(t.len(), 15);
+
+        assert_eq!(t.iter().map(|x| x.length).sum::<usize>(), 11264,);
+
+        assert_eq!(t.iter().map(|x| x.segments).sum::<usize>(), 707,);
+
+        assert_eq!(t[12].first, 6656);
+        assert_eq!(t[13].first, 8192);
+        assert_eq!(t[14].first, 9728);
+
+        assert_eq!(plan.trit_count().unwrap(), 204032);
+        assert_eq!(plan.zz_columns(), 81920);
+    }
 
     #[test]
     fn head_ledger_product_order() {

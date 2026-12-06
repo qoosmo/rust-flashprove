@@ -2548,7 +2548,19 @@ fn run(args: &[String]) -> Result<(), String> {
                 head_norm.planes.lookup.public.token,
             );
 
-            println!("H_U3_PLAN=PENDING");
+            let head_small = head_norm.receive_smallness(&proof, first, &policy)?;
+
+            if head_small.norm.planes.lookup.public.token != head.token
+                || head.session.left(31)? != 8191
+                || head_small.tables.len() != 15
+            {
+                return Err("H SMALL: invalid digit handoff".into());
+            }
+
+            println!("H_SMALLNESS_CONNECTED=PASS");
+            println!("H_U3_ROW_WEIGHTS=PENDING");
+            println!("H_SMALLNESS_FOREST=PENDING");
+
             println!("H_NORM_ENDPOINT_BINDINGS=PENDING");
 
             println!("H_TOKEN_PROOF=PENDING");
