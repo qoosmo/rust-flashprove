@@ -3630,11 +3630,30 @@ fn run(args: &[String]) -> Result<(), String> {
 
             println!("LIN_SECOND_OPENING_PROVENANCE=5/5");
             println!("LIN_SECOND_NATIVE_HANDOFF=PASS");
-            println!("LIN_SECOND_IOPP_AUTHENTICATION=PENDING");
+
+            flashprove_walk::model_weight_pending
+                ::verify_lin_final_iopp(
+                    &proof,
+                    &mut terminal_session,
+                    &mut terminal_book,
+                    &lin_first,
+                    &lin_second,
+                    first,
+                    second_chain,
+                )?;
+
+            terminal_session.require_all_tested()?;
 
             println!(
-                "LIN_SECOND_CHAIN_AUTHENTICATION=PENDING"
+                "LIN_SECOND_IOPP_AUTHENTICATION=PASS"
             );
+
+            println!(
+                "LIN_REQUEST_RELATIONS_DISCHARGED=PASS"
+            );
+
+
+            println!("LIN_SECOND_CHAIN_ALGEBRA=PASS");
 
 
 

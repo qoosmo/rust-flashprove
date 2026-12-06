@@ -1724,3 +1724,1278 @@ pub fn admit_lin_second(
         origin,
     })
 }
+
+
+
+/// Final request-specific proximity verification.
+///
+/// Reuses the native BAT/FOLD/CS/BASE kernels.
+/// Commitment provenance is resolved independently
+/// of the local TreeBook numbering.
+pub fn verify_lin_final_iopp(
+    proof: &[u8],
+    session: &mut flashprove_iop::psc_session::PscSession,
+    book: &mut flashprove_iop::book::TreeBook,
+    first: &LinFirstLive,
+    second: &LinSecondLive,
+    first_chain: &crate::ChainWalk,
+    chain: &crate::ChainWalk,
+) -> Result<(),String> {
+    use flashprove_iop::{
+        bat,
+        claims,
+        cs,
+        fold,
+        foldeq,
+        send,
+    };
+
+    use flashprove_iop::book::OracleNotice;
+    use flashprove_iop::relation::Statement;
+    use flashprove_iop::shapes::OracleShape;
+    use flashprove_transcript::RoundKind;
+
+    let stages = &first.shape.test_own;
+
+    if stages.len()!=3
+        || stages[0].k!=3
+        || stages[1].k!=4
+        || stages[2].k!=0
+        || stages[2].h!=0
+        || !first.shape.masks_ride
+        || first.shape.own_split_needed()
+    {
+        return Err(
+            "LIN FINAL: unsupported stage geometry".into()
+        );
+    }
+
+    if chain.label!=0x46524d04
+        || chain.rounds.len()!=16
+        || chain.roots.len()!=2
+    {
+        return Err(
+            "LIN FINAL: incorrect chain boundary".into()
+        );
+    }
+
+    let codes = session.statement().codes().clone();
+
+    let ext = |
+        r:Result<E,flashprove_transcript::TranscriptError>
+    | r.map_err(|e|e.to_string());
+
+    let message = |
+        r:usize,
+        name:&str,
+        kind:RoundKind,
+    | -> Result<&[u8],String> {
+        let rec = chain.rounds.get(r-1)
+            .ok_or("LIN FINAL: missing round")?;
+
+        if rec.round!=r as u64
+            || rec.name!=name
+            || rec.kind!=kind
+        {
+            return Err(format!(
+                "LIN FINAL: unexpected round {r}"
+            ));
+        }
+
+        let end = rec.message_offset
+            .checked_add(rec.message_bytes)
+            .ok_or("LIN FINAL: offset overflow")?;
+
+        proof.get(rec.message_offset..end)
+            .ok_or_else(||
+                "LIN FINAL: truncated message".into()
+            )
+    };
+
+    let first_new_tree =
+        second.origin.local_tree+1;
+
+    if book.trees()!=first_new_tree as usize {
+        return Err(
+            "LIN FINAL: initial book geometry".into()
+        );
+    }
+
+    // Resolve local tree numbers to the actual
+    // originating tree, root and transcript run.
+    let opening = |
+        local:u32,
+        after:u64,
+    | -> Result<&crate::OpeningRecord,String> {
+        let (tree,root,run) =
+            if local < second.origin.local_tree {
+                (
+                    local,
+                    *first_chain.roots.get(local as usize)
+                        .ok_or("LIN FINAL: missing first root")?,
+                    first_chain.run,
+                )
+            } else if local == second.origin.local_tree {
+                (
+                    second.origin.tree,
+                    second.origin.root,
+                    second.origin.run,
+                )
+            } else {
+                let j = (local-first_new_tree) as usize;
+
+                (
+                    local,
+                    *chain.roots.get(j)
+                        .ok_or("LIN FINAL: missing new root")?,
+                    chain.run,
+                )
+            };
+
+        let mut records =
+            chain.openings.iter().filter(|o|
+                !o.stored
+                && o.after_round==after
+                && o.tree==tree
+                && o.root==root
+                && o.run==run
+            );
+
+        let rec = records.next()
+            .ok_or("LIN FINAL: no provenance-bound opening")?;
+
+        if records.next().is_some() {
+            return Err(
+                "LIN FINAL: ambiguous opening".into()
+            );
+        }
+
+        Ok(rec)
+    };
+
+    // Read one oracle's physical symbols from
+    // an authenticated whole-leaf opening.
+    let rows_at = |
+        st:&Statement,
+        book:&flashprove_iop::book::TreeBook,
+        round:u64,
+        draw_index:usize,
+        expected_x:u64,
+        oracle:u32,
+    | -> Result<(Vec<E>,Vec<E>),String> {
+        let place = book.place(oracle)
+            .ok_or("LIN FINAL: missing oracle placement")?;
+
+        let tree = book.tree(place.tree);
+
+        let rec = opening(place.tree,round)?;
+
+        let width =
+            (tree.main_width()+tree.mask_width()) as usize;
+
+        // PositionList is projected to each tree's
+        // own domain by the authenticated walker.
+        if tree.log_n >= 64 {
+            return Err(
+                "LIN FINAL: invalid tree domain".into()
+            );
+        }
+
+        let projected_x =
+            expected_x & ((1_u64<<tree.log_n)-1);
+
+        if rec.width!=width {
+            return Err(format!(
+                "LIN FINAL: opening width oracle={} tree={} round={} expected={} actual={}",
+                oracle,
+                place.tree,
+                round,
+                width,
+                rec.width,
+            ));
+        }
+
+        if rec.draw_list.get(draw_index)
+            != Some(&projected_x)
+        {
+            return Err(format!(
+                "LIN FINAL: projected draw mismatch oracle={} tree={} round={} draw={} full={} projected={} actual={:?}",
+                oracle,
+                place.tree,
+                round,
+                draw_index,
+                expected_x,
+                projected_x,
+                rec.draw_list.get(draw_index),
+            ));
+        }
+
+        let at = rec.list.binary_search(&projected_x)
+            .map_err(|_|"LIN FINAL: missing projected position")?;
+
+        if draw_index==0 {
+            println!(
+                "LIN_FINAL_POSITION_PROJECTION round={} oracle={} local_tree={} log_n={} full={} projected={}",
+                round,
+                oracle,
+                place.tree,
+                tree.log_n,
+                expected_x,
+                projected_x,
+            );
+        }
+
+        let start = at.checked_mul(rec.width)
+            .ok_or("LIN FINAL: column offset overflow")?;
+
+        let end = start.checked_add(rec.width)
+            .ok_or("LIN FINAL: column extent overflow")?;
+
+        let col = rec.columns.get(start..end)
+            .ok_or("LIN FINAL: truncated opened column")?;
+
+        let sh = &st.checked_oracle(oracle)?.shape;
+
+        let read = |
+            from:usize,
+            count:u64,
+            degree:u64,
+        | -> Result<Vec<E>,String> {
+            if degree!=1 && degree!=3 {
+                return Err(
+                    "LIN FINAL: unsupported field degree".into()
+                );
+            }
+
+            if count==0 {
+                return Ok(Vec::new());
+            }
+
+            let n = count as usize;
+            let d = degree as usize;
+
+            let end = from.checked_add(
+                n.checked_mul(d)
+                    .ok_or("LIN FINAL: symbol overflow")?
+            ).ok_or("LIN FINAL: symbol extent overflow")?;
+
+            let src = col.get(from..end)
+                .ok_or("LIN FINAL: symbol outside leaf")?;
+
+            Ok(src.chunks_exact(d)
+                .map(|v| {
+                    if d==3 {
+                        E([v[0],v[1],v[2]])
+                    } else {
+                        E::from_base(v[0])
+                    }
+                })
+                .collect())
+        };
+
+        Ok((
+            read(
+                place.main_at as usize,
+                sh.main_rows,
+                sh.main_deg,
+            )?,
+            read(
+                place.mask_at as usize,
+                sh.mask_rows,
+                3,
+            )?,
+        ))
+    };
+
+    // Place physical rows in the group layout,
+    // rejecting overlap and out-of-range offsets.
+    let place_rows = |
+        dst:&mut [E],
+        occupied:&mut [bool],
+        first:u64,
+        src:&[E],
+    | -> Result<(),String> {
+        if src.is_empty() {
+            return Ok(());
+        }
+
+        let a = first as usize;
+
+        let b = a.checked_add(src.len())
+            .ok_or("LIN FINAL: row offset overflow")?;
+
+        if b>dst.len()
+            || b>occupied.len()
+            || occupied[a..b].iter().any(|&v|v)
+        {
+            return Err(
+                "LIN FINAL: invalid group placement".into()
+            );
+        }
+
+        dst[a..b].copy_from_slice(src);
+        occupied[a..b].fill(true);
+
+        Ok(())
+    };
+
+    // Initial BAT: two plain claims and the
+    // three sample claims, in begin_run order.
+    if !message(
+        1,
+        "BAT",
+        RoundKind::Algebraic,
+    )?.is_empty() {
+        return Err(
+            "LIN FINAL: nonempty initial BAT".into()
+        );
+    }
+
+    let initial = session.begin_run(second.group)?;
+
+    if initial.rows.len()!=5
+        || initial.layout.members!=vec![4,45,47]
+        || initial.layout.k!=stages[0].k
+        || initial.layout.h!=stages[0].h
+        || initial.layout.kept.iter().any(|&v|v)
+    {
+        return Err(
+            "LIN FINAL: initial group geometry".into()
+        );
+    }
+
+    let x = ext(
+        chain.draw(1)
+            .ok_or("LIN FINAL: missing BAT draw")?
+            .extension()
+    )?;
+
+    let mut expected = E::ZERO;
+    let mut power = E::ONE;
+
+    for (j,r) in initial.rows.iter().enumerate() {
+        expected += power*r.target;
+
+        println!(
+            "LIN_FINAL_BAT_INPUT index={} kind={:?} target={:?}",
+            j,
+            r.kind,
+            r.target,
+        );
+
+        power *= x;
+    }
+
+    let mut group = second.group;
+    let mut layout = initial.layout.clone();
+
+    let mut row = bat::combine(
+        session.statement(),
+        group,
+        initial,
+        x,
+    );
+
+    if row.target!=expected {
+        return Err(
+            "LIN FINAL: BAT target mismatch".into()
+        );
+    }
+
+    println!("LIN_FINAL_BAT_X={:?}",x);
+    println!("LIN_FINAL_BAT_TARGET={:?}",row.target);
+    println!("LIN_FINAL_BAT_ROWS=5/5");
+    println!("LIN_FINAL_BAT_NATIVE=PASS");
+
+    let mut fresh = second.fresh_mask;
+    let mut next_round = 2_usize;
+    let mut consumed = Vec::new();
+
+    // Two FOLD -> CS transitions.
+    for stage_index in 0..stages.len()-1 {
+        let si = stages[stage_index];
+        let sn = stages[stage_index+1];
+
+        if layout.k!=si.k
+            || layout.h!=si.h
+        {
+            return Err(
+                "LIN FINAL: stage layout mismatch".into()
+            );
+        }
+
+        let fs = fold::FoldShape {
+            code:si.code,
+            mask_code:si.mask_code,
+            layout:layout.clone(),
+        };
+
+        fold::fold_shape_check(
+            session.statement(),
+            &fs,
+        )?;
+
+        fold::fold_row_check(
+            session.statement(),
+            &fs,
+            &row,
+        )?;
+
+        session.spend_as_mask(fresh)?;
+
+        if session.spend_as_mask(fresh).is_ok() {
+            return Err(
+                "LIN FINAL: duplicate FOLD mask accepted".into()
+            );
+        }
+
+        consumed.push(fresh);
+
+        let sum = match claims::elements(
+            message(
+                next_round,
+                "FOLD epsilon",
+                RoundKind::Epsilon,
+            )?
+        )?.as_slice() {
+            [v]=>*v,
+            _=>return Err(
+                "LIN FINAL: hiding sum geometry".into()
+            ),
+        };
+
+        let epsilon = ext(
+            chain.draw(next_round as u64)
+                .ok_or("LIN FINAL: missing epsilon")?
+                .extension()
+        )?;
+
+        let mut kernel =
+            fold::FoldVerifierRounds::new(
+                sum,
+                epsilon,
+                row.target,
+            );
+
+        let mut independent =
+            sum+epsilon*row.target;
+
+        let mut gamma = Vec::new();
+
+        for j in 0..si.k as usize {
+            let r = next_round+1+j;
+
+            let (c0,c2) = match claims::elements(
+                message(
+                    r,
+                    "FOLD round",
+                    RoundKind::Algebraic,
+                )?
+            )?.as_slice() {
+                [a,b]=>(*a,*b),
+                _=>return Err(
+                    "LIN FINAL: FOLD payload".into()
+                ),
+            };
+
+            let g = ext(
+                chain.draw(r as u64)
+                    .ok_or("LIN FINAL: missing fold draw")?
+                    .extension()
+            )?;
+
+            let c1 =
+                independent-c0-c0-c2;
+
+            independent =
+                c0+g*(c1+g*c2);
+
+            kernel.round(c0,c2,g);
+
+            if independent!=kernel.claim() {
+                return Err(
+                    "LIN FINAL: FOLD recurrence mismatch".into()
+                );
+            }
+
+            gamma.push(g);
+        }
+
+        let folded_target = kernel.claim();
+
+        let single = fold::fold_output(
+            session.statement(),
+            &fs,
+            row,
+            fresh,
+            epsilon,
+            &gamma,
+            folded_target,
+        );
+
+        println!(
+            "LIN_FINAL_FOLD stage={} k={} h={} mask={} target={:?}",
+            stage_index,
+            si.k,
+            si.h,
+            fresh,
+            folded_target,
+        );
+
+        let seed_round =
+            next_round+si.k as usize+1;
+
+        let cs_round = seed_round+1;
+
+        let seed_bytes = message(
+            seed_round,
+            "SEND seed",
+            RoundKind::Seed,
+        )?;
+
+        let answer_bytes = message(
+            cs_round,
+            "CS",
+            RoundKind::Positions,
+        )?;
+
+        let target = cs::switch_target_stage(
+            sn.code,
+            sn.mask_code,
+            sn.k,
+            sn.h,
+            1,
+        );
+
+        let terminal =
+            stage_index+2==stages.len();
+
+        let rider = if terminal {
+            OracleShape {
+                code:Some(sn.code),
+                main_rows:1,
+                main_deg:3,
+                mask_rows:1,
+                mask_code:Some(sn.mask_code),
+                answers:0,
+            }
+        } else {
+            OracleShape {
+                code:None,
+                main_rows:0,
+                main_deg:1,
+                mask_rows:1_u64<<sn.h,
+                mask_code:Some(sn.mask_code),
+                answers:0,
+            }
+        };
+
+        let shapes = [target.shape,rider];
+
+        let notices = shapes.iter()
+            .map(|&shape|OracleNotice {
+                shape,
+                leaf_class:0,
+            })
+            .collect::<Vec<_>>();
+
+        let tree_before = book.trees();
+
+        let ids =
+            session.enter_send(book,&notices)?;
+
+        if ids.len()!=2
+            || book.trees()!=tree_before+1
+            || seed_bytes.len()!=32
+        {
+            return Err(
+                "LIN FINAL: CS commitment inventory".into()
+            );
+        }
+
+        let root_index =
+            tree_before-first_new_tree as usize;
+
+        if seed_bytes!=chain.roots
+            .get(root_index)
+            .ok_or("LIN FINAL: CS commitment root")?
+            .as_slice()
+        {
+            return Err(
+                "LIN FINAL: CS root mismatch".into()
+            );
+        }
+
+        let (bits,count) =
+            send::seed_shape(&codes,&shapes);
+
+        let mut sd = chain.draw(seed_round as u64)
+            .ok_or("LIN FINAL: missing seed draw")?;
+
+        let mut seeds = Vec::new();
+
+        for _ in 0..count {
+            let z = (0..bits)
+                .map(|_|ext(sd.extension()))
+                .collect::<Result<Vec<_>,_>>()?;
+
+            let beta =
+                ext(sd.extension_nonzero())?;
+
+            seeds.push(send::SampleSeed {
+                z,beta,
+            });
+        }
+
+        let answers = claims::elements(answer_bytes)?;
+
+        session.admit_send(
+            &ids,
+            &seeds,
+            &answers,
+        )?;
+
+        let next_group = session.new_group(
+            "LIN final IOPP stage",
+            sn.code,
+            sn.mask_code,
+        )?;
+
+        session.join(next_group,ids[0],false)?;
+
+        let old = &single.layout;
+
+        let mut source_trees = old.members.iter()
+            .map(|&o| {
+                book.place(o)
+                    .map(|p|p.tree)
+                    .ok_or("LIN FINAL: missing old tree")
+            })
+            .collect::<Result<Vec<_>,_>>()?;
+
+        let fresh_tree = book.place(fresh)
+            .ok_or("LIN FINAL: missing fresh tree")?
+            .tree;
+
+        source_trees.push(fresh_tree);
+
+        source_trees.sort_unstable();
+        source_trees.dedup();
+
+        let full_tree = *source_trees.iter()
+            .max_by_key(|&&t|book.tree(t).log_n)
+            .ok_or("LIN FINAL: no source tree")?;
+
+        let full_bits = codes.base[si.code as usize].log_n;
+
+        if book.tree(full_tree).log_n!=full_bits {
+            return Err(
+                "LIN FINAL: no full-domain position source".into()
+            );
+        }
+
+        let draws =
+            opening(
+                full_tree,
+                cs_round as u64,
+            )?.draw_list.clone();
+
+        // Check every projected draw across every
+        // participating tree before reading symbols.
+        let mut projection_checks = 0_usize;
+        let mut truncated_draws = 0_usize;
+
+        for &tree_id in &source_trees {
+            let tree = book.tree(tree_id);
+
+            if tree.log_n>full_bits
+                || tree.log_n>=64
+            {
+                return Err(
+                    "LIN FINAL: invalid projection domain".into()
+                );
+            }
+
+            let mask = (1_u64<<tree.log_n)-1;
+
+            let rec = opening(
+                tree_id,
+                cs_round as u64,
+            )?;
+
+            if rec.draw_list.len()!=draws.len() {
+                return Err(
+                    "LIN FINAL: projected draw count".into()
+                );
+            }
+
+            for (j,(&x,&actual)) in draws.iter()
+                .zip(rec.draw_list.iter())
+                .enumerate()
+            {
+                if x >= (1_u64<<full_bits)
+                    || actual!=(x&mask)
+                {
+                    return Err(format!(
+                        "LIN FINAL: projection mismatch tree={} draw={} full={} actual={}",
+                        tree_id,j,x,actual,
+                    ));
+                }
+
+                if actual!=x {
+                    truncated_draws += 1;
+                }
+
+                projection_checks += 1;
+            }
+        }
+
+        println!(
+            "LIN_FINAL_CS_POSITION_SOURCE stage={} tree={} log_n={}",
+            stage_index,
+            full_tree,
+            full_bits,
+        );
+
+        println!(
+            "LIN_FINAL_CS_PROJECTION stage={} trees={} checks={} truncated={}",
+            stage_index,
+            source_trees.len(),
+            projection_checks,
+            truncated_draws,
+        );
+
+        println!(
+            "LIN_FINAL_CS_PROJECTION_CHECK stage={} PASS",
+            stage_index,
+        );
+
+        let expected_draws =
+            if stage_index==0 {59} else {75};
+
+        if draws.len()!=expected_draws {
+            return Err(
+                "LIN FINAL: incorrect draw count".into()
+            );
+        }
+
+        let mut ys =
+            Vec::with_capacity(draws.len());
+
+        for (draw_index,&position) in
+            draws.iter().enumerate()
+        {
+            let st = session.statement();
+
+            let mut main =
+                vec![E::ZERO;1_usize<<old.k];
+
+            let mut mask =
+                vec![E::ZERO;1_usize<<old.h];
+
+            let mut main_used =
+                vec![false;main.len()];
+
+            let mut mask_used =
+                vec![false;mask.len()];
+
+            for (j,&o) in old.members.iter().enumerate() {
+                let (m,z) = rows_at(
+                    st,
+                    book,
+                    cs_round as u64,
+                    draw_index,
+                    position,
+                    o,
+                )?;
+
+                place_rows(
+                    &mut main,
+                    &mut main_used,
+                    old.main_first[j],
+                    &m,
+                )?;
+
+                place_rows(
+                    &mut mask,
+                    &mut mask_used,
+                    old.mask_first[j],
+                    &z,
+                )?;
+            }
+
+            let (_,new_mask) = rows_at(
+                st,
+                book,
+                cs_round as u64,
+                draw_index,
+                position,
+                fresh,
+            )?;
+
+            if new_mask.len()!=1_usize<<old.h
+                || single.masks!=2
+                || old.kept.iter().any(|&v|v)
+            {
+                return Err(
+                    "LIN FINAL: folded symbol geometry".into()
+                );
+            }
+
+            ys.push(vec![
+                fold::fold_low(
+                    main,
+                    &gamma,
+                    old.k,
+                )[0],
+                fold::fold_low(
+                    mask,
+                    &gamma,
+                    old.h,
+                )[0],
+                fold::fold_low(
+                    new_mask,
+                    &gamma,
+                    old.h,
+                )[0],
+            ]);
+        }
+
+        println!(
+            "LIN_FINAL_CS_FIRST stage={} main={:?} old_mask={:?} fresh_mask={:?}",
+            stage_index,
+            ys[0][0],
+            ys[0][1],
+            ys[0][2],
+        );
+
+        let rows = cs::switch_rows(
+            session.statement(),
+            &single,
+            &target,
+            ids[0],
+            &draws,
+            &ys,
+        )?;
+
+        for r in rows {
+            session.add_row(next_group,r)?;
+        }
+
+        let input =
+            session.begin_run(next_group)?;
+
+        // ChainWalk.draw is positioned AFTER the
+        // positions draw. Do not consume it twice.
+        let theta = ext(
+            chain.draw(cs_round as u64)
+                .ok_or("LIN FINAL: missing CS draw")?
+                .extension()
+        )?;
+
+        let mut target_check = E::ZERO;
+        let mut power = E::ONE;
+
+        for r in &input.rows {
+            target_check += power*r.target;
+            power *= theta;
+        }
+
+        layout = input.layout.clone();
+
+        row = bat::combine(
+            session.statement(),
+            next_group,
+            input,
+            theta,
+        );
+
+        if row.target!=target_check {
+            return Err(
+                "LIN FINAL: CS target mismatch".into()
+            );
+        }
+
+        println!(
+            "LIN_FINAL_CS stage={} round={} draws={} symbols={} group={} carrying={} rider={} target={:?}",
+            stage_index,
+            cs_round,
+            draws.len(),
+            3*draws.len(),
+            next_group,
+            ids[0],
+            ids[1],
+            row.target,
+        );
+
+        println!(
+            "LIN_FINAL_CS_C0 stage={} value={:?}",
+            stage_index,
+            row.c.at(0),
+        );
+
+        println!(
+            "LIN_FINAL_CS_D0 stage={} value={:?}",
+            stage_index,
+            row.d[0],
+        );
+
+        group = next_group;
+        fresh = ids[1];
+        next_round = cs_round+1;
+    }
+
+    println!("LIN_FINAL_FOLD_STAGES=2/2");
+    println!("LIN_FINAL_CS_STAGES=2/2");
+
+    // Terminal BASE.
+    let stage = stages[stages.len()-1];
+
+    if next_round!=15
+        || layout.k!=1
+        || layout.h!=0
+        || layout.members.len()!=1
+        || !row.kept.is_empty()
+    {
+        return Err(
+            "LIN FINAL: terminal geometry".into()
+        );
+    }
+
+    let carrying = layout.members[0];
+
+    session.spend_as_mask(fresh)?;
+
+    if session.spend_as_mask(fresh).is_ok() {
+        return Err(
+            "LIN FINAL: duplicate BASE mask accepted".into()
+        );
+    }
+
+    consumed.push(fresh);
+
+    let code = codes.base[stage.code as usize];
+    let zk = codes.mask[stage.mask_code as usize];
+
+    let target_star = match claims::elements(
+        message(
+            15,
+            "BASE lambda",
+            RoundKind::Algebraic,
+        )?
+    )?.as_slice() {
+        [v]=>*v,
+        _=>return Err(
+            "LIN FINAL: BASE lambda payload".into()
+        ),
+    };
+
+    let lambda = ext(
+        chain.draw(15)
+            .ok_or("LIN FINAL: missing lambda")?
+            .extension()
+    )?;
+
+    let payload = claims::elements(
+        message(
+            16,
+            "BASE",
+            RoundKind::Positions,
+        )?
+    )?;
+
+    let le = code.ell as usize;
+    let lz = zk.ell as usize;
+    let re = code.r as usize;
+    let rz = zk.r as usize;
+
+    if payload.len()!=le+lz+re+rz {
+        return Err(
+            "LIN FINAL: BASE payload geometry".into()
+        );
+    }
+
+    let m0 = &payload[..le];
+    let m1 = &payload[le..le+lz];
+    let r0 = &payload[le+lz..le+lz+re];
+    let r1 = &payload[le+lz+re..];
+
+    let mut c = row.c.clone();
+
+    c.fix_low(
+        &[E::ZERO],
+        1,
+        E::ONE,
+    );
+
+    let mut cw =
+        vec![E::ZERO;1_usize<<code.log_ell()];
+
+    c.add_to(
+        &mut cw,
+        code.log_ell(),
+    );
+
+    if row.d.len()!=lz {
+        return Err(
+            "LIN FINAL: BASE mask form".into()
+        );
+    }
+
+    let left =
+        flashprove_iop::ext::inner(
+            &cw[..le],
+            m0,
+        )
+        +flashprove_iop::ext::inner(
+            &row.d,
+            m1,
+        );
+
+    let right =
+        target_star+lambda*row.target;
+
+    println!(
+        "LIN_FINAL_BASE_LEFT={:?}",
+        left,
+    );
+
+    println!(
+        "LIN_FINAL_BASE_RIGHT={:?}",
+        right,
+    );
+
+    if left!=right {
+        return Err(
+            "LIN FINAL: BASE linear authentication failed".into()
+        );
+    }
+
+    println!(
+        "LIN_FINAL_BASE_LINEAR_AUTHENTICATION=PASS"
+    );
+
+    let encode = |
+        c:&flashprove_iop::code::Code,
+        position:u64,
+        m:&[E],
+        r:&[E],
+    | -> E {
+        let generator =
+            foldeq::GeneratorRow::at(c,position);
+
+        let mut result = E::ZERO;
+
+        for (j,&v) in m.iter().enumerate() {
+            result += v.scale(
+                generator.message(j as u64)
+            );
+        }
+
+        for (j,&v) in r.iter().enumerate() {
+            result += v.scale(
+                generator.tail(j as u64)
+            );
+        }
+
+        result
+    };
+
+    let p = book.place(carrying)
+        .ok_or("LIN FINAL: BASE carrying placement")?;
+
+    if book.place(fresh).map(|p|p.tree)
+        != Some(p.tree)
+    {
+        return Err(
+            "LIN FINAL: BASE rider tree mismatch".into()
+        );
+    }
+
+    let rec = opening(p.tree,16)?;
+
+    if rec.draw_list.len()!=73 {
+        return Err(
+            "LIN FINAL: BASE position count".into()
+        );
+    }
+
+    let st = session.statement();
+
+    let mut checked = 0_usize;
+
+    for (j,&position) in
+        rec.draw_list.iter().enumerate()
+    {
+        let (gm,gz) = rows_at(
+            st,book,16,j,position,carrying,
+        )?;
+
+        let (sm,sz) = rows_at(
+            st,book,16,j,position,fresh,
+        )?;
+
+        if gm.len()!=1
+            || gz.len()!=1
+            || sm.len()!=1
+            || sz.len()!=1
+        {
+            return Err(
+                "LIN FINAL: BASE symbol geometry".into()
+            );
+        }
+
+        let mask_position =
+            position&((1_u64<<zk.log_n)-1);
+
+        let a = encode(
+            &code,
+            position,
+            m0,
+            r0,
+        );
+
+        let b = encode(
+            &zk,
+            mask_position,
+            m1,
+            r1,
+        );
+
+        if a!=sm[0]+lambda*gm[0]
+            || b!=sz[0]+lambda*gz[0]
+        {
+            return Err(format!(
+                "LIN FINAL: BASE encoding mismatch at {j}"
+            ));
+        }
+
+        checked += 2;
+    }
+
+    println!(
+        "LIN_FINAL_BASE_ENCODINGS={}/{}",
+        checked,
+        2*rec.draw_list.len(),
+    );
+
+    println!(
+        "LIN_FINAL_BASE_CODEWORD_AUTHENTICATION=PASS"
+    );
+
+    // Final request statement settlement.
+    session.require_all_tested()?;
+
+    let mut oracles = 0_usize;
+    let mut sampled = 0_usize;
+    let mut spent = 0_usize;
+
+    for id in 0_u32.. {
+        let o = match session.statement()
+            .checked_oracle(id)
+        {
+            Ok(o)=>o,
+            Err(_)=>break,
+        };
+
+        oracles += 1;
+
+        if o.sampled {
+            sampled += 1;
+
+            if o.groups.is_empty()
+                || o.spent_as_mask
+            {
+                return Err(
+                    "LIN FINAL: sampled lifecycle".into()
+                );
+            }
+        } else {
+            if o.shape.answers!=0
+                || !o.spent_as_mask
+            {
+                return Err(format!(
+                    "LIN FINAL: unresolved oracle {id}"
+                ));
+            }
+
+            spent += 1;
+        }
+    }
+
+    let mut groups = 0_usize;
+
+    for id in 0_u32.. {
+        let g = match session.statement()
+            .checked_group(id)
+        {
+            Ok(g)=>g,
+            Err(_)=>break,
+        };
+
+        if !g.in_run {
+            return Err(
+                "LIN FINAL: pending group".into()
+            );
+        }
+
+        groups += 1;
+    }
+
+    if consumed.len()!=3
+        || consumed.iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()!=3
+        || checked!=146
+        || book.trees()!=25
+        || oracles!=52
+        || sampled!=39
+        || spent!=13
+        || groups!=13
+    {
+        return Err(
+            "LIN FINAL: terminal lifecycle inventory".into()
+        );
+    }
+
+    println!(
+        "LIN_FINAL_MASK_IDS={:?}",
+        consumed,
+    );
+
+    println!(
+        "LIN_FINAL_MASK_CONSUMPTION=3/3"
+    );
+
+    println!(
+        "LIN_FINAL_GROUPS_TESTED={}/{}",
+        groups,groups,
+    );
+
+    println!(
+        "LIN_FINAL_ORACLES total={} sampled={} spent={}",
+        oracles,sampled,spent,
+    );
+
+    println!(
+        "LIN_FINAL_TREES={}",
+        book.trees(),
+    );
+
+    println!(
+        "LIN_FINAL_GROUP={}",
+        group,
+    );
+
+    println!(
+        "LIN_FINAL_TRANSCRIPT_ROUNDS={}",
+        chain.rounds.len(),
+    );
+
+    println!("LIN_FINAL_ALL_TESTED=PASS");
+    println!("LIN_FINAL_LIFECYCLE=PASS");
+    println!("LIN_FINAL_IOPP_AUTHENTICATION=PASS");
+
+    Ok(())
+}
