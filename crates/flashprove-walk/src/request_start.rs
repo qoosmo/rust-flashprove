@@ -4865,6 +4865,303 @@ impl Group2Bat {
     }
 }
 
+pub struct Group2CsSymbols {
+    pub folded: Group2Fold,
+    pub draws: Vec<u64>,
+    pub symbols: Vec<Vec<E>>,
+    pub seed_round: usize,
+    pub loc_round: usize,
+}
+
+impl Group2Fold {
+    pub fn read_group2_cs_symbols(
+        self,
+        proof: &[u8],
+        chain: &ChainWalk,
+    ) -> Result<Group2CsSymbols, String> {
+        use flashprove_iop::fold;
+
+        let seed_round = self.next_round;
+        let loc_round = seed_round + 1;
+
+        if seed_round != 4867 || loc_round != 4868 {
+            return Err("G1 CS: reference boundary".into());
+        }
+
+        let seed = message(proof, chain, seed_round, "SEND seed", RoundKind::Seed)?;
+
+        if seed.is_empty() || seed.len() % 32 != 0 {
+            return Err("G1 CS: invalid commitment message".into());
+        }
+
+        let loc = chain
+            .rounds
+            .get(loc_round - 1)
+            .ok_or("G1 CS: missing LOC round")?;
+
+        if loc.round != loc_round as u64 || loc.name != "LOC" {
+            return Err(format!("G1 CS: expected LOC, got {:?}", loc.name));
+        }
+
+        let st = self.session.statement();
+        let layout = &self.single.layout;
+
+        if layout.k != 9
+            || layout.h != 0
+            || self.single.gamma.len() != 9
+            || self.single.kept_rows != 4
+            || self.single.masks != 2
+        {
+            return Err("G1 CS: folded relation geometry".into());
+        }
+
+        let retained: Vec<_> = layout
+            .members
+            .iter()
+            .zip(&layout.kept)
+            .filter_map(|(&id, &keep)| keep.then_some(id))
+            .collect();
+
+        if retained != [17, 18] || self.single.fresh != 19 {
+            return Err("G1 CS: incorrect retained or fresh identity".into());
+        }
+
+        let mut trees = std::collections::BTreeSet::new();
+
+        for &id in layout
+            .members
+            .iter()
+            .chain(std::iter::once(&self.single.fresh))
+        {
+            let place = self
+                .book
+                .place(id)
+                .ok_or("G1 CS: missing old tree placement")?;
+
+            trees.insert(place.tree);
+        }
+
+        if trees.iter().copied().collect::<Vec<_>>() != [7, 8, 9] {
+            return Err("G1 CS: unexpected old tree set".into());
+        }
+
+        let records: Vec<_> = chain
+            .openings
+            .iter()
+            .filter(|o| o.after_round == loc_round as u64)
+            .collect();
+
+        if records.len() != trees.len() {
+            return Err("G1 CS: opening inventory".into());
+        }
+
+        let opened_trees: std::collections::BTreeSet<_> = records.iter().map(|o| o.tree).collect();
+
+        if opened_trees != trees {
+            return Err("G1 CS: opening tree identities".into());
+        }
+
+        let first = records.first().ok_or("G1 CS: no openings")?;
+
+        let draws = first.draw_list.clone();
+
+        if draws.is_empty() {
+            return Err("G1 CS: no sampled positions".into());
+        }
+
+        let code = st.codes().base[self.single.code as usize];
+
+        if draws.iter().any(|&x| x >= (1_u64 << code.log_n)) {
+            return Err("G1 CS: draw outside code domain".into());
+        }
+
+        let mut distinct = draws.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+
+        for rec in &records {
+            if rec.draw_list != draws || rec.draws != draws.len() || rec.list != distinct {
+                return Err("G1 CS: inconsistent position lists".into());
+            }
+
+            let tree = self.book.tree(rec.tree);
+
+            println!(
+                "G1_CS_TREE tree={} main={} mask={} width={} draws={} distinct={}",
+                rec.tree,
+                tree.main_width(),
+                tree.mask_width(),
+                rec.width,
+                draws.len(),
+                distinct.len(),
+            );
+        }
+
+        if draws.len() != 218 || distinct.len() != 218 {
+            return Err("G1 CS: reference draw inventory".into());
+        }
+
+        for rec in &records {
+            let tree = self.book.tree(rec.tree);
+
+            if rec.width != (tree.main_width() + tree.mask_width()) as usize {
+                return Err("G1 CS: opening width mismatch".into());
+            }
+
+            if rec.columns.len() != rec.width * distinct.len() {
+                return Err("G1 CS: opening coefficient inventory".into());
+            }
+        }
+
+        let mut symbols = Vec::with_capacity(draws.len());
+
+        for (i, &x) in draws.iter().enumerate() {
+            let mut main = vec![E::ZERO; 1 << layout.k];
+            let mut mask = vec![E::ZERO; 1 << layout.h];
+
+            let mut used_main = vec![false; main.len()];
+            let mut used_mask = vec![false; mask.len()];
+
+            let mut kept = Vec::new();
+
+            for (w, &o) in layout.members.iter().enumerate() {
+                let (m, z) = cs_oracle_symbols(st, &self.book, chain, loc_round as u64, o, x)?;
+
+                if layout.kept[w] {
+                    if !z.is_empty() {
+                        return Err("G1 CS: kept mask rows".into());
+                    }
+
+                    kept.extend(m);
+                } else {
+                    cs_place_rows(&mut main, &mut used_main, layout.main_first[w], &m)?;
+                }
+
+                cs_place_rows(&mut mask, &mut used_mask, layout.mask_first[w], &z)?;
+            }
+
+            if kept.len() != self.single.kept_rows as usize {
+                return Err("G1 CS: kept symbol count".into());
+            }
+
+            let (fresh_main, fresh_mask) = cs_oracle_symbols(
+                st,
+                &self.book,
+                chain,
+                loc_round as u64,
+                self.single.fresh,
+                x,
+            )?;
+
+            if !fresh_main.is_empty() || fresh_mask.len() != (1_usize << layout.h) {
+                return Err("G1 CS: fresh mask geometry".into());
+            }
+
+            let mut y = vec![fold::fold_low(main, &self.single.gamma, layout.k)[0]];
+
+            y.extend(kept);
+
+            y.push(fold::fold_low(mask, &self.single.gamma, layout.h)[0]);
+
+            y.push(fold::fold_low(fresh_mask, &self.single.gamma, layout.h)[0]);
+
+            if y.len() != 7 {
+                return Err("G1 CS: wrong symbol inventory".into());
+            }
+
+            for (j, v) in y.iter().enumerate() {
+                println!(
+                    "G1_CS_SYMBOL draw={} x={} symbol={} value={},{},{}",
+                    i,
+                    x,
+                    j,
+                    v.0[0].value(),
+                    v.0[1].value(),
+                    v.0[2].value(),
+                );
+            }
+
+            symbols.push(y);
+        }
+
+        // Repeated draws must yield exactly the same symbols.
+        let mut seen = std::collections::BTreeMap::new();
+
+        for (&x, y) in draws.iter().zip(&symbols) {
+            if let Some(old) = seen.insert(x, y) {
+                if old != y {
+                    return Err("G1 CS: repeated draw mismatch".into());
+                }
+            }
+        }
+
+        // Negative opening-identity test.
+        let invalid =
+            cs_oracle_symbols(st, &self.book, chain, loc_round as u64, u32::MAX, draws[0]);
+
+        if invalid.is_ok() {
+            return Err("G1 CS: unknown oracle accepted".into());
+        }
+
+        println!("G1_CS_UNKNOWN_ORACLE_REJECTED=PASS");
+
+        let outside = 1_u64 << code.log_n;
+
+        if cs_oracle_symbols(
+            st,
+            &self.book,
+            chain,
+            loc_round as u64,
+            self.single.fresh,
+            outside,
+        )
+        .is_ok()
+        {
+            return Err("G1 CS: outside-domain position accepted".into());
+        }
+
+        println!("G1_CS_BAD_POSITION_REJECTED=PASS");
+
+        for (name, j) in [
+            ("MAIN", 0_usize),
+            ("KEPT_0", 1),
+            ("KEPT_1", 2),
+            ("KEPT_2", 3),
+            ("KEPT_3", 4),
+            ("OLD_MASK", 5),
+            ("FRESH_MASK", 6),
+        ] {
+            let v = symbols[0][j];
+
+            println!(
+                "G1_CS_FIRST_{}={},{},{}",
+                name,
+                v.0[0].value(),
+                v.0[1].value(),
+                v.0[2].value(),
+            );
+        }
+
+        println!(
+            "G1_CS_SYMBOL_INVENTORY draws={} distinct={} per_draw=7 total={}",
+            draws.len(),
+            distinct.len(),
+            7 * draws.len(),
+        );
+
+        println!("G1_CS_SYMBOL_RECONSTRUCTION=PASS");
+        println!("G1_CS_GROUP3_ADMISSION=PENDING");
+
+        Ok(Group2CsSymbols {
+            folded: self,
+            draws,
+            symbols,
+            seed_round,
+            loc_round,
+        })
+    }
+}
+
 #[cfg(test)]
 mod cs_opening_tests {
     use super::*;

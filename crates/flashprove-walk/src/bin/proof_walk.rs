@@ -1712,7 +1712,41 @@ fn run(args: &[String]) -> Result<(), String> {
         );
 
         println!("G1_FOLD_HANDOFF_NATIVE=PASS");
-        println!("G1_CS_SYMBOLS=PENDING");
+
+        let symbols = folded.read_group2_cs_symbols(&proof, first)?;
+
+        if symbols.seed_round != 4867
+            || symbols.loc_round != 4868
+            || symbols.draws.len() != 218
+            || symbols.symbols.len() != 218
+            || symbols.symbols.iter().any(|row| row.len() != 7)
+            || symbols.folded.single.fresh != 19
+            || symbols.folded.single.kept.len() != 2
+            || symbols.folded.single.kept_rows != 4
+        {
+            return Err("G1 CS: invalid symbol handoff".into());
+        }
+
+        if lin_pending.matrix_rows() != 59392
+            || lin_pending.target() != weight_merge.fvp
+            || weight_merge.outgoing_slot != 2004
+        {
+            return Err("G1 CS: pending LIN functional lost".into());
+        }
+
+        println!(
+    "G1_CS_SYMBOL_HANDOFF group={} draws={} rows={} symbols_per_draw={} seed_round={} loc_round={}",
+    2,
+    symbols.draws.len(),
+    symbols.symbols.len(),
+    7,
+    symbols.seed_round,
+    symbols.loc_round,
+);
+
+        println!("G1_CS_SYMBOLS_NATIVE=PASS");
+        println!("G1_CS_GROUP3_ADMISSION_PENDING=YES");
+
         println!("G1_WEIGHT_LIN_DISCHARGE=PENDING");
     }
 
