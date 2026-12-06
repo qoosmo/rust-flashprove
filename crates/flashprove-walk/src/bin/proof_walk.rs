@@ -2861,7 +2861,57 @@ fn run(args: &[String]) -> Result<(), String> {
             }
 
             println!("IOPP_STAGE0_NATIVE=PASS");
-            println!("IOPP_STAGE0_CS_PENDING");
+
+            let mut recursive = iopp_fold;
+
+            for expected in 1..4 {
+                let bat =
+                    recursive.switch_iopp(&proof,first)?;
+
+                if bat.stage_index != expected {
+                    return Err(
+                        "IOPP: incorrect recursive stage".into()
+                    );
+                }
+
+                recursive =
+                    bat.reduce_iopp_fold(&proof,first)?;
+
+                println!(
+                    "IOPP_RECURSIVE_STAGE index={} next_round={} status=PASS",
+                    expected,
+                    recursive.next_round,
+                );
+            }
+
+            let base =
+                recursive.switch_iopp(&proof,first)?;
+
+            if base.stage_index != 4
+                || base.next_round != 8020
+                || base.carrying != 43
+                || base.fresh_mask != 44
+                || base.fold_shape.layout.k != 1
+                || base.fold_shape.layout.h != 0
+            {
+                return Err(
+                    "IOPP: invalid BASE handoff".into()
+                );
+            }
+
+            println!(
+                "IOPP_BASE_HANDOFF stage={} group={} carrying={} mask={} next_round={}",
+                base.stage_index,
+                base.group,
+                base.carrying,
+                base.fresh_mask,
+                base.next_round,
+            );
+
+            println!("IOPP_ALL_CS_NATIVE=PASS");
+            println!("IOPP_ALL_FOLDS_NATIVE=PASS");
+            println!("IOPP_BASE_PENDING");
+
 
 
 

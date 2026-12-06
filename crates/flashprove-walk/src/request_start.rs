@@ -10105,9 +10105,62 @@ impl IoppBat {
                 col,
             );
         } else {
+            // General h>0 coefficient formula.
+            // Columns 0..h represent the first
+            // h variables' folded hiding polynomial.
+            let mut expected =
+                vec![E::ZERO; mask_len];
+
+            let h = h as usize;
+            let k = k as usize;
+
+            let suffix: E = gamma[h..]
+                .iter()
+                .fold(E::ONE, |w,&g| w*g);
+
+            expected[0] = suffix;
+
+            for j in 0..h {
+                expected[j+1] = gamma[j]*suffix;
+            }
+
+            let mut col = h+1;
+
+            for j in h..k {
+                let tail = gamma[j+1..]
+                    .iter()
+                    .fold(E::ONE, |w,&g| w*g);
+
+                if j != h {
+                    expected[col] = gamma[j]*tail;
+                    col += 1;
+                }
+
+                expected[col] =
+                    gamma[j]*gamma[j]*tail;
+
+                col += 1;
+            }
+
+            if h < k {
+                expected[col] = E::ONE;
+                col += 1;
+            }
+
+            if col as u64 !=
+                fold::fold_mask_columns(k as u32,h as u32)
+                || single.d[1] != expected
+            {
+                return Err(
+                    "IOPP FOLD: general fresh mask mismatch".into()
+                );
+            }
+
             println!(
-                "IOPP_FOLD_FRESH_MASK_DIFFERENTIAL stage={} status=PENDING",
+                "IOPP_FOLD_FRESH_MASK_EXACT stage={} entries={} active={}",
                 self.stage_index,
+                mask_len,
+                col,
             );
         }
 
@@ -10159,6 +10212,639 @@ impl IoppBat {
             stage_index: self.stage_index,
             single,
             next_round: next,
+        })
+    }
+}
+
+impl IoppFold {
+    pub fn switch_iopp(
+        self,
+        proof: &[u8],
+        chain: &ChainWalk,
+    ) -> Result<IoppBat, String> {
+        use flashprove_iop::{bat, cs, fold};
+        use flashprove_iop::relation::RowKind;
+
+        let IoppFold {
+            mut session,
+            mut book,
+            request,
+            stage_index,
+            single,
+            next_round,
+        } = self;
+
+        let next_index = stage_index+1;
+
+        let old_stage = *request.last
+            .get(stage_index)
+            .ok_or("IOPP CS: missing old stage")?;
+
+        let stage = *request.last
+            .get(next_index)
+            .ok_or("IOPP CS: missing destination stage")?;
+
+        let terminal =
+            next_index+1 == request.last.len();
+
+        if !request.masks_ride
+            || terminal != (stage.k == 0)
+            || single.code != old_stage.code
+            || single.mask_code != old_stage.mask_code
+            || single.layout.k != old_stage.k
+            || single.layout.h != old_stage.h
+            || single.gamma.len() != old_stage.k as usize
+            || single.masks != 2
+            || single.kept_rows != 0
+            || !single.kept.is_empty()
+            || single.layout.members.len() != 1
+        {
+            return Err(
+                "IOPP CS: inconsistent stage input".into()
+            );
+        }
+
+        let seed_round = next_round;
+        let cs_round = seed_round+1;
+
+        let target = cs::switch_target_stage(
+            stage.code,
+            stage.mask_code,
+            stage.k,
+            stage.h,
+            request.request.answers,
+        );
+
+        let st = session.statement();
+
+        let old_code =
+            st.codes().base[old_stage.code as usize];
+
+        let new_code =
+            st.codes().base[stage.code as usize];
+
+        let old_mask =
+            st.codes().mask[old_stage.mask_code as usize];
+
+        let new_mask =
+            st.codes().mask[stage.mask_code as usize];
+
+        if new_code.ell.checked_shl(stage.k)
+            != Some(old_code.ell)
+        {
+            return Err(
+                "IOPP CS: main capacity mismatch".into()
+            );
+        }
+
+        let parts = cs::switch_parts(
+            st.codes(),
+            &single,
+        );
+
+        let places = cs::SwitchPlaces::new(
+            st.codes(),
+            &target,
+        )?;
+
+        let expected_rest =
+            2*old_mask.ell
+            + old_code.r
+            + 2*old_mask.r;
+
+        if parts.length != expected_rest
+            || parts.length > places.len()
+        {
+            return Err(
+                "IOPP CS: rest capacity mismatch".into()
+            );
+        }
+
+        println!(
+            "IOPP_CS_GEOMETRY from={} to={} main_ell={} main_rows={} mask_ell={} mask_rows={} rest={} capacity={} terminal={}",
+            stage_index,
+            next_index,
+            new_code.ell,
+            target.shape.main_rows,
+            new_mask.ell,
+            target.shape.mask_rows,
+            parts.length,
+            places.len(),
+            terminal,
+        );
+
+        // Old tree inventory. Reconstruct symbols
+        // from the existing authenticated openings.
+        let mut trees =
+            std::collections::BTreeSet::new();
+
+        for &id in single.layout.members.iter()
+            .chain(std::iter::once(&single.fresh))
+        {
+            let place = book.place(id)
+                .ok_or("IOPP CS: missing old placement")?;
+
+            trees.insert(place.tree);
+        }
+
+        let records: Vec<_> = chain.openings.iter()
+            .filter(|o| o.after_round == cs_round as u64)
+            .collect();
+
+        let actual_trees:
+            std::collections::BTreeSet<_> =
+            records.iter().map(|r| r.tree).collect();
+
+        if actual_trees != trees
+            || records.len() != trees.len()
+        {
+            return Err(
+                "IOPP CS: opening tree inventory".into()
+            );
+        }
+
+        let draws = records.first()
+            .ok_or("IOPP CS: missing openings")?
+            .draw_list.clone();
+
+        if draws.is_empty()
+            || draws.iter().any(
+                |&x| x >= (1_u64 << old_code.log_n)
+            )
+        {
+            return Err(
+                "IOPP CS: invalid positions".into()
+            );
+        }
+
+        let mut distinct = draws.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+
+        for rec in &records {
+            if rec.draw_list != draws
+                || rec.draws != draws.len()
+                || rec.list != distinct
+            {
+                return Err(
+                    "IOPP CS: inconsistent positions".into()
+                );
+            }
+        }
+
+        // ChainWalk has already consumed all positions
+        // and authenticated the corresponding openings.
+        // Its saved Draw is the post-position cursor.
+        // Consuming the positions again would shift theta.
+        let mut challenge = chain.draw(cs_round as u64)
+            .ok_or("IOPP CS: missing challenge")?;
+
+        let theta = challenge.extension()
+            .map_err(|e| e.to_string())?;
+
+        println!(
+            "IOPP_CS_CURSOR stage={} round={} consumed_positions={} source=post_positions",
+            stage_index,
+            cs_round,
+            draws.len(),
+        );
+
+        println!(
+            "IOPP_CS_THETA stage={} value={:?}",
+            stage_index,
+            theta,
+        );
+
+        let layout = &single.layout;
+
+        let mut symbols =
+            Vec::with_capacity(draws.len());
+
+        for (i,&x) in draws.iter().enumerate() {
+            let mut main =
+                vec![E::ZERO; 1_usize << layout.k];
+
+            let mut mask =
+                vec![E::ZERO; 1_usize << layout.h];
+
+            let mut used_main =
+                vec![false; main.len()];
+
+            let mut used_mask =
+                vec![false; mask.len()];
+
+            for (w,&id) in layout.members
+                .iter().enumerate()
+            {
+                if layout.kept[w] {
+                    return Err(
+                        "IOPP CS: unexpected kept member".into()
+                    );
+                }
+
+                let (m,z) = cs_oracle_symbols(
+                    st,
+                    &book,
+                    chain,
+                    cs_round as u64,
+                    id,
+                    x,
+                )?;
+
+                cs_place_rows(
+                    &mut main,
+                    &mut used_main,
+                    layout.main_first[w],
+                    &m,
+                )?;
+
+                cs_place_rows(
+                    &mut mask,
+                    &mut used_mask,
+                    layout.mask_first[w],
+                    &z,
+                )?;
+            }
+
+            let (fm,fz) = cs_oracle_symbols(
+                st,
+                &book,
+                chain,
+                cs_round as u64,
+                single.fresh,
+                x,
+            )?;
+
+            if !fm.is_empty()
+                || fz.len() != (1_usize << layout.h)
+            {
+                return Err(
+                    "IOPP CS: fresh mask geometry".into()
+                );
+            }
+
+            let y = vec![
+                fold::fold_low(
+                    main,
+                    &single.gamma,
+                    layout.k,
+                )[0],
+
+                fold::fold_low(
+                    mask,
+                    &single.gamma,
+                    layout.h,
+                )[0],
+
+                fold::fold_low(
+                    fz,
+                    &single.gamma,
+                    layout.h,
+                )[0],
+            ];
+
+            for (j,v) in y.iter().enumerate() {
+                println!(
+                    "IOPP_CS_SYMBOL stage={} draw={} x={} symbol={} value={},{},{}",
+                    stage_index,
+                    i,
+                    x,
+                    j,
+                    v.0[0].value(),
+                    v.0[1].value(),
+                    v.0[2].value(),
+                );
+            }
+
+            symbols.push(y);
+        }
+
+        let mut seen =
+            std::collections::BTreeMap::new();
+
+        for (&x,y) in draws.iter().zip(&symbols) {
+            if let Some(old) = seen.insert(x,y) {
+                if old != y {
+                    return Err(
+                        "IOPP CS: repeated symbol mismatch".into()
+                    );
+                }
+            }
+        }
+
+        println!(
+            "IOPP_CS_POSITIONS stage={} draws={} distinct={} symbols={}",
+            stage_index,
+            draws.len(),
+            distinct.len(),
+            3*draws.len(),
+        );
+
+        // The next stage's mask rides with its
+        // carrying oracle in the same tree.
+        let rider = if terminal {
+            OracleShape {
+                code: Some(stage.code),
+                main_rows: 1,
+                main_deg: 3,
+                mask_rows: 1,
+                mask_code: Some(stage.mask_code),
+                answers: 0,
+            }
+        } else {
+            OracleShape {
+                code: None,
+                main_rows: 0,
+                main_deg: 1,
+                mask_rows: 1_u64 << stage.h,
+                mask_code: Some(stage.mask_code),
+                answers: 0,
+            }
+        };
+
+        let notices = vec![
+            OracleNotice {
+                shape: target.shape,
+                leaf_class: 0,
+            },
+            OracleNotice {
+                shape: rider,
+                leaf_class: 0,
+            },
+        ];
+
+        let shapes: Vec<_> =
+            notices.iter().map(|n| n.shape).collect();
+
+        let first_tree = book.trees();
+
+        let ids = session.enter_send(
+            &mut book,
+            &notices,
+        )?;
+
+        if ids.len() != 2
+            || book.trees() != first_tree+1
+        {
+            return Err(
+                "IOPP CS: SEND oracle inventory".into()
+            );
+        }
+
+        let roots = message(
+            proof,
+            chain,
+            seed_round,
+            "SEND seed",
+            RoundKind::Seed,
+        )?;
+
+        let committed = chain.roots.get(first_tree)
+            .ok_or("IOPP CS: missing new root")?;
+
+        if roots.len() != 32
+            || roots != committed.as_slice()
+        {
+            return Err(
+                "IOPP CS: new root mismatch".into()
+            );
+        }
+
+        // SEND answers are closed by CS.
+        let record = chain.rounds.get(cs_round-1)
+            .ok_or("IOPP CS: missing round")?;
+
+        if record.round != cs_round as u64
+            || record.name != "CS"
+        {
+            return Err(
+                "IOPP CS: wrong round".into()
+            );
+        }
+
+        let end = record.message_offset
+            .checked_add(record.message_bytes)
+            .ok_or("IOPP CS: message overflow")?;
+
+        let raw = proof
+            .get(record.message_offset..end)
+            .ok_or("IOPP CS: truncated answers")?;
+
+        let count: usize = shapes.iter()
+            .map(|s| s.answers as usize)
+            .sum();
+
+        if raw.len() != 24*count {
+            return Err(
+                "IOPP CS: SEND answer length".into()
+            );
+        }
+
+        let answers = raw.chunks_exact(24)
+            .map(extension)
+            .collect::<Result<Vec<_>,_>>()?;
+
+        let (bits,samples) = send::seed_shape(
+            session.statement().codes(),
+            &shapes,
+        );
+
+        let mut draw = chain.draw(seed_round as u64)
+            .ok_or("IOPP CS: missing seed")?;
+
+        let mut seeds = Vec::new();
+
+        for _ in 0..samples {
+            let z = (0..bits)
+                .map(|_| {
+                    draw.extension()
+                        .map_err(|e| e.to_string())
+                })
+                .collect::<Result<Vec<E>,String>>()?;
+
+            let beta = draw.extension_nonzero()
+                .map_err(|e| e.to_string())?;
+
+            seeds.push(SampleSeed { z,beta });
+        }
+
+        session.admit_send(
+            &ids,
+            &seeds,
+            &answers,
+        )?;
+
+        let carrying = ids[0];
+        let fresh_mask = ids[1];
+
+        let group = session.new_group(
+            &format!("IOPP stage {}",next_index),
+            stage.code,
+            stage.mask_code,
+        )?;
+
+        session.join(group,carrying,false)?;
+
+        let rows = cs::switch_rows(
+            session.statement(),
+            &single,
+            &target,
+            carrying,
+            &draws,
+            &symbols,
+        )?;
+
+        let generators = 3*draws.len();
+
+        if rows.len() != 1+generators
+            || rows[0].kind != RowKind::Plain
+            || rows[0].target != single.target
+            || rows[1..].iter()
+                .any(|r| r.kind != RowKind::Generator)
+        {
+            return Err(
+                "IOPP CS: transferred row inventory".into()
+            );
+        }
+
+        for (i,y) in symbols.iter().enumerate() {
+            for (j,&v) in y.iter().enumerate() {
+                if rows[1+3*i+j].target != v {
+                    return Err(
+                        "IOPP CS: generator target mismatch".into()
+                    );
+                }
+            }
+        }
+
+        for row in rows {
+            session.add_row(group,row)?;
+        }
+
+        let gr = session.statement()
+            .checked_group(group)?;
+
+        if gr.members != [carrying]
+            || gr.rows.len() != 1+generators
+            || gr.in_run
+        {
+            return Err(
+                "IOPP CS: destination group inventory".into()
+            );
+        }
+
+        // Embedded BAT; no extra transcript round.
+        let input = session.begin_run(group)?;
+
+        let expected_k = stage.k.max(1);
+
+        if input.layout.k != expected_k
+            || input.layout.h != stage.h
+            || input.layout.members != [carrying]
+            || input.rows.len() != 1+count+generators
+            || input.rows[0].kind != RowKind::Plain
+            || input.rows[1..1+count].iter()
+                .any(|r| r.kind != RowKind::Sample)
+            || input.rows[1+count..].iter()
+                .any(|r| r.kind != RowKind::Generator)
+        {
+            return Err(
+                "IOPP CS: embedded BAT inventory".into()
+            );
+        }
+
+        let mut expected = E::ZERO;
+        let mut power = E::ONE;
+
+        for r in &input.rows {
+            expected += power*r.target;
+            power *= theta;
+        }
+
+        let fold_shape = fold::FoldShape {
+            code: stage.code,
+            mask_code: stage.mask_code,
+            layout: input.layout.clone(),
+        };
+
+        let row = bat::combine(
+            session.statement(),
+            group,
+            input,
+            theta,
+        );
+
+        if row.target != expected
+            || !row.kept.is_empty()
+        {
+            return Err(
+                "IOPP CS: embedded BAT recurrence".into()
+            );
+        }
+
+        fold::fold_row_check(
+            session.statement(),
+            &fold_shape,
+            &row,
+        )?;
+
+        if !terminal {
+            fold::fold_shape_check(
+                session.statement(),
+                &fold_shape,
+            )?;
+        }
+
+        println!(
+            "IOPP_CS_ORACLES stage={} group={} tree={} carrying={} rider={} terminal={}",
+            next_index,
+            group,
+            first_tree,
+            carrying,
+            fresh_mask,
+            terminal,
+        );
+
+        println!(
+            "IOPP_CS_BAT_INVENTORY stage={} plain=1 samples={} generators={} total={}",
+            next_index,
+            count,
+            generators,
+            1+count+generators,
+        );
+
+        println!(
+            "IOPP_CS_TARGET stage={} value={},{},{}",
+            next_index,
+            row.target.0[0].value(),
+            row.target.0[1].value(),
+            row.target.0[2].value(),
+        );
+
+        println!(
+            "IOPP_CS_GENERATORS_EXACT stage={} count={}",
+            next_index,
+            generators,
+        );
+
+        println!(
+            "IOPP_CS_NATIVE from={} to={} next_round={} status=PASS",
+            stage_index,
+            next_index,
+            cs_round+1,
+        );
+
+        Ok(IoppBat {
+            session,
+            book,
+            request,
+            group,
+            carrying,
+            fresh_mask,
+            stage_index: next_index,
+            fold_shape,
+            row,
+            next_round: cs_round+1,
         })
     }
 }
