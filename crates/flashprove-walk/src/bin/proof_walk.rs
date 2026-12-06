@@ -1645,7 +1645,37 @@ fn run(args: &[String]) -> Result<(), String> {
 
         println!("G1_REQ_ADMISSION_NATIVE=PASS");
         println!("G1_WEIGHT_LIN_DISCHARGE=PENDING");
-        println!("G1_BAT=PENDING");
+
+        let bat = admitted.batch_group2(&proof, first)?;
+
+        if bat.group != 2
+            || bat.fresh_mask != 19
+            || bat.next_round != 4857
+            || bat.fold_shape.layout.members != [14, 15, 16, 17, 18, 20, 21]
+            || bat.row.kept.len() != 2
+            || bat.row.d.len() != 8192
+        {
+            return Err("G1 BAT: final handoff geometry".into());
+        }
+
+        // Check the independently reconstructed
+        // weight functional remains available.
+        if lin_pending.matrix_rows() != 59392 || lin_pending.target() != weight_merge.fvp {
+            return Err("G1 BAT: pending LIN functional lost".into());
+        }
+
+        println!(
+            "G1_FOLD_HANDOFF group={} fresh_mask={} next_round={} k={} kept={} masks={}",
+            bat.group,
+            bat.fresh_mask,
+            bat.next_round,
+            bat.fold_shape.layout.k,
+            bat.row.kept.len(),
+            bat.row.d.len(),
+        );
+
+        println!("G1_BAT_HANDOFF_NATIVE=PASS");
+        println!("G1_FOLD=PENDING");
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {
