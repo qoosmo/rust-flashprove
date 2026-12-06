@@ -2150,9 +2150,227 @@ impl HeadFunctionalWeights {
     }
 }
 
+/// Head normalization endpoint equations.
+/// Claim order is recorded separately from construction.
+pub struct HeadEndpointBindings {
+    pub covered: HeadCoveredWeights,
+    pub equations: Vec<(&'static str, U3Equation)>,
+}
+
+/// Decode the five-limb residual stream from
+/// one long evaluation table.
+///
+/// Upstream xbA(), tenCell(), S2=4.
+/// The stream has 512 channels and five limbs.
+fn head_stream_form(first: u64, weights: &[E], limb_weights: &[E]) -> Result<U3Equation, String> {
+    use flashprove_iop::hidden::Affine;
+
+    if weights.len() != 128 || limb_weights.len() != 5 || !matches!(first, 2560 | 3200) {
+        return Err("H END: stream geometry".into());
+    }
+
+    let mut out = U3Equation::new(Affine::default());
+
+    for (l, &scale) in limb_weights.iter().enumerate() {
+        for (kh, &w) in weights.iter().enumerate() {
+            let i = first + (128 * l + kh) as u64;
+
+            out.add_entry(i, w * scale);
+        }
+    }
+
+    Ok(out)
+}
+
+/// Equality weights for a contiguous set of
+/// complete four-feature blocks.
+fn head_nf_block_weights(covered: &HeadCoveredWeights) -> Result<Vec<E>, String> {
+    use flashprove_iop::lookup_tables::eq_table;
+
+    let planes = &covered.functional.bindings.digits.small.norm.planes;
+
+    let call = &planes.lookup.public.calls[0];
+
+    let seg = call
+        .segments
+        .iter()
+        .find(|s| s.name == "NF")
+        .ok_or("H END: missing NF segment")?;
+
+    if seg.positions.len() != 512 {
+        return Err("H END: NF width".into());
+    }
+
+    let ew = eq_table(&planes.call_points[0][..12])?;
+
+    let mut out = Vec::with_capacity(128);
+
+    for p in seg.positions.chunks_exact(4) {
+        if p[0] % 4 != 0 || p.iter().enumerate().any(|(i, &j)| j != p[0] + i) {
+            return Err("H END: NF alignment".into());
+        }
+
+        out.push(*ew.get(p[0] / 4).ok_or("H END: NF index")?);
+    }
+
+    Ok(out)
+}
+
+impl HeadCoveredWeights {
+    pub fn bind_endpoints(self) -> Result<HeadEndpointBindings, String> {
+        use flashprove_iop::hidden::Affine;
+        use flashprove_iop::lookup_tables::eq_table;
+
+        let norm = &self.functional.bindings.digits.small.norm;
+
+        let state = &norm.planes.lookup.state;
+
+        if state.at + 1 != 7968
+            || state.next_slot != 2854
+            || state.equations.len() != 145
+            || self.functional.functions.len() != 15
+            || norm.norm.end_first != 1573
+            || norm.ledger.claim_first != 1582
+            || norm.reciprocal.end_first != 1618
+        {
+            return Err("H END: invalid entry".into());
+        }
+
+        let mut equations = Vec::new();
+
+        // 1. Equality of the two square operands.
+        let mut equal = Affine::slot(norm.norm.end_first);
+
+        equal.add_scaled(&Affine::slot(norm.norm.end_first + 1), E::ZERO - E::ONE);
+
+        equations.push(("square-endpoints-equal", U3Equation::new(equal)));
+
+        // 2. Read the square operand from xbL@Z_V.
+        // Upstream hiTab(wpl.r,la,lPd-ls).
+        if norm.norm.point.len() != 15 || norm.convolution_weights.len() != 9 {
+            return Err("H END: norm geometry".into());
+        }
+
+        let hi = eq_table(&norm.norm.point[..7])?;
+
+        let stream = head_stream_form(2560, &hi, &norm.convolution_weights[..5])?;
+
+        let mut square = U3Equation::new(Affine::slot(norm.norm.end_first));
+
+        square.add_scaled(&stream, E::ZERO - E::ONE);
+
+        equations.push(("square-stream-binding", square));
+
+        // 3. Aggregation of the seven ledger products.
+        let mut ledger = Affine::slot(norm.ledger.claim_first);
+
+        if norm.product_weights.len() != 7 {
+            return Err("H END: product weights".into());
+        }
+
+        for (j, &w) in norm.product_weights.iter().enumerate() {
+            ledger.add_scaled(&Affine::slot(norm.products_first + j as u32), E::ZERO - w);
+        }
+
+        equations.push(("ledger-product-aggregation", U3Equation::new(ledger)));
+
+        // 4. Bind the residual-stream endpoint
+        // of the normalization token sumcheck.
+        let wh = head_nf_block_weights(&self)?;
+
+        let radix = [
+            head_base(1),
+            head_base(256),
+            head_base(65536),
+            head_base(16777216),
+            head_base(4294967296),
+        ];
+
+        let stream = head_stream_form(3200, &wh, &radix)?;
+
+        let mut reciprocal = U3Equation::new(Affine::slot(norm.reciprocal.end_first + 1));
+
+        reciprocal.add_scaled(&stream, E::ZERO - E::ONE);
+
+        equations.push(("reciprocal-stream-binding", reciprocal));
+
+        for (name, eq) in &equations {
+            let masks = eq.materialize_masks(&state.slots)?;
+
+            if masks.coefficients.is_empty()
+                || masks.coefficients.keys().any(|&j| j >= state.next_slot)
+                || eq.entries.keys().any(|&j| j >= 11264)
+            {
+                return Err(format!("H END: invalid equation {name}"));
+            }
+
+            for (&j, &v) in &eq.entries {
+                println!("H_ENDPOINT_U3 name={} index={} value={:?}", name, j, v,);
+            }
+
+            for (&j, &v) in &masks.coefficients {
+                println!("H_ENDPOINT_MASK name={} index={} value={:?}", name, j, v,);
+            }
+
+            println!(
+                "H_ENDPOINT name={} entries={} masks={} constant={:?}",
+                name,
+                eq.entries.len(),
+                masks.coefficients.len(),
+                masks.constant,
+            );
+        }
+
+        if equations.len() != 4
+            || equations[1].1.entries.len() != 640
+            || equations[3].1.entries.len() != 640
+        {
+            return Err("H END: equation inventory".into());
+        }
+
+        println!("H_ENDPOINT_INVENTORY equations=4 u3_coefficients=1280 next_round=7968");
+
+        println!("H_ENDPOINT_BINDINGS_PARTIAL_NATIVE=PASS");
+
+        Ok(HeadEndpointBindings {
+            covered: self,
+            equations,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn head_stream_five_limb_indexing() {
+        let weights = vec![E::ONE; 128];
+
+        let limbs = [
+            head_base(1),
+            head_base(256),
+            head_base(65536),
+            head_base(16777216),
+            head_base(4294967296),
+        ];
+
+        let a = head_stream_form(2560, &weights, &limbs).unwrap();
+
+        assert_eq!(a.entries.len(), 640);
+
+        for (l, &scale) in limbs.iter().enumerate() {
+            for j in 0..128 {
+                assert_eq!(a.entries[&((2560 + 128 * l + j) as u64)], scale,);
+            }
+        }
+
+        assert!(head_stream_form(2561, &weights, &limbs,).is_err());
+
+        assert!(head_stream_form(2560, &weights[..127], &limbs,).is_err());
+
+        assert!(head_stream_form(2560, &weights, &limbs[..4],).is_err());
+    }
 
     #[test]
     fn head_request_coverage_exact() {

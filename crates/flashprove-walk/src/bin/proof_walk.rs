@@ -2619,6 +2619,15 @@ fn run(args: &[String]) -> Result<(), String> {
 
             println!("H_SETTLEMENT=PENDING");
 
+            let head_endpoints = head_covered.bind_endpoints()?;
+
+            if head_endpoints.equations.len() != 4 || head.session.left(31)? != 8191 {
+                return Err("H END: invalid handoff".into());
+            }
+
+            println!("H_ENDPOINT_BINDINGS_CONNECTED=PASS");
+            println!("H_LEDGER_ENDPOINTS=PENDING");
+            println!("H_LEDGER_CARRIES=PENDING");
             println!("H_NORM_ENDPOINT_BINDINGS=PENDING");
 
             println!("H_TOKEN_PROOF=PENDING");
