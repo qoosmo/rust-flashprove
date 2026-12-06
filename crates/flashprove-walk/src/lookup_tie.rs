@@ -76,7 +76,10 @@ pub fn inspect(
     kl: &[u8],
     request: &[u8],
     statement: &[u8],
-) -> Result<flashprove_iop::req_equation::ReqEquation, String> {
+) -> Result<(
+    flashprove_iop::req_equation::ReqEquation,
+    crate::model_weight_pending::PendingWeight,
+), String> {
     if chain.label != 0x46524d01 {
         return Err("TIE: wrong chain".into());
     }

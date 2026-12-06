@@ -349,3 +349,318 @@ mod tests {
         assert!(p.column_coefficient(2).is_err());
     }
 }
+
+
+
+/// Native reduction of all request pending weight claims.
+///
+/// The output remains a linear claim to be authenticated
+/// by LIN. BATT alone does not establish table correctness.
+pub struct BattPending {
+    pub point: Vec<E>,
+    pub weights: Vec<E>,
+    pub masks: Vec<flashprove_iop::psc_relations::MaskTerm>,
+    pub target: E,
+    pub next_round: usize,
+}
+
+pub fn reduce_batt(
+    proof: &[u8],
+    chain: &crate::ChainWalk,
+    session: &mut flashprove_iop::psc_session::PscSession,
+    index_masks: u32,
+    pending: &[PendingWeight],
+    expected: usize,
+    round: usize,
+) -> Result<BattPending, String> {
+    use flashprove_iop::psc_relations::{
+        BattClaim,
+        BattInput,
+        MaskTerm,
+        eq_eval,
+    };
+
+    use crate::psc_channel::PscChannel;
+
+    if pending.len() != expected || expected < 2 {
+        return Err("LIN BATT: pending count".into());
+    }
+
+    let rows = pending[0].matrix_rows();
+    let k = pending[0].psi().len();
+
+    if rows == 0 || k == 0 {
+        return Err("LIN BATT: empty matrix".into());
+    }
+
+    for p in pending {
+        if p.matrix_rows() != rows
+            || p.psi().len() != k
+            || p.beta() == E::ZERO
+        {
+            return Err("LIN BATT: invalid claim geometry".into());
+        }
+    }
+
+    let fresh_count = 1 + 2*k;
+
+    let capacity = session.admit_masks(index_masks)?;
+
+    if (capacity as usize) < expected + fresh_count {
+        return Err("LIN BATT: insufficient index masks".into());
+    }
+
+    let original = session.take_masks(
+        index_masks,
+        expected,
+    )?;
+
+    let mut inputs = Vec::with_capacity(expected);
+
+    for (j,(p,id)) in pending
+        .iter()
+        .zip(original.iter())
+        .enumerate()
+    {
+        if id.oracle != index_masks {
+            return Err("LIN BATT: foreign mask".into());
+        }
+
+        inputs.push(BattInput {
+            psi: p.psi().to_vec(),
+            target: p.target(),
+            masks: vec![MaskTerm {
+                id: *id,
+                coeff: p.beta(),
+            }],
+        });
+
+        println!(
+            "LIN_LIVE_PENDING claim={} oracle={} mask={} first={} last={} target={:?} beta={:?}",
+            j,
+            id.oracle,
+            id.index,
+            p.first(),
+            p.last(),
+            p.target(),
+            p.beta(),
+        );
+    }
+
+    let rec = chain.rounds.get(round-1)
+        .ok_or("LIN BATT: missing batching round")?;
+
+    if rec.round != round as u64
+        || rec.name != "BAT-sigma"
+        || rec.message_bytes != 0
+    {
+        return Err("LIN BATT: unexpected batching round".into());
+    }
+
+    let mut draw = chain.draw(round as u64)
+        .ok_or("LIN BATT: missing batching challenge")?;
+
+    let x = draw.extension()
+        .map_err(|_| "LIN BATT: invalid challenge")?;
+
+    let claim = BattClaim::new(inputs,x)?;
+
+    if claim.fresh_mask_count() != fresh_count {
+        return Err("LIN BATT: hiding count".into());
+    }
+
+    let fresh = session.take_masks(
+        index_masks,
+        fresh_count,
+    )?;
+
+    // Independent input-target reconstruction.
+    let mut power = E::ONE;
+    let mut expected_target = E::ZERO;
+
+    for p in pending {
+        expected_target += power*p.target();
+        power *= x;
+    }
+
+    if claim.target != expected_target {
+        return Err("LIN BATT: input target mismatch".into());
+    }
+
+    let epsilon_round = round+1;
+
+    let epsilon_record = chain.rounds
+        .get(epsilon_round-1)
+        .ok_or("LIN BATT: missing epsilon round")?;
+
+    if epsilon_record.name != "PSC epsilon"
+        || epsilon_record.message_bytes != 24
+    {
+        return Err("LIN BATT: epsilon geometry".into());
+    }
+
+    let mut epsilon_draw = chain.draw(
+        epsilon_round as u64
+    ).ok_or("LIN BATT: missing epsilon")?;
+
+    let epsilon = epsilon_draw.extension()
+        .map_err(|_| "LIN BATT: invalid epsilon")?;
+
+    let mut channel = PscChannel::new(
+        proof,
+        chain,
+        round,
+    )?;
+
+    let reduction = claim.reduce(&mut channel)?;
+
+    if reduction.point.len() != k
+        || reduction.fresh_hp.len() != fresh_count
+        || reduction.kept_coefficients.len() != expected
+        || !reduction.ends.is_empty()
+        || reduction.end_mask_factor.is_some()
+    {
+        return Err("LIN BATT: output geometry".into());
+    }
+
+    let next_round = channel.next_index()+1;
+
+    if next_round != round+k+2 {
+        return Err("LIN BATT: transcript cursor".into());
+    }
+
+    // Independently reconstruct the kept coefficients.
+    let mut chi = E::ONE;
+    let mut weights = vec![E::ZERO;rows];
+
+    for (j,p) in pending.iter().enumerate() {
+        let a = epsilon*chi*eq_eval(
+            p.psi(),
+            &reduction.point,
+        )?;
+
+        if a != reduction.kept_coefficients[j] {
+            return Err("LIN BATT: kept coefficient mismatch".into());
+        }
+
+        for (y,&v) in p.values().iter().enumerate() {
+            weights[p.first()+y] += a*v;
+        }
+
+        println!(
+            "LIN_BATT_WEIGHT_SCALE claim={} value={:?}",
+            j,a,
+        );
+
+        chi *= x;
+    }
+
+    // Recompute every combined row independently,
+    // including the zero regions between supports.
+    for y in 0..rows {
+        let mut v = E::ZERO;
+
+        for (j,p) in pending.iter().enumerate() {
+            v += reduction.kept_coefficients[j]
+                *p.row_coefficient(y);
+        }
+
+        if v != weights[y] {
+            return Err("LIN BATT: row coefficient mismatch".into());
+        }
+    }
+
+    let mut masks = Vec::new();
+
+    for term in &claim.masks {
+        masks.push(MaskTerm {
+            id: term.id,
+            coeff: term.coeff
+                *reduction.old_mask_factor,
+        });
+    }
+
+    for (&id,&coeff) in fresh.iter()
+        .zip(reduction.fresh_hp.iter())
+    {
+        masks.push(MaskTerm { id,coeff });
+    }
+
+    if masks.len() != expected+fresh_count {
+        return Err("LIN BATT: mask inventory".into());
+    }
+
+    let mut seen =
+        std::collections::BTreeSet::new();
+
+    for m in &masks {
+        if m.id.oracle != index_masks
+            || !seen.insert((m.id.oracle,m.id.index))
+        {
+            return Err("LIN BATT: mask provenance".into());
+        }
+
+        println!(
+            "LIN_BATT_OUTPUT_MASK oracle={} index={} coeff={:?}",
+            m.id.oracle,
+            m.id.index,
+            m.coeff,
+        );
+    }
+
+    if session.left(index_masks)?
+        != capacity-(expected+fresh_count) as u32
+    {
+        return Err("LIN BATT: live ledger mismatch".into());
+    }
+
+    println!("LIN_BATT_X={:?}",x);
+    println!("LIN_BATT_EPSILON={:?}",epsilon);
+    println!("LIN_BATT_INPUT_TARGET={:?}",claim.target);
+    println!("LIN_BATT_TARGET={:?}",reduction.row_target);
+
+    for (j,&v) in reduction.point.iter().enumerate() {
+        println!(
+            "LIN_BATT_GAMMA index={} value={:?}",
+            j,v,
+        );
+    }
+
+    println!(
+        "LIN_BATT_ROW_COEFFICIENTS={}/{}",
+        rows,rows,
+    );
+
+    println!(
+        "LIN_BATT_ROW_NONZERO={}",
+        weights.iter().filter(|&&v|v!=E::ZERO).count(),
+    );
+
+    println!(
+        "LIN_BATT_LIVE_MASKS={}/{}",
+        masks.len(),
+        expected+fresh_count,
+    );
+
+    println!(
+        "LIN_BATT_MASKS_LEFT={}",
+        session.left(index_masks)?,
+    );
+
+    println!(
+        "LIN_BATT_NEXT_ROUND={}",
+        next_round,
+    );
+
+    println!("LIN_BATT_KEPT_COEFFICIENTS=PASS");
+    println!("LIN_BATT_ROW_RECONSTRUCTION=PASS");
+    println!("LIN_BATT_LIVE_REDUCTION=PASS");
+
+    Ok(BattPending {
+        point: reduction.point,
+        weights,
+        masks,
+        target: reduction.row_target,
+        next_round,
+    })
+}

@@ -258,10 +258,27 @@ fn run(args: &[String]) -> Result<(), String> {
             .find(|c| c.label == 0x46524d01)
             .ok_or("missing first chain")?;
 
-        let equation =
+        let (equation,lin_g0_pending) =
             flashprove_walk::lookup_tie::inspect(&proof, first, &policy, &scales, &request, &fs_)?;
 
         flashprove_walk::model_physical_req::validate_g0_handoff(&equation)?;
+
+        if lin_g0_pending.matrix_rows() != 59392
+            || lin_g0_pending.psi().len() != 11
+            || lin_g0_pending.first() != 0
+            || lin_g0_pending.last() != 57864
+        {
+            return Err(
+                "LIN: invalid G0 pending handoff".into()
+            );
+        }
+
+        let mut lin_pending_rows_live =
+            vec![lin_g0_pending];
+
+        println!("LIN_PENDING_G0_LIVE=PASS");
+
+
 
         println!(
             "G0_REQ_HANDOFF_OK terms={} masks={} target={:?}",
@@ -1038,6 +1055,25 @@ fn run(args: &[String]) -> Result<(), String> {
             merge_view,
             model_group,
         )?;
+
+        if lin_pending_rows_live.len() != 1
+            || lin_pending.matrix_rows() != 59392
+            || lin_pending.psi().len() != 11
+            || lin_pending.first() != 28676
+            || lin_pending.last() != 57352
+        {
+            return Err(
+                "LIN: invalid G1 pending handoff".into()
+            );
+        }
+
+        lin_pending_rows_live.push(
+            lin_pending.clone()
+        );
+
+        println!("LIN_PENDING_G1_LIVE=PASS");
+
+
 
         if lin_pending.matrix_rows() != 59392
             || lin_pending.psi().len() != 11
@@ -2655,6 +2691,25 @@ fn run(args: &[String]) -> Result<(), String> {
 
             let head_weight = head_join.bind_weights(&proof, first, &policy)?;
 
+            if lin_pending_rows_live.len() != 2
+                || head_weight.pending.matrix_rows() != 59392
+                || head_weight.pending.psi().len() != 11
+                || head_weight.pending.first() != 57864
+                || head_weight.pending.last() != 58120
+            {
+                return Err(
+                    "LIN: invalid H pending handoff".into()
+                );
+            }
+
+            lin_pending_rows_live.push(
+                head_weight.pending.clone()
+            );
+
+            println!("LIN_PENDING_H_LIVE=PASS");
+
+
+
             if head_weight.merge.outgoing_slot != 2878
                 || head_weight.pending.matrix_rows() != 59392
                 || head.session.left(31)? != 8191
@@ -2911,7 +2966,7 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("IOPP_ALL_CS_NATIVE=PASS");
             println!("IOPP_ALL_FOLDS_NATIVE=PASS");
 
-            let (terminal_session,terminal_book) =
+            let (mut terminal_session,terminal_book) =
                 base.verify_iopp_base(&proof,first)?;
 
             println!("IOPP_LIVE_BASE_NATIVE=PASS");
@@ -3211,6 +3266,42 @@ fn run(args: &[String]) -> Result<(), String> {
                     );
                 }
             }
+
+
+
+            if lin_pending_rows_live.len()
+                != pending_count as usize
+            {
+                return Err(
+                    "LIN: incomplete live pending rows".into()
+                );
+            }
+
+            let lin_batt =
+                flashprove_walk::model_weight_pending::reduce_batt(
+                    &proof,
+                    first,
+                    &mut terminal_session,
+                    4,
+                    &lin_pending_rows_live,
+                    pending_count as usize,
+                    8022,
+                )?;
+
+            if lin_batt.next_round != 8035
+                || lin_batt.weights.len() != 59392
+                || lin_batt.point.len() != 11
+                || lin_batt.masks.len() != 26
+                || terminal_session.left(4)? != 229
+            {
+                return Err(
+                    "LIN: BATT handoff geometry".into()
+                );
+            }
+
+            println!("LIN_ALL_PENDING_ROWS_LIVE=3/3");
+            println!("LIN_BATT_HANDOFF=PASS");
+            println!("LIN_W_ADMISSION=PENDING");
 
             println!("MAIN_REQ_LIFECYCLE_AUDIT=PENDING");
             println!("MAIN_REQ_CPP_DIFFERENTIAL=PENDING");
