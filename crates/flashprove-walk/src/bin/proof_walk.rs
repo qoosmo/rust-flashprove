@@ -2288,7 +2288,39 @@ fn run(args: &[String]) -> Result<(), String> {
         );
 
         println!("A1_LIVE_REQ_ADMISSION_NATIVE=PASS");
-        println!("A1_BAT=PENDING");
+
+        let a1_bat = admitted.batch_a1(&proof, first)?;
+
+        if a1_bat.group != 3
+            || a1_bat.fresh_mask != 26
+            || a1_bat.next_round != 6399
+            || a1_bat.fold_shape.layout.k != 7
+            || a1_bat.fold_shape.layout.h != 0
+            || a1_bat.row.kept.len() != 1
+            || a1_bat.row.d.len() != 8192
+        {
+            return Err("A1 BAT: invalid FOLD handoff".into());
+        }
+
+        if lin_pending.matrix_rows() != 59392
+            || lin_pending.target() != weight_merge.fvp
+            || weight_merge.outgoing_slot != 2004
+        {
+            return Err("A1 BAT: pending G1 LIN obligation lost".into());
+        }
+
+        println!(
+            "A1_FOLD_HANDOFF group={} fresh_mask={} next_round={} k={} kept={} masks={}",
+            a1_bat.group,
+            a1_bat.fresh_mask,
+            a1_bat.next_round,
+            a1_bat.fold_shape.layout.k,
+            a1_bat.row.kept.len(),
+            a1_bat.row.d.len(),
+        );
+
+        println!("A1_LIVE_BAT_NATIVE=PASS");
+        println!("A1_FOLD=PENDING");
 
         println!("A1_CPP_DIFFERENTIAL=PENDING");
 

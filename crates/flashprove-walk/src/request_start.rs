@@ -6131,6 +6131,233 @@ impl Group3Start {
     }
 }
 
+/// Live A1 group after BAT.
+/// FOLD, REPLY and CS remain outstanding.
+pub struct A1Bat {
+    pub session: PscSession,
+    pub book: TreeBook,
+    pub request: BoundRequest,
+    pub layout: ReqLayout,
+    pub bindings: OracleBindings,
+    pub group: GroupId,
+    pub fold_shape: flashprove_iop::fold::FoldShape,
+    pub row: flashprove_iop::relation::GroupRow,
+    pub fresh_mask: u32,
+    pub next_round: usize,
+}
+
+impl Group3Start {
+    pub fn batch_a1(mut self, proof: &[u8], chain: &ChainWalk) -> Result<A1Bat, String> {
+        use flashprove_iop::relation::{Row, RowKind};
+        use flashprove_iop::{bat, fold};
+
+        if self.group != 3 || self.next_round != 6398 {
+            return Err("A1 BAT: invalid entry state".into());
+        }
+
+        if self.carrying != 22
+            || self.fresh_mask != 26
+            || self.session.left(25)? != 5115
+            || self
+                .session
+                .statement()
+                .checked_group(self.group)?
+                .rows
+                .len()
+                != 1530
+        {
+            return Err("A1 BAT: invalid admitted state".into());
+        }
+
+        let bat_round = self.next_round;
+
+        let raw = message(proof, chain, bat_round, "BAT", RoundKind::Algebraic)?;
+
+        if !raw.is_empty() {
+            return Err("A1 BAT: unexpected message".into());
+        }
+
+        let plans = self.request.groups().map_err(|e| e.to_string())?;
+
+        let plan = plans.get(3).ok_or("A1 BAT: missing group plan")?;
+
+        let input = self.session.begin_run(self.group)?;
+
+        if input.layout.k != plan.k
+            || input.layout.h != plan.h
+            || input.layout.k != 7
+            || input.layout.h != 0
+        {
+            return Err("A1 BAT: group geometry".into());
+        }
+
+        let members = &input.layout.members;
+
+        if members != &[22, 23, 24, 25, 27, 28] {
+            return Err(format!("A1 BAT: member inventory {members:?}"));
+        }
+
+        let sample_count: usize = members
+            .iter()
+            .map(|&id| self.session.statement().oracle(id).sample_rows.len())
+            .sum();
+
+        if sample_count != 6 {
+            return Err("A1 BAT: SEND sample count".into());
+        }
+
+        let non_generators = 4 + sample_count;
+
+        if input.rows.len() != 1536 {
+            return Err(format!("A1 BAT: row inventory {}", input.rows.len(),));
+        }
+
+        // begin_run ordering:
+        // carried relation, old samples, REQ,
+        // new SEND samples, CS generators.
+        if input.rows[0].kind != RowKind::Plain
+            || input.rows[3].kind != RowKind::Plain
+            || input.rows[1..3]
+                .iter()
+                .any(|r| r.kind == RowKind::Generator)
+            || input.rows[4..non_generators]
+                .iter()
+                .any(|r| r.kind != RowKind::Sample)
+            || input.rows[non_generators..]
+                .iter()
+                .any(|r| r.kind != RowKind::Generator)
+        {
+            return Err("A1 BAT: row ordering".into());
+        }
+
+        if input.rows[non_generators..].len() != 1526 {
+            return Err("A1 BAT: generator inventory".into());
+        }
+
+        println!(
+            "A1_GROUP_LAYOUT k={} h={} main_bits={} mask_bits={} members={}",
+            input.layout.k,
+            input.layout.h,
+            input.layout.log_ell,
+            input.layout.log_ell_zk,
+            members.len(),
+        );
+
+        for (i, &id) in members.iter().enumerate() {
+            println!(
+                "A1_GROUP_MEMBER oracle={} kept={} main_first={} mask_first={}",
+                id, input.layout.kept[i], input.layout.main_first[i], input.layout.mask_first[i],
+            );
+        }
+
+        let theta = chain
+            .draw(bat_round as u64)
+            .ok_or("A1 BAT: missing challenge")?
+            .extension()
+            .map_err(|e| e.to_string())?;
+
+        println!("A1_BAT_CHALLENGE={theta:?}");
+
+        println!(
+            "A1_BAT_INVENTORY carried=1 old_samples=2 req=1 send_samples={} generators=1526 total={}",
+            sample_count,
+            input.rows.len(),
+        );
+
+        // Direct scalar recurrence, independent of
+        // BAT coefficient aggregation.
+        let mut target = E::ZERO;
+        let mut power = E::ONE;
+
+        for (i, r) in input.rows.iter().enumerate() {
+            println!(
+                "A1_BAT_INPUT index={} kind={:?} target={:?}",
+                i, r.kind, r.target,
+            );
+
+            target += power * r.target;
+            power *= theta;
+        }
+
+        let fold_shape = fold::FoldShape {
+            code: self.request.request.code,
+            mask_code: self.request.request.mask_code,
+            layout: input.layout.clone(),
+        };
+
+        let row = bat::combine(self.session.statement(), self.group, input, theta);
+
+        if row.target != target {
+            return Err("A1 BAT: scalar recurrence".into());
+        }
+
+        fold::fold_shape_check(self.session.statement(), &fold_shape)?;
+
+        fold::fold_row_check(self.session.statement(), &fold_shape, &row)?;
+
+        let fresh = self.session.statement().checked_oracle(self.fresh_mask)?;
+
+        if fresh.shape.main_rows != 0
+            || fresh.shape.mask_rows != (1_u64 << fold_shape.layout.h)
+            || fresh.shape.mask_code != Some(fold_shape.mask_code)
+            || fresh.shape.answers != 0
+            || fold_shape.layout.members.contains(&self.fresh_mask)
+        {
+            return Err("A1 BAT: invalid fresh mask".into());
+        }
+
+        // Lifecycle negatives.
+        if self.session.begin_run(self.group).is_ok() {
+            return Err("A1 BAT: group reopened".into());
+        }
+
+        if self
+            .session
+            .add_row(self.group, Row::new("late A1 equation", RowKind::Plain))
+            .is_ok()
+        {
+            return Err("A1 BAT: late row accepted".into());
+        }
+
+        println!("A1_BAT_REOPEN_REJECTED=PASS");
+        println!("A1_BAT_LATE_ROW_REJECTED=PASS");
+
+        println!(
+            "A1_BAT_OUTPUT tensors={} entries={} frozen={} kept={} masks={}",
+            row.c.tensors.len(),
+            row.c.entries.len(),
+            row.c.frozen.len(),
+            row.kept.len(),
+            row.d.len(),
+        );
+
+        println!(
+            "A1_BAT_TARGET={},{},{}",
+            row.target.0[0].value(),
+            row.target.0[1].value(),
+            row.target.0[2].value(),
+        );
+
+        println!("A1_BAT_SCALAR_RECURRENCE=PASS");
+        println!("A1_FOLD_INPUT_VALIDATED=PASS");
+        println!("A1_BAT_NATIVE=PASS");
+        println!("A1_REQ_DISCHARGE=PENDING");
+
+        Ok(A1Bat {
+            session: self.session,
+            book: self.book,
+            request: self.request,
+            layout: self.layout,
+            bindings: self.bindings,
+            group: self.group,
+            fold_shape,
+            row,
+            fresh_mask: self.fresh_mask,
+            next_round: bat_round + 1,
+        })
+    }
+}
+
 #[cfg(test)]
 mod cs_opening_tests {
     use super::*;
