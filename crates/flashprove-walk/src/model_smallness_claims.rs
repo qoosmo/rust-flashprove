@@ -212,7 +212,7 @@ pub fn digit_bindings(
     rows: usize,
     tau: usize,
 ) -> Result<Vec<ArrayEquation>, String> {
-    if !matches!(rows, 65536 | 30720)
+    if !matches!(rows, 65536 | 30720 | 40960)
         || tau != 128
         || forest.leaves.pending_leaf.point.len() != 16
         || forest.leaves.bit_point.len() != 16
@@ -496,6 +496,39 @@ pub fn run_group(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_head_digit_offsets_and_count() {
+        assert_eq!(digit_offsets(40960).unwrap(), (0, 40960, 81920),);
+
+        assert_eq!(2_u64 * 40960 * 128, 10485760,);
+    }
+
+    #[test]
+    fn head_padding_columns_excluded() {
+        let mut point = vec![E::ZERO; 16];
+
+        // Boolean column 40960: first padding column.
+        for (j, x) in point.iter_mut().enumerate() {
+            *x = e((40960_u64 >> (15 - j)) & 1);
+        }
+
+        let w = real_column_weights(&point, 40960).unwrap();
+
+        assert_eq!(w.len(), 40960);
+        assert!(w.iter().all(|&x| x == E::ZERO));
+
+        // Last real column must be retained.
+        for (j, x) in point.iter_mut().enumerate() {
+            *x = e((40959_u64 >> (15 - j)) & 1);
+        }
+
+        let w = real_column_weights(&point, 40960).unwrap();
+
+        assert_eq!(w[40959], E::ONE);
+
+        assert_eq!(w.iter().copied().fold(E::ZERO, |s, x| s + x), E::ONE,);
+    }
 
     #[test]
     fn exact_packing_radix() {

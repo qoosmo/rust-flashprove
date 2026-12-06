@@ -2570,7 +2570,20 @@ fn run(args: &[String]) -> Result<(), String> {
             }
 
             println!("H_DIGIT_FOREST_CONNECTED=PASS");
-            println!("H_DIGIT_BINDINGS=PENDING");
+
+            let head_bindings = head_digits.bind_digits()?;
+
+            if head_bindings.bindings.len() != 4
+                || head_bindings.digits.small.norm.planes.lookup.state.at + 1 != 7968
+                || head_bindings.digits.small.norm.planes.lookup.public.token != head.token
+                || head.session.left(31)? != 8191
+            {
+                return Err("H BIND: invalid handoff".into());
+            }
+
+            println!("H_DIGIT_BINDINGS_CONNECTED=PASS");
+            println!("H_DIGIT_COMMITMENT_DISCHARGE=PENDING");
+
             println!("H_SETTLEMENT=PENDING");
 
             println!("H_NORM_ENDPOINT_BINDINGS=PENDING");

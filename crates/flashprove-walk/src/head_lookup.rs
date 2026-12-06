@@ -1652,6 +1652,142 @@ impl HeadSmallness {
     }
 }
 
+/// Factorized ZZ/BZ relations awaiting settlement.
+pub struct HeadDigitBindings {
+    pub digits: HeadDigits,
+    pub bindings: Vec<crate::model_smallness_claims::ArrayEquation>,
+}
+
+impl HeadDigits {
+    pub fn bind_digits(self) -> Result<HeadDigitBindings, String> {
+        let state = &self.small.norm.planes.lookup.state;
+
+        let plan = &self.small.smallness.plan;
+
+        if state.at + 1 != 7968
+            || state.next_slot != 2854
+            || state.equations.len() != 145
+            || plan.matrix_rows != 40960
+            || plan.tau != 128
+        {
+            return Err("H BIND: invalid entry".into());
+        }
+
+        let bindings = crate::model_smallness_claims::digit_bindings(
+            &self.forest,
+            plan.matrix_rows,
+            plan.tau,
+        )?;
+
+        let expected = [
+            ("ZZ join", 2),
+            ("BZ leaves", 1),
+            ("BZ bits", 1),
+            ("BZ count", 1),
+        ];
+
+        if bindings.len() != expected.len() {
+            return Err("H BIND: equation inventory".into());
+        }
+
+        let mut terms = 0_usize;
+        let mut cells = 0_usize;
+
+        for (binding, (name, count)) in bindings.iter().zip(expected) {
+            if binding.name != name || binding.terms.len() != count {
+                return Err("H BIND: equation order".into());
+            }
+
+            let row = state.slots.materialize(&binding.affine)?;
+
+            for t in &binding.terms {
+                let end = t
+                    .first_column
+                    .checked_add(t.columns.len())
+                    .ok_or("H BIND: column overflow")?;
+
+                match t.array {
+                    "ZZ" => {
+                        if t.rows.len() != 128 || t.columns.len() != 40960 || end > 81920 {
+                            return Err("H BIND: ZZ geometry".into());
+                        }
+                    }
+                    "BZ" => {
+                        if t.rows.len() != 32 || t.columns.len() != 2048 || t.first_column != 0 {
+                            return Err("H BIND: BZ geometry".into());
+                        }
+                    }
+                    _ => return Err("H BIND: unknown array".into()),
+                }
+
+                terms += 1;
+                cells += t.rows.len() * t.columns.len();
+
+                println!(
+                    "H_DIGIT_TERM equation={} array={} first={} rows={} columns={} scale={:?}",
+                    binding.name,
+                    t.array,
+                    t.first_column,
+                    t.rows.len(),
+                    t.columns.len(),
+                    t.scale,
+                );
+
+                for (j, &v) in t.rows.iter().enumerate() {
+                    println!(
+                        "H_DIGIT_FACTOR term={} axis=row index={} value={:?}",
+                        terms - 1,
+                        j,
+                        v,
+                    );
+                }
+
+                for (j, &v) in t.columns.iter().enumerate() {
+                    println!(
+                        "H_DIGIT_FACTOR term={} axis=column index={} value={:?}",
+                        terms - 1,
+                        j,
+                        v,
+                    );
+                }
+            }
+
+            println!(
+                "H_DIGIT_BINDING name={} terms={} masks={} constant={:?}",
+                binding.name,
+                binding.terms.len(),
+                row.coefficients.len(),
+                row.constant,
+            );
+        }
+
+        if terms != 5
+            || cells != 10682368
+            || bindings[0].terms[0].first_column != 0
+            || bindings[0].terms[1].first_column != 40960
+        {
+            return Err("H BIND: physical inventory".into());
+        }
+
+        let count = state.slots.materialize(&bindings[3].affine)?;
+
+        if !count.coefficients.is_empty() || count.constant != E::ZERO - head_base(10485760) {
+            return Err("H BIND: multiplicity count".into());
+        }
+
+        println!("H_DIGIT_COUNT real=10485760 padding=6291456");
+
+        println!("H_DIGIT_BINDINGS_CONSTRUCTED equations=4 terms=5 logical_cells={cells}");
+
+        println!("H_DIGIT_BINDINGS_NATIVE=PASS");
+
+        Ok(HeadDigitBindings {
+            digits: self,
+            bindings,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
