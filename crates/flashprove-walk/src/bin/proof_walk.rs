@@ -2751,6 +2751,32 @@ fn run(args: &[String]) -> Result<(), String> {
 
             println!("H_LIVE_BAT_NATIVE=PASS");
 
+            let head_fold =
+                head_bat.reduce_head_fold(&proof, first)?;
+
+            if head_fold.next_round != 7994
+                || head_fold.single.gamma.len() != 8
+                || head_fold.single.fresh != 32
+                || !head_fold.single.kept.is_empty()
+                || head_fold.single.d.len() != 2
+            {
+                return Err(
+                    "H FOLD: invalid SEND handoff".into()
+                );
+            }
+
+            println!(
+                "H_SEND_HANDOFF next_round={} gamma={} kept={} mask_rows={} fresh={}",
+                head_fold.next_round,
+                head_fold.single.gamma.len(),
+                head_fold.single.kept.len(),
+                head_fold.single.d.len(),
+                head_fold.single.fresh,
+            );
+
+            println!("H_LIVE_FIRST_FOLD_NATIVE=PASS");
+
+
             println!("H_CPP_DIFFERENTIAL=PENDING");
             println!("H_BAT_DISCHARGE=PENDING");
 

@@ -8545,3 +8545,293 @@ impl HeadStart {
         })
     }
 }
+
+/// Outstanding H relation after first native FOLD.
+/// SEND and LOC remain pending.
+pub struct HeadFold {
+    pub session: PscSession,
+    pub book: TreeBook,
+    pub request: BoundRequest,
+    pub layout: ReqLayout,
+    pub bindings: OracleBindings,
+    pub single: flashprove_iop::fold::SingleRows,
+    pub next_round: usize,
+}
+
+impl HeadBat {
+    pub fn reduce_head_fold(
+        self,
+        proof: &[u8],
+        chain: &ChainWalk,
+    ) -> Result<HeadFold, String> {
+        use flashprove_iop::fold;
+
+        let k = self.fold_shape.layout.k;
+        let h = self.fold_shape.layout.h;
+        let first = self.next_round;
+
+        if k != 8
+            || h != 0
+            || first != 7985
+            || self.group != 4
+            || self.fresh_mask != 32
+            || !self.row.kept.is_empty()
+            || self.row.d.len() != 8192
+        {
+            return Err(
+                "H FOLD: invalid entry state".into()
+            );
+        }
+
+        let raw = message(
+            proof,
+            chain,
+            first,
+            "FOLD epsilon",
+            RoundKind::Epsilon,
+        )?;
+
+        let sigma = extension(raw)?;
+
+        let eps = chain.draw(first as u64)
+            .ok_or("H FOLD: missing epsilon draw")?
+            .extension()
+            .map_err(|e| e.to_string())?;
+
+        let mut running =
+            fold::FoldVerifierRounds::new(
+                sigma,
+                eps,
+                self.row.target,
+            );
+
+        let mut direct = sigma + eps * self.row.target;
+
+        if direct != running.claim() {
+            return Err(
+                "H FOLD: initial target mismatch".into()
+            );
+        }
+
+        println!(
+            "H_FOLD_START round={} k={} h={} sigma={:?} epsilon={:?} target={:?}",
+            first, k, h, sigma, eps, direct,
+        );
+
+        let mut gamma = Vec::with_capacity(k as usize);
+        let two = E::ONE + E::ONE;
+
+        for j in 0..k as usize {
+            let r = first + 1 + j;
+
+            let raw = message(
+                proof,
+                chain,
+                r,
+                "FOLD round",
+                RoundKind::Algebraic,
+            )?;
+
+            if raw.len() != 48 {
+                return Err(
+                    "H FOLD: polynomial message length".into()
+                );
+            }
+
+            let c0 = extension(&raw[..24])?;
+            let c2 = extension(&raw[24..])?;
+
+            let g = chain.draw(r as u64)
+                .ok_or("H FOLD: missing challenge")?
+                .extension()
+                .map_err(|e| e.to_string())?;
+
+            let before = direct;
+            let c1 = before - two * c0 - c2;
+
+            if c0 + (c0 + c1 + c2) != before {
+                return Err(
+                    "H FOLD: sumcheck identity".into()
+                );
+            }
+
+            direct = c0 + c1 * g + c2 * g * g;
+
+            running.round(c0, c2, g);
+
+            if running.claim() != direct {
+                return Err(
+                    "H FOLD: scalar recurrence".into()
+                );
+            }
+
+            gamma.push(g);
+
+            println!(
+                "H_FOLD_POLYNOMIAL index={} c0={:?} c1={:?} c2={:?} gamma={:?}",
+                j, c0, c1, c2, g,
+            );
+
+            println!(
+                "H_FOLD_ROUND index={} round={} rows_before={} rows_after={} target={:?}",
+                j,
+                r,
+                1_u64 << (k as usize-j),
+                1_u64 << (k as usize-j-1),
+                direct,
+            );
+        }
+
+        let next = first + k as usize + 1;
+
+        if next != 7994 {
+            return Err(
+                "H FOLD: incorrect SEND boundary".into()
+            );
+        }
+
+        let next_record = chain.rounds
+            .get(next - 1)
+            .ok_or("H FOLD: missing SEND boundary")?;
+
+        if next_record.round != next as u64
+            || next_record.name != "SEND seed"
+            || next_record.message_bytes != 32
+        {
+            return Err(
+                "H FOLD: invalid next SEND record".into()
+            );
+        }
+
+        let st = self.session.statement();
+
+        let mask_len = st.codes().mask[
+            self.fold_shape.mask_code as usize
+        ].ell;
+
+        let old_factor =
+            gamma.iter().fold(eps, |x,&g| x*g);
+
+        let expected_old: Vec<E> =
+            self.row.d.iter()
+                .map(|&x| x * old_factor)
+                .collect();
+
+        let single = fold::fold_output(
+            st,
+            &self.fold_shape,
+            self.row,
+            self.fresh_mask,
+            eps,
+            &gamma,
+            direct,
+        );
+
+        if single.target != direct
+            || single.gamma != gamma
+            || single.fresh != 32
+            || single.masks != 2
+            || single.d.len() != 2
+            || !single.kept.is_empty()
+            || single.kept_rows != 0
+        {
+            return Err(
+                "H FOLD: invalid output metadata".into()
+            );
+        }
+
+        if !single.c.fits(
+            self.fold_shape.layout.log_ell
+        ) {
+            return Err(
+                "H FOLD: invalid main geometry".into()
+            );
+        }
+
+        if single.d.iter().any(
+            |d| d.len() != mask_len as usize
+        ) {
+            return Err(
+                "H FOLD: invalid mask geometry".into()
+            );
+        }
+
+        if single.d[0] != expected_old {
+            return Err(
+                "H FOLD: old mask mismatch".into()
+            );
+        }
+
+        let mut fresh_expected =
+            vec![E::ZERO; mask_len as usize];
+
+        fresh_expected[0] = gamma.iter()
+            .fold(E::ONE, |x,&g| x*g);
+
+        let mut col = 1_usize;
+
+        for i in 0..gamma.len() {
+            let tail = gamma[i+1..].iter()
+                .fold(E::ONE, |x,&g| x*g);
+
+            if i != 0 {
+                fresh_expected[col] = gamma[i]*tail;
+                col += 1;
+            }
+
+            fresh_expected[col] =
+                gamma[i]*gamma[i]*tail;
+
+            col += 1;
+        }
+
+        fresh_expected[col] = E::ONE;
+        col += 1;
+
+        if col as u64 != fold::fold_mask_columns(k,h)
+            || single.d[1] != fresh_expected
+        {
+            return Err(
+                "H FOLD: fresh mask mismatch".into()
+            );
+        }
+
+        println!(
+            "H_FOLD_MASK_DIFFERENTIAL old={} fresh={} active_fresh={}",
+            expected_old.len(),
+            fresh_expected.len(),
+            col,
+        );
+
+        if self.session.require_all_tested().is_ok() {
+            return Err(
+                "H FOLD: premature acceptance".into()
+            );
+        }
+
+        println!(
+            "H_FOLD_TARGET={},{},{}",
+            single.target.0[0].value(),
+            single.target.0[1].value(),
+            single.target.0[2].value(),
+        );
+
+        println!("H_FOLD_ROUNDS=8/8");
+        println!("H_FOLD_SCALAR_RECURRENCE=PASS");
+        println!("H_FOLD_OLD_MASK_EXACT=PASS");
+        println!("H_FOLD_FRESH_MASK_EXACT=PASS");
+        println!("H_FOLD_NO_KEPT_ORACLES=PASS");
+        println!("H_FOLD_UNTESTED_REJECTED=PASS");
+        println!("H_FIRST_FOLD_NATIVE=PASS");
+
+        Ok(HeadFold {
+            session: self.session,
+            book: self.book,
+            request: self.request,
+            layout: self.layout,
+            bindings: self.bindings,
+            single,
+            next_round: next,
+        })
+    }
+}
