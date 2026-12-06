@@ -486,6 +486,13 @@ fn run(args: &[String]) -> Result<(), String> {
             "A0_BAT_HANDOFF group={} carrying={} fresh={} next_round={}",
             admitted.group, admitted.carrying, admitted.fresh_mask, admitted.next_round,
         );
+
+        let bat = admitted.batch_a0(&proof, first)?;
+
+        println!(
+            "A0_FOLD_HANDOFF group={} fresh_mask={} next_round={}",
+            bat.group, bat.fresh_mask, bat.next_round,
+        );
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {
