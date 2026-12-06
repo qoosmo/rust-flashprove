@@ -3255,9 +3255,306 @@ impl HeadPolicyBindings {
     }
 }
 
+/// Output-head weight functional and activation tie.
+/// The outgoing weight mask is not allocated locally.
+pub struct HeadWeightBindings {
+    pub join: HeadJoin,
+    pub activation: U3Equation,
+    pub claim: flashprove_iop::weight_layout::Claim,
+    pub merge: crate::model_weight_merge::MergeCore,
+    pub pending: crate::model_weight_pending::PendingWeight,
+}
+
+/// Vocabulary factor of the output weight claim.
+///
+/// AV[v] = -sR*ew[v]
+///         + wx*sum_{t: win[t]=v} eH[t].
+fn head_vocabulary_factor(ew: &[E], eh: &[E], coverage: &HeadCoverage) -> Result<Vec<E>, String> {
+    if ew.len() != 512 || eh.len() != 64 || coverage.on.len() != 64 || coverage.win.len() != 64 {
+        return Err("H WEIGHT: vocabulary geometry".into());
+    }
+
+    let wx = sum_weights(ew);
+
+    let sr = eh
+        .iter()
+        .zip(&coverage.on)
+        .filter(|(_, on)| **on)
+        .fold(E::ZERO, |s, (&w, _)| s + w);
+
+    let mut av: Vec<_> = ew.iter().map(|&w| E::ZERO - sr * w).collect();
+
+    for (t, &weight) in eh.iter().enumerate() {
+        if !coverage.on[t] {
+            continue;
+        }
+
+        let v = coverage.win[t] as usize;
+
+        let entry = av.get_mut(v).ok_or("H WEIGHT: token bounds")?;
+
+        *entry += wx * weight;
+    }
+
+    if sum_weights(&av) != E::ZERO {
+        return Err("H WEIGHT: vocabulary conservation".into());
+    }
+
+    Ok(av)
+}
+
+fn head_activation_form(point: &[E], slot: u32) -> Result<U3Equation, String> {
+    use flashprove_iop::lookup_tables::eq_table;
+
+    if point.len() != 9 {
+        return Err("H LOGIT: channel point".into());
+    }
+
+    // point is highest-bit first, matching
+    // reversed storage in upstream st.rs.
+    let weights = eq_table(point)?;
+
+    let mut a = head_slot(slot);
+
+    for (k, &w) in weights.iter().enumerate() {
+        a.add_entry(4864 + k as u64, E::ZERO - w);
+
+        a.add_entry(4864 + 512 + k as u64, E::ZERO - head_base(256) * w);
+    }
+
+    Ok(a)
+}
+
+impl HeadJoin {
+    pub fn bind_weights(
+        mut self,
+        proof: &[u8],
+        chain: &crate::ChainWalk,
+        policy: &[u8],
+    ) -> Result<HeadWeightBindings, String> {
+        use flashprove_iop::lookup_tables::eq_table;
+        use flashprove_iop::weight_layout::{Claim, Class, Factor};
+
+        let covered = &mut self.policy.ledger.endpoints.covered;
+
+        let norm = &mut covered.functional.bindings.digits.small.norm;
+
+        if norm.logits.point.len() != 15
+            || norm.logits.end_first != 1654
+            || norm.planes.lookup.state.at + 1 != 7968
+            || norm.planes.lookup.state.next_slot != 2854
+            || self.lines.len() != 9
+            || self.keys.len() != 6
+        {
+            return Err("H WEIGHT: invalid entry".into());
+        }
+
+        let rt = norm.logits.point[..6].to_vec();
+
+        let channel_point = norm.logits.point[6..].to_vec();
+
+        let eh = eq_table(&rt)?;
+
+        let planes = &norm.planes;
+
+        let mut hd0 = None;
+
+        for (q, call) in planes.lookup.public.calls.iter().enumerate() {
+            if let Some(seg) = call.segments.iter().find(|s| s.name == "HD0") {
+                if hd0.is_some() {
+                    return Err("H WEIGHT: duplicate HD0".into());
+                }
+
+                let ec = eq_table(&planes.call_points[q][..14])?;
+
+                let ew = seg
+                    .positions
+                    .iter()
+                    .map(|&j| ec.get(j).copied().ok_or("H WEIGHT: segment bounds"))
+                    .collect::<Result<Vec<_>, _>>()?;
+
+                hd0 = Some(ew);
+            }
+        }
+
+        let ew = hd0.ok_or("H WEIGHT: missing HD0")?;
+
+        let av = head_vocabulary_factor(&ew, &eh, &covered.coverage)?;
+
+        let activation = head_activation_form(&channel_point, norm.logits.end_first)?;
+
+        let lay = crate::model_weight_factors::reference_layout(policy)?;
+
+        let ui = lay.unit(13, 8)?;
+
+        if ui + 1 != lay.units.len() || lay.lk != 11 || lay.rows != 59392 {
+            return Err("H WEIGHT: layout geometry".into());
+        }
+
+        let unit = &lay.units[ui];
+
+        if unit.groups.len() != 2
+            || unit.groups[0].name != "x"
+            || unit.groups[0].class != Class::A
+            || unit.groups[0].r != 512
+            || unit.groups[1].name != "kk"
+            || unit.groups[1].class != Class::E
+            || unit.groups[1].z != 9
+            || unit.groups[1].odd != 1
+        {
+            return Err("H WEIGHT: factor geometry".into());
+        }
+
+        let claim = Claim {
+            unit: ui,
+            factors: vec![
+                Factor::A(av.clone()),
+                Factor::E {
+                    hv: vec![E::ONE],
+                    pt: channel_point.clone(),
+                },
+            ],
+        };
+
+        claim.validate(&lay)?;
+
+        let state = &mut norm.planes.lookup.state;
+
+        let activation_masks = activation.materialize_masks(&state.slots)?;
+
+        if activation.entries.len() != 1024 || activation_masks.coefficients.len() != 1 {
+            return Err("H LOGIT: activation tie geometry".into());
+        }
+
+        let merge =
+            crate::model_weight_merge::run_head(proof, chain, state, norm.logits.end_first + 1)?;
+
+        let reduced = claim.reduce(&lay, &merge.rm, E::ONE)?;
+
+        let mut gamma = vec![E::ZERO; lay.rows];
+
+        reduced.accumulate(&lay, &mut gamma)?;
+
+        let pending = crate::model_weight_pending::PendingWeight::from_parts(
+            &gamma,
+            unit.off,
+            unit.off + unit.rows,
+            &merge.rm,
+            merge.beta,
+            merge.fvp,
+        )?;
+
+        if pending.matrix_rows() != 59392
+            || pending.psi().len() != 11
+            || pending.target() != merge.fvp
+            || pending.values().iter().all(|&x| x == E::ZERO)
+        {
+            return Err("H WEIGHT: pending functional".into());
+        }
+
+        for (j, &value) in av.iter().enumerate() {
+            println!("H_WEIGHT_AV index={} value={:?}", j, value,);
+        }
+
+        for (j, &value) in channel_point.iter().enumerate() {
+            println!("H_WEIGHT_CHANNEL index={} value={:?}", j, value,);
+        }
+
+        for (&j, &value) in &activation.entries {
+            println!("H_ACTIVATION_U3 index={} value={:?}", j, value,);
+        }
+
+        for (j, &value) in pending.values().iter().enumerate() {
+            println!(
+                "H_WEIGHT_GAMMA index={} value={:?}",
+                pending.first() + j,
+                value,
+            );
+        }
+
+        for (j, &value) in pending.psi().iter().enumerate() {
+            println!("H_WEIGHT_PSI index={} value={:?}", j, value,);
+        }
+
+        println!(
+            "H_ACTIVATION_BINDING entries=1024 masks=1 slot=1654 constant={:?}",
+            activation_masks.constant,
+        );
+
+        println!(
+            "H_WEIGHT_UNIT X=13 layer=8 unit={} first={} rows={}",
+            ui, unit.off, unit.rows,
+        );
+
+        println!(
+            "H_WEIGHT_PENDING first={} last={} matrix_rows={} columns=2048 external_slot={}",
+            pending.first(),
+            pending.last(),
+            pending.matrix_rows(),
+            merge.outgoing_slot,
+        );
+
+        println!("H_WEIGHT_TARGET={:?}", pending.target());
+        println!("H_WEIGHT_BETA={:?}", pending.beta());
+
+        println!("H_LOGIT_ENDPOINT_NATIVE=PASS");
+        println!("H_WEIGHT_FACTORS_NATIVE=PASS");
+        println!("H_WEIGHT_FUNCTIONAL_NATIVE=PASS");
+
+        Ok(HeadWeightBindings {
+            join: self,
+            activation,
+            claim,
+            merge,
+            pending,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn head_activation_boolean_point() {
+        let mut point = vec![E::ZERO; 9];
+
+        // Channel index 5.
+        point[6] = E::ONE;
+        point[8] = E::ONE;
+
+        let a = head_activation_form(&point, 1654).unwrap();
+
+        assert_eq!(a.entries.len(), 2);
+
+        assert_eq!(a.entries[&4869], E::ZERO - E::ONE,);
+
+        assert_eq!(a.entries[&5381], E::ZERO - head_base(256),);
+
+        assert!(head_activation_form(&point[..8], 1654,).is_err());
+    }
+
+    #[test]
+    fn head_vocabulary_factor_conserves_mass() {
+        let mut words = vec![0_u32; 66];
+        words[64] = 63;
+        words[65] = 64;
+
+        let request: Vec<u8> = words.iter().flat_map(|x| x.to_le_bytes()).collect();
+
+        let c = HeadCoverage::parse(&request, 199, 512).unwrap();
+
+        let mut eh = vec![E::ZERO; 64];
+        eh[63] = E::ONE;
+
+        let ew = vec![E::ONE; 512];
+
+        let av = head_vocabulary_factor(&ew, &eh, &c).unwrap();
+
+        assert_eq!(av[199], head_base(511));
+        assert_eq!(av[198], E::ZERO - E::ONE);
+        assert_eq!(sum_weights(&av), E::ZERO);
+    }
 
     #[test]
     fn head_line_block_projection() {

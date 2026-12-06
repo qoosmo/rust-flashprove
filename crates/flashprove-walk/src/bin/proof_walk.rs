@@ -2615,8 +2615,6 @@ fn run(args: &[String]) -> Result<(), String> {
 
             println!("H_FUNCTIONAL_ALL_CONNECTED=PASS");
 
-            println!("H_OUTPUT_WEIGHT_CLAIM=PENDING");
-
             println!("H_SETTLEMENT=PENDING");
 
             let head_endpoints = head_covered.bind_endpoints()?;
@@ -2657,7 +2655,18 @@ fn run(args: &[String]) -> Result<(), String> {
 
             println!("H_LOOKUP_JOIN_CONNECTED=PASS");
 
-            println!("H_LOGIT_ENDPOINT_BINDING=PENDING");
+            let head_weight = head_join.bind_weights(&proof, first, &policy)?;
+
+            if head_weight.merge.outgoing_slot != 2878
+                || head_weight.pending.matrix_rows() != 59392
+                || head.session.left(31)? != 8191
+            {
+                return Err("H WEIGHT: invalid handoff".into());
+            }
+
+            println!("H_WEIGHT_CONNECTED=PASS");
+            println!("H_WEIGHT_LIN_DISCHARGE=PENDING");
+            println!("H_SETTLEMENT_HANDOFF round=7983 slots=2879");
 
             println!("H_NORM_ENDPOINT_BINDINGS=PENDING");
 

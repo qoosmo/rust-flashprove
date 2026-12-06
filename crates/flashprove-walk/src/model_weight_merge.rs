@@ -154,7 +154,7 @@ fn merge_core(
     claim_slots: Vec<u32>,
     rho: E,
 ) -> Result<MergeCore, String> {
-    if claim_slots.len() != 32 && claim_slots.len() != 33 {
+    if !matches!(claim_slots.len(), 1 | 32 | 33) {
         return Err("MERGE: invalid claim inventory".into());
     }
 
@@ -459,6 +459,57 @@ impl MergeView<'_> {
 
         Ok(())
     }
+}
+
+/// Single output-head weight claim.
+/// Upstream wsForkEnd(), with no embedding.
+pub fn run_head(
+    proof: &[u8],
+    chain: &ChainWalk,
+    state: &mut LookupState,
+    claim_slot: u32,
+) -> Result<MergeCore, String> {
+    if state.at + 1 != 7968 || state.next_slot != 2854 || claim_slot != 1655 {
+        return Err("H MERGE: initial geometry".into());
+    }
+
+    let r = chain
+        .rounds
+        .get(state.at)
+        .ok_or("H MERGE: missing BAT-sigma")?;
+
+    if r.name != "BAT-sigma" || r.message_bytes != 0 {
+        return Err("H MERGE: invalid BAT-sigma".into());
+    }
+
+    let mut draw = chain.draw(r.round).ok_or("H MERGE: missing draw")?;
+
+    let rho = draw.extension().map_err(|e| e.to_string())?;
+
+    state.at += 1;
+
+    let result = merge_core(proof, chain, state, vec![claim_slot], rho)?;
+
+    if result.rm.len() != 11
+        || result.coefficients != [E::ONE]
+        || result.outgoing_slot != 2878
+        || state.next_slot != 2879
+        || state.at + 1 != 7983
+    {
+        return Err(format!(
+            "H MERGE: final geometry lk={} outgoing={} slots={} round={}",
+            result.rm.len(),
+            result.outgoing_slot,
+            state.next_slot,
+            state.at + 1,
+        ));
+    }
+
+    println!(
+        "H_WEIGHT_MERGE_NATIVE claims=1 lk=11 outgoing_slot=2878 next_slot=2879 next_round=7983"
+    );
+
+    Ok(result)
 }
 
 #[cfg(test)]
