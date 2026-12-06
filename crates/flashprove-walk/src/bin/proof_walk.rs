@@ -2421,7 +2421,47 @@ fn run(args: &[String]) -> Result<(), String> {
 );
 
             println!("A1_CS_SYMBOL_NATIVE=PASS");
-            println!("A1_CS_HEAD_ADMISSION=PENDING");
+
+            let head = cs.admit_head(&proof, first)?;
+
+            if head.group != 4
+                || head.carrying != 29
+                || head.next_round != 6410
+                || head.token >= head.vocabulary
+                || head
+                    .session
+                    .statement()
+                    .checked_group(head.group)?
+                    .rows
+                    .len()
+                    != 874
+            {
+                return Err("HEAD CS: invalid live head handoff".into());
+            }
+
+            if lin_pending.matrix_rows() != 59392
+                || lin_pending.target() != weight_merge.fvp
+                || weight_merge.outgoing_slot != 2004
+            {
+                return Err("HEAD CS: pending G1 LIN obligation lost".into());
+            }
+
+            println!(
+    "HEAD_START_HANDOFF group={} carrying={} fresh={} rows={} next_round={} token={} vocabulary={}",
+    head.group,
+    head.carrying,
+    head.fresh_mask,
+    head.session.statement()
+        .checked_group(head.group)?
+        .rows.len(),
+    head.next_round,
+    head.token,
+    head.vocabulary,
+);
+
+            println!("A1_CS_HEAD_ADMISSION=PASS");
+            println!("HEAD_START_NATIVE=PASS");
+            println!("H_LOOKUP=PENDING");
 
             println!("H_TOKEN_PROOF=PENDING");
         } else {
