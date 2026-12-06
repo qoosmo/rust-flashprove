@@ -656,7 +656,42 @@ pub fn reduce_batt(
     println!("LIN_BATT_ROW_RECONSTRUCTION=PASS");
     println!("LIN_BATT_LIVE_REDUCTION=PASS");
 
-    Ok(BattPending {
+
+    // RUSTFLASH_BATT_DENSE_WEIGHTS
+    if std::env::var_os("RUSTFLASH_BATT_DENSE").is_some() {
+        let dense = &weights;
+
+        if dense.len() != 59392 {
+            return Err(
+                "BATT diagnostic: unexpected logical row count".into()
+            );
+        }
+
+        let mut nonzero = 0_usize;
+
+        for y in 0..65536_usize {
+            let v = dense.get(y)
+                .copied()
+                .unwrap_or(E::ZERO);
+
+            if v != E::ZERO {
+                nonzero += 1;
+            }
+
+            println!(
+                "RUST_BATT_DENSE row={} value={:?}",
+                y,v,
+            );
+        }
+
+        println!(
+            "RUST_BATT_DENSE_INVENTORY rows=65536 logical={} nonzero={} padded_nonzero=0",
+            dense.len(),
+            nonzero,
+        );
+    }
+
+Ok(BattPending {
         point: reduction.point,
         weights,
         masks,
