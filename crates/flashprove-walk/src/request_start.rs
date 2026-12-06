@@ -11485,6 +11485,139 @@ impl IoppBat {
             base_round,
         );
 
+
+        // Audit all registered oracles without changing
+        // any acceptance or membership condition.
+        let mut oracle_count = 0_usize;
+        let mut sampled_count = 0_usize;
+        let mut grouped_count = 0_usize;
+        let mut ungrouped_sampled = Vec::new();
+        let mut ungrouped_unsampled = Vec::new();
+
+        for id in 0_u32.. {
+            let o = match st.checked_oracle(id) {
+                Ok(o) => o,
+                Err(_) => break,
+            };
+
+            oracle_count += 1;
+
+            if o.sampled {
+                sampled_count += 1;
+            }
+
+            if !o.groups.is_empty() {
+                grouped_count += 1;
+            }
+
+            let place = book.place(id)
+                .ok_or("LIFECYCLE: missing placement")?;
+
+            println!(
+                "MAIN_REQ_ORACLE id={} tree={} part={} code={:?} mask_code={:?} main_rows={} main_deg={} mask_rows={} answers={} sampled={} sample_rows={} groups={:?}",
+                id,
+                place.tree,
+                place.part,
+                o.shape.code,
+                o.shape.mask_code,
+                o.shape.main_rows,
+                o.shape.main_deg,
+                o.shape.mask_rows,
+                o.shape.answers,
+                o.sampled,
+                o.sample_rows.len(),
+                o.groups,
+            );
+
+            if o.groups.is_empty() {
+                if o.sampled {
+                    ungrouped_sampled.push(id);
+
+                    println!(
+                        "MAIN_REQ_UNGROUPED_SAMPLED id={} tree={} part={} answers={} sample_rows={}",
+                        id,
+                        place.tree,
+                        place.part,
+                        o.shape.answers,
+                        o.sample_rows.len(),
+                    );
+                } else {
+                    ungrouped_unsampled.push(id);
+
+                    println!(
+                        "MAIN_REQ_UNGROUPED_UNSAMPLED id={} tree={} part={} main_rows={} mask_rows={}",
+                        id,
+                        place.tree,
+                        place.part,
+                        o.shape.main_rows,
+                        o.shape.mask_rows,
+                    );
+                }
+            }
+        }
+
+        let mut group_count = 0_usize;
+        let mut started_count = 0_usize;
+
+        for gid in 0_u32.. {
+            let g = match st.checked_group(gid) {
+                Ok(g) => g,
+                Err(_) => break,
+            };
+
+            group_count += 1;
+
+            if g.in_run {
+                started_count += 1;
+            }
+
+            println!(
+                "MAIN_REQ_GROUP id={} members={:?} rows={} in_run={}",
+                gid,
+                g.members,
+                g.rows.len(),
+                g.in_run,
+            );
+
+            for &id in &g.members {
+                let o = st.checked_oracle(id)?;
+
+                if !o.groups.contains(&gid) {
+                    return Err(
+                        "LIFECYCLE: inconsistent membership".into()
+                    );
+                }
+            }
+        }
+
+        println!(
+            "MAIN_REQ_ORACLE_SUMMARY total={} sampled={} grouped={} ungrouped_sampled={} ungrouped_unsampled={}",
+            oracle_count,
+            sampled_count,
+            grouped_count,
+            ungrouped_sampled.len(),
+            ungrouped_unsampled.len(),
+        );
+
+        println!(
+            "MAIN_REQ_UNGROUPED_SAMPLED_IDS={:?}",
+            ungrouped_sampled,
+        );
+
+        println!(
+            "MAIN_REQ_UNGROUPED_UNSAMPLED_IDS={:?}",
+            ungrouped_unsampled,
+        );
+
+        println!(
+            "MAIN_REQ_GROUP_SUMMARY total={} started={}",
+            group_count,
+            started_count,
+        );
+
+        println!("MAIN_REQ_MEMBERSHIP_CONSISTENCY=PASS");
+        println!("MAIN_REQ_LIFECYCLE_INVENTORY=COMPLETE");
+
         println!("IOPP_BASE_NATIVE=PASS");
         println!("MAIN_REQ_TERMINAL_RELATION=DISCHARGED");
 
