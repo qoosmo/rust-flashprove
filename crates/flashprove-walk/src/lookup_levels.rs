@@ -208,31 +208,57 @@ pub(crate) fn level(
     Ok(ProductClaim { rho, claim })
 }
 
-pub fn run(
+/// Completed key and table product reductions.
+/// The equations remain outstanding masked relations.
+pub struct ProductReduction {
+    pub key: ProductClaim,
+    pub table: ProductClaim,
+}
+
+/// Feed-forward product-tree traversal shared by G0
+/// and G1.
+///
+/// The transcript cursor is absolute. Slot indices
+/// remain local to the segment.
+pub fn reduce_products(
     proof: &[u8],
     chain: &ChainWalk,
-    mut state: LookupState,
-    policy: &[u8],
-    kl: &[u8],
-    request: &[u8],
-    statement: &[u8],
-) -> Result<flashprove_iop::req_equation::ReqEquation, String> {
-    if state.next_slot != 187
-        || state.at != 97
-        || state.equations.len() != 31
-        || state.plane_roots.len() != 32
-    {
-        return Err("LEVEL: invalid initial tie state".into());
+    state: &mut LookupState,
+    forest: &flashprove_iop::lookup_forest::Forest,
+) -> Result<ProductReduction, String> {
+    let v = forest.key_variables() as usize;
+    let d = forest.table_variables() as usize;
+    let rk = forest.rk as usize;
+
+    let plane_bits = v
+        .checked_sub(d)
+        .ok_or("PRODUCT: invalid plane dimensions")?;
+
+    if v != 24 || d != 19 || rk != 4 || plane_bits != 5 {
+        return Err("PRODUCT: unsupported feed-forward geometry".into());
     }
 
-    // Upstream draws the plane point before
-    // either product tree is traversed.
-    let mut plane_point = draw_point(chain, state.at, "JOIN", 5)?;
+    let roots = 1_usize << plane_bits;
+    let relations = roots - 1;
+
+    if state.plane_roots.len() != roots
+        || state.equations.len() != relations
+        || state.next_slot as usize != 6 * relations + 1
+        || state.key_root != 4
+    {
+        return Err("PRODUCT: invalid initial tie state".into());
+    }
+
+    state.slots.require_initialized(state.next_slot as usize)?;
+
+    let start_index = state.at;
+    let start_slot = state.next_slot as usize;
+    let start_equations = state.equations.len();
+
+    let mut plane_point = draw_point(chain, state.at, "JOIN", plane_bits)?;
 
     state.at += 1;
 
-    // The transcript draws the lowest bit first,
-    // whereas rho is stored highest bit first.
     plane_point.reverse();
 
     let mut table_claim = Affine::default();
@@ -251,61 +277,127 @@ pub fn run(
         claim: Affine::slot(state.key_root),
     };
 
-    for mu in 0..24 {
-        let order = if mu == 23 {
-            forest_range_order(mu, 4)?
+    // Key forest.
+    for mu in 0..v {
+        let order = if mu + 1 == v {
+            forest_range_order(mu, rk)?
         } else {
             default_order(mu)
         };
 
         println!("LKP_KEY_LEVEL level={} order={:?}", mu, order);
 
-        key = level(proof, chain, &mut state, &key, &order)?;
+        key = level(proof, chain, state, &key, &order)?;
     }
 
-    if key.rho.len() != 24
-        || state.next_slot != 859
-        || state.at != 470
-        || state.equations.len() != 55
+    let key_slots: usize = (0..v).map(|mu| 2 * mu + 5).sum();
+
+    let key_rounds: usize = (0..v).map(|mu| mu + 4).sum();
+
+    if key.rho.len() != v
+        || state.next_slot as usize != start_slot + key_slots
+        || state.at != start_index + 1 + key_rounds
+        || state.equations.len() != start_equations + v
     {
-        return Err("LEVEL: key forest accounting mismatch".into());
+        return Err("PRODUCT: key forest accounting".into());
     }
 
     println!(
-        "LKP_KEY_LEVELS_OK levels=24 slots={} next_round={} equations={}",
+        "LKP_KEY_LEVELS_OK levels={} slots={} next_round={} equations={}",
+        v,
         state.next_slot,
         state.at + 1,
-        state.equations.len()
+        state.equations.len(),
     );
 
-    for l in 0..19 {
-        let mu = 5 + l;
+    println!(
+        "FF_KEY_PRODUCT start_round={} levels={} slots={} equations={} next_round={}",
+        start_index + 1,
+        v,
+        state.next_slot,
+        state.equations.len(),
+        state.at + 1,
+    );
+
+    // Table forest.
+    for l in 0..d {
+        let mu = plane_bits + l;
 
         println!("LKP_TABLE_LEVEL level={} mu={}", l, mu);
 
-        table = level(proof, chain, &mut state, &table, &default_order(mu))?;
+        table = level(proof, chain, state, &table, &default_order(mu))?;
     }
 
-    if table.rho.len() != 24
-        || state.next_slot != 1486
-        || state.at != 812
-        || state.equations.len() != 74
+    let table_slots: usize = (plane_bits..v).map(|mu| 2 * mu + 5).sum();
+
+    let table_rounds: usize = (plane_bits..v).map(|mu| mu + 4).sum();
+
+    if table.rho.len() != v
+        || state.next_slot as usize != start_slot + key_slots + table_slots
+        || state.at != start_index + 1 + key_rounds + table_rounds
+        || state.equations.len() != start_equations + v + d
     {
-        return Err("LEVEL: table forest accounting mismatch".into());
+        return Err("PRODUCT: table forest accounting".into());
     }
 
     state.slots.require_initialized(state.next_slot as usize)?;
 
-    println!("LKP_PRODUCT_LEVELS_OK key=24 table=19 slots=1486 equations=74 next_round=813");
+    println!(
+        "LKP_PRODUCT_LEVELS_OK key={} table={} slots={} equations={} next_round={}",
+        v,
+        d,
+        state.next_slot,
+        state.equations.len(),
+        state.at + 1,
+    );
 
-    println!("LKP_KEY_END point={:?} claim={:?}", key.rho, key.claim);
+    println!(
+        "FF_TABLE_PRODUCT start_round={} levels={} slots={} equations={} next_round={}",
+        start_index + 1,
+        d,
+        state.next_slot,
+        state.equations.len(),
+        state.at + 1,
+    );
+
+    println!("LKP_KEY_END point={:?} claim={:?}", key.rho, key.claim,);
 
     println!(
         "LKP_TABLE_END point={:?} claim={:?}",
-        table.rho, table.claim
+        table.rho, table.claim,
     );
 
     println!("LKP_PRODUCT_SCOPE=NATIVE_EQUATION_RECONSTRUCTION_NOT_CPP_DIFFERENTIAL_OR_VERDICT");
+
+    Ok(ProductReduction { key, table })
+}
+
+pub fn run(
+    proof: &[u8],
+    chain: &ChainWalk,
+    mut state: LookupState,
+    policy: &[u8],
+    kl: &[u8],
+    request: &[u8],
+    statement: &[u8],
+) -> Result<flashprove_iop::req_equation::ReqEquation, String> {
+    if state.next_slot != 187
+        || state.at != 97
+        || state.equations.len() != 31
+        || state.plane_roots.len() != 32
+    {
+        return Err("LEVEL: invalid initial tie state".into());
+    }
+
+    let product_forest = crate::lookup_public::reconstruct(policy)?;
+
+    let ProductReduction { key, table } =
+        reduce_products(proof, chain, &mut state, &product_forest)?;
+
+    // Retain the original G0 fixture accounting.
+    if state.next_slot != 1486 || state.at != 812 || state.equations.len() != 74 {
+        return Err("LEVEL: G0 product regression".into());
+    }
 
     let leaves = crate::lookup_leaves::run(proof, chain, &mut state, &table)?;
 

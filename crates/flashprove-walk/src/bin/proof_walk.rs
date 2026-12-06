@@ -522,7 +522,7 @@ fn run(args: &[String]) -> Result<(), String> {
         // Group 2 is the second feed-forward segment.
         let mask_capacity = group2.session.left(16)? as usize;
 
-        let lookup = flashprove_walk::lookup_tie::begin_feed_forward(
+        let mut lookup = flashprove_walk::lookup_tie::begin_feed_forward(
             &proof,
             first,
             &policy,
@@ -540,7 +540,35 @@ fn run(args: &[String]) -> Result<(), String> {
         );
 
         println!("G1_ROOT_TIES_NATIVE=PASS");
-        println!("G1_LOOKUP_LEVELS=PENDING");
+
+        let products = flashprove_walk::lookup_levels::reduce_products(
+            &proof,
+            first,
+            &mut lookup.state,
+            &lookup.forest,
+        )?;
+
+        if lookup.state.next_slot != 1486
+            || lookup.state.equations.len() != 74
+            || lookup.state.at + 1 != 4017
+            || products.key.rho.len() != 24
+            || products.table.rho.len() != 24
+        {
+            return Err("G1 product reduction inventory mismatch".into());
+        }
+
+        println!(
+    "G1_PRODUCT_HANDOFF group={} key_bits={} table_bits={} slots={} equations={} next_round={}",
+    lookup.group,
+    products.key.rho.len(),
+    products.table.rho.len(),
+    lookup.state.next_slot,
+    lookup.state.equations.len(),
+    lookup.state.at + 1,
+);
+
+        println!("G1_PRODUCT_LEVELS_NATIVE=PASS");
+        println!("G1_LOOKUP_LEAVES=PENDING");
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {
