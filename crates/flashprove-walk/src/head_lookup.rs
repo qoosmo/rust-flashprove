@@ -1788,6 +1788,165 @@ impl HeadDigits {
     }
 }
 
+/// Request-independent functional coefficients.
+/// Three cost-dependent families are deliberately
+/// excluded until request coverage is reconstructed.
+pub struct HeadFunctionalWeights {
+    pub bindings: HeadDigitBindings,
+    pub functions: Vec<flashprove_iop::smallness_reads::Functional>,
+    pub pending: Vec<&'static str>,
+}
+
+impl HeadDigitBindings {
+    pub fn bind_functional_weights(self) -> Result<HeadFunctionalWeights, String> {
+        use crate::model_smallness_reads::{long_phi, long_point};
+        use flashprove_iop::lookup_tables::eq_table;
+        use flashprove_iop::smallness_reads::Functional;
+
+        let small = &self.digits.small;
+        let norm = &small.norm;
+        let planes = &norm.planes;
+        let state = &planes.lookup.state;
+
+        if state.at + 1 != 7968
+            || state.next_slot != 2854
+            || state.equations.len() != 145
+            || small.tables.len() != 15
+        {
+            return Err("H FUNCTIONAL: invalid entry".into());
+        }
+
+        let zx = &planes.lookup.key.rho[..20];
+        let zl = &zx[12..20];
+        let zt = &zx[14..20];
+
+        // All six lookup calls share Zl and zt.
+        for point in &planes.call_points {
+            if point.len() != 20 || &point[12..20] != zl {
+                return Err("H FUNCTIONAL: merged point mismatch".into());
+            }
+        }
+
+        if norm.norm.point.len() != 15
+            || norm.ledger.point.len() != 6
+            || norm.reciprocal.point.len() != 6
+            || norm.logits.point.len() != 15
+            || norm.pv.len() != 6
+        {
+            return Err("H FUNCTIONAL: point geometry".into());
+        }
+
+        let zv = &norm.norm.point[7..15];
+
+        let yn = long_point(&zl[..2], &norm.reciprocal.point)?;
+
+        let pin = flashprove_iop::lookup_planes::count_weights(13)?;
+
+        let pending = vec!["hf@phiZ", "hr@phiC", "hr@rhoC"];
+
+        let mut functions = Vec::new();
+        let mut coefficients = 0_usize;
+        let mut entries = 0_usize;
+        let mut reads = 0_usize;
+
+        for table in &small.tables {
+            let phi = match table.name {
+                "hf@Z" => long_phi(zl)?,
+
+                "xbL@Z_V" => long_phi(zv)?,
+
+                "xbL@Y_N" => long_phi(&yn)?,
+
+                "hd@zt_FC" => eq_table(zt)?,
+
+                "hd@r_H" => eq_table(&norm.logits.point[..6])?,
+
+                "hr@zt_ROW" => eq_table(zt)?,
+
+                "hr@P_V" => eq_table(&norm.pv)?,
+
+                "hr@r_tV" => eq_table(&norm.ledger.point)?,
+
+                "hr@rt_N" => eq_table(&norm.reciprocal.point)?,
+
+                "bH-bits-0" => planes.rows0.clone(),
+
+                "bH-bits-1" => planes.rows1.clone(),
+
+                "bH-pin" => pin.clone(),
+
+                name if pending.contains(&name) => {
+                    println!("H_FUNCTIONAL_PENDING name={name} reason=request_coverage");
+                    continue;
+                }
+
+                _ => return Err("H FUNCTIONAL: unknown table".into()),
+            };
+
+            if phi.len() != table.run || phi.iter().all(|&x| x == E::ZERO) {
+                return Err(format!("H FUNCTIONAL: invalid weights {}", table.name,));
+            }
+
+            if table.name != "bH-pin" && sum_weights(&phi) != E::ONE {
+                return Err(format!("H FUNCTIONAL: invalid partition {}", table.name,));
+            }
+
+            if table.name == "bH-pin" {
+                // Count weights include binary powers;
+                // they are not equality weights.
+                if phi != planes.counts {
+                    return Err("H FUNCTIONAL: count weights mismatch".into());
+                }
+            }
+
+            for (j, &value) in phi.iter().enumerate() {
+                println!(
+                    "H_FUNCTIONAL_COEFF name={} index={} value={:?}",
+                    table.name, j, value,
+                );
+            }
+
+            println!(
+                "H_FUNCTIONAL name={} matrix={} first={} run={} entries={} reads={}",
+                table.name, table.matrix, table.first, table.run, table.length, table.segments,
+            );
+
+            coefficients += phi.len();
+            entries += table.length;
+            reads += table.segments;
+
+            functions.push(Functional {
+                name: table.name.into(),
+                matrix: table.matrix,
+                first: table.first,
+                phi,
+            });
+        }
+
+        if functions.len() != 12 || coefficients != 25728 || entries != 9728 || reads != 515 {
+            return Err(format!(
+                "H FUNCTIONAL: inventory functions={} coefficients={} entries={} reads={}",
+                functions.len(),
+                coefficients,
+                entries,
+                reads,
+            ));
+        }
+
+        println!(
+            "H_FUNCTIONAL_INVENTORY functions=12 coefficients={coefficients} entries={entries} reads={reads} pending=3"
+        );
+
+        println!("H_FUNCTIONAL_PUBLIC_NATIVE=PASS");
+
+        Ok(HeadFunctionalWeights {
+            bindings: self,
+            functions,
+            pending,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

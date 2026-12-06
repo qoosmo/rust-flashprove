@@ -2558,7 +2558,6 @@ fn run(args: &[String]) -> Result<(), String> {
             }
 
             println!("H_SMALLNESS_CONNECTED=PASS");
-            println!("H_U3_ROW_WEIGHTS=PENDING");
 
             let head_digits = head_small.reduce_digits(&proof, first, &policy)?;
 
@@ -2584,6 +2583,28 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("H_DIGIT_BINDINGS_CONNECTED=PASS");
             println!("H_DIGIT_COMMITMENT_DISCHARGE=PENDING");
 
+            let head_functions = head_bindings.bind_functional_weights()?;
+
+            if head_functions.functions.len() != 12
+                || head_functions.pending.len() != 3
+                || head_functions
+                    .bindings
+                    .digits
+                    .small
+                    .norm
+                    .planes
+                    .lookup
+                    .public
+                    .token
+                    != head.token
+                || head.session.left(31)? != 8191
+            {
+                return Err("H FUNCTIONAL: invalid handoff".into());
+            }
+
+            println!("H_FUNCTIONAL_CONNECTED=PASS");
+            println!("H_REQUEST_COVERAGE_BINDING=PENDING");
+            println!("H_U3_ROW_WEIGHTS=PENDING");
             println!("H_SETTLEMENT=PENDING");
 
             println!("H_NORM_ENDPOINT_BINDINGS=PENDING");
