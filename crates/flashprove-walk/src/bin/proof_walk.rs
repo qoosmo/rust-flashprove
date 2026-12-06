@@ -1675,7 +1675,45 @@ fn run(args: &[String]) -> Result<(), String> {
         );
 
         println!("G1_BAT_HANDOFF_NATIVE=PASS");
-        println!("G1_FOLD=PENDING");
+
+        let folded = bat.reduce_group2_fold(&proof, first)?;
+
+        if folded.next_round != 4867
+            || folded.single.gamma.len() != 9
+            || folded.single.fresh != 19
+            || folded.single.masks != 2
+            || folded.single.d.len() != 2
+            || folded.single.kept.len() != 2
+            || folded.single.kept_rows != 4
+            || folded.single.kept[0].oracle != 17
+            || folded.single.kept[1].oracle != 18
+        {
+            return Err("G1 FOLD: invalid CS handoff".into());
+        }
+
+        if folded.single.d.iter().any(|row| row.len() != 8192) {
+            return Err("G1 FOLD: invalid mask capacity".into());
+        }
+
+        if lin_pending.matrix_rows() != 59392
+            || lin_pending.target() != weight_merge.fvp
+            || weight_merge.outgoing_slot != 2004
+        {
+            return Err("G1 FOLD: pending LIN functional lost".into());
+        }
+
+        println!(
+            "G1_CS_HANDOFF group={} fresh={} kept={} kept_rows={} next_round={}",
+            2,
+            folded.single.fresh,
+            folded.single.kept.len(),
+            folded.single.kept_rows,
+            folded.next_round,
+        );
+
+        println!("G1_FOLD_HANDOFF_NATIVE=PASS");
+        println!("G1_CS_SYMBOLS=PENDING");
+        println!("G1_WEIGHT_LIN_DISCHARGE=PENDING");
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {
