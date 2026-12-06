@@ -763,7 +763,130 @@ fn run(args: &[String]) -> Result<(), String> {
 );
 
         println!("G1_TOKEN_NATIVE=PASS");
-        println!("G1_STACK_PENDING=1");
+
+        // Native STACK reconstruction.
+        // Its pending relation is completed only after
+        // the panel summand has been reconstructed.
+        let mut stack = flashprove_walk::model_stack::run_at(
+            &proof,
+            first,
+            &mut lookup.state,
+            &partial_join,
+            &tokens.kt,
+        )?;
+
+        if lookup.state.next_slot != 1902
+            || lookup.state.at + 1 != 4133
+            || stack.ends.len() != 37
+            || stack.point.len() != 15
+        {
+            return Err("G1 STACK: inventory mismatch".into());
+        }
+
+        let layer_scales = flashprove_iop::model_access::LayerScales::parse_reference(&scales)?;
+
+        let panels = flashprove_walk::model_panels::run_group(
+            &lookup.placed,
+            &join,
+            &layer_scales,
+            &tokens,
+            &mut stack,
+            model_group,
+        )?;
+
+        if panels.panels.len() != 18 || panels.w_d != 12 || panels.summand != panels.a * panels.b {
+            return Err("G1 STACK: panel inventory mismatch".into());
+        }
+
+        let stack_masks = stack.pending.materialize_masks(&lookup.state.slots)?;
+
+        println!(
+    "G1_STACK_INVENTORY panels={} ends={} weights=32 array_terms={} mask_terms={} next_slot={} next_round={}",
+    panels.panels.len(),
+    stack.ends.len(),
+    stack.pending.entries.len(),
+    stack_masks.coefficients.len(),
+    lookup.state.next_slot,
+    lookup.state.at + 1,
+);
+
+        println!("G1_STACK_NATIVE=PASS");
+
+        let bindings = flashprove_walk::model_panel_bindings::run(
+            &model_plan,
+            &lookup.placed,
+            &join,
+            &tokens,
+            &stack,
+            &panels,
+        )?;
+
+        let a_masks = bindings.a.materialize_masks(&lookup.state.slots)?;
+
+        let b_masks = bindings.b.materialize_masks(&lookup.state.slots)?;
+
+        println!(
+            "G1_PANEL_BINDINGS a_terms={} b_terms={} a_masks={} b_masks={}",
+            bindings.a.entries.len(),
+            bindings.b.entries.len(),
+            a_masks.coefficients.len(),
+            b_masks.coefficients.len(),
+        );
+
+        println!("G1_PANEL_BINDINGS_NATIVE=PASS");
+
+        // Gated products H1 and H2, and their
+        // four endpoint equations.
+        let gated = flashprove_walk::model_gated::run_at(
+            &proof,
+            first,
+            &mut lookup.state,
+            &model_plan,
+            &products.key.rho,
+            &tokens,
+            &stack,
+        )?;
+
+        let gated_rows = [
+            flashprove_iop::lookup_u3::U3Equation::new(gated.h1.row.clone()),
+            gated.h1.left_binding.clone(),
+            gated.h1.right_binding.clone(),
+            flashprove_iop::lookup_u3::U3Equation::new(gated.h2.row.clone()),
+            gated.h2.left_binding.clone(),
+            gated.h2.right_binding.clone(),
+        ];
+
+        for (i, row) in gated_rows.iter().enumerate() {
+            if row.entries.keys().any(|&j| j >= model_plan.total) {
+                return Err("G1 GATED: U3 address overflow".into());
+            }
+
+            let masks = row.materialize_masks(&lookup.state.slots)?;
+
+            println!(
+                "G1_GATED_ROW id={} array_terms={} mask_terms={} constant={:?}",
+                i,
+                row.entries.len(),
+                masks.coefficients.len(),
+                masks.constant,
+            );
+        }
+
+        if lookup.state.next_slot != 1980 || lookup.state.at + 1 != 4176 {
+            return Err("G1 GATED: handoff mismatch".into());
+        }
+
+        println!(
+            "G1_GATED_HANDOFF group={} slots={} equations={} gated_rows={} next_round={}",
+            lookup.group,
+            lookup.state.next_slot,
+            lookup.state.equations.len(),
+            gated_rows.len(),
+            lookup.state.at + 1,
+        );
+
+        println!("G1_GATED_NATIVE=PASS");
+        println!("G1_SEMANTICS=PENDING");
     }
 
     if compare.get("--request-start").map(String::as_str) == Some("yes") {

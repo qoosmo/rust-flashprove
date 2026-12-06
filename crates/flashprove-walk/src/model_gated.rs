@@ -243,14 +243,35 @@ pub fn run(
     tokens: &TokenState,
     stack: &StackState,
 ) -> Result<GatedState, String> {
-    if state.at != 930
-        || state.next_slot != 1902
+    if state.at != 930 {
+        return Err("GATED: G0 transcript boundary".into());
+    }
+
+    run_at(proof, chain, state, plan, key_point, tokens, stack)
+}
+
+/// Shared gated-product reduction with an
+/// absolute transcript cursor.
+pub fn run_at(
+    proof: &[u8],
+    chain: &ChainWalk,
+    state: &mut LookupState,
+    plan: &ModelPlan,
+    key_point: &[E],
+    tokens: &TokenState,
+    stack: &StackState,
+) -> Result<GatedState, String> {
+    if state.next_slot != 1902
         || key_point.len() != 24
         || stack.point.len() != 15
         || tokens.tt.point.len() != 6
     {
         return Err("GATED: initial state mismatch".into());
     }
+
+    let start_at = state.at;
+    let start_slot = state.next_slot;
+    let start_equations = state.equations.len();
 
     let mut rho1: Vec<E> = stack.point[..12].iter().rev().copied().collect();
 
@@ -286,7 +307,10 @@ pub fn run(
 
     state.slots.require_initialized(state.next_slot as usize)?;
 
-    if state.next_slot != 1980 || state.at != 973 {
+    if state.next_slot != start_slot + 78
+        || state.at != start_at + 43
+        || state.equations.len() != start_equations
+    {
         return Err(format!(
             "GATED: final cursor slot={} round={}",
             state.next_slot,
@@ -298,6 +322,15 @@ pub fn run(
         "MODEL_GATED_STATE_OK products=2 endpoint_bindings=4 equations=6 next_slot={} next_round={}",
         state.next_slot,
         state.at+1
+    );
+
+    println!(
+        "FF_GATED_REDUCTION start_round={} next_round={} first_slot={} next_slot={} equations={} products=2 bindings=4",
+        start_at + 1,
+        state.at + 1,
+        start_slot,
+        state.next_slot,
+        state.equations.len(),
     );
 
     Ok(GatedState { h1, h2, eta })

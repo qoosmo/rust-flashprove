@@ -123,14 +123,15 @@ fn shifted_weights(
     layers: &[usize],
     word: usize,
     moe: bool,
+    layer_base: usize,
 ) -> Result<Vec<E>, String> {
     let mut out = Vec::new();
 
     for &lam in layers {
         let k = if moe {
-            scales.kl_moe(lam, word)?
+            scales.kl_moe(layer_base + lam, word)?
         } else {
-            scales.kl(lam, word)?
+            scales.kl(layer_base + lam, word)?
         };
 
         out.push(el[lam] * lift(k));
@@ -178,6 +179,7 @@ fn build(
     join: &JoinGeometry,
     scales: &LayerScales,
     tokens: &TokenState,
+    layer_base: usize,
 ) -> Result<Vec<Panel>, String> {
     let mut b = Builder::new();
 
@@ -202,7 +204,7 @@ fn build(
                 _ => continue,
             };
 
-            let wt = shifted_weights(scales, &el, layers, word, is_moe)?;
+            let wt = shifted_weights(scales, &el, layers, word, is_moe, layer_base)?;
 
             let mut p = panel(sn, q, 0, layers.clone(), ny, wt);
 
@@ -233,7 +235,7 @@ fn build(
                 }
 
                 "QK" => {
-                    let wt = shifted_weights(scales, &el, &dense, 0, false)?;
+                    let wt = shifted_weights(scales, &el, &dense, 0, false, layer_base)?;
 
                     b.push(panel(sn, q, 1, dense.clone(), 512, wt), 4)?;
                 }
@@ -266,9 +268,9 @@ fn build(
                         let lam = 2 * lm + 1;
 
                         let k = match sn {
-                            "G" => scales.kl_moe(lam, 1)?,
-                            "U" => scales.kl_moe(lam, 2)?,
-                            "D" => scales.kl(lam, 6)?,
+                            "G" => scales.kl_moe(layer_base + lam, 1)?,
+                            "U" => scales.kl_moe(layer_base + lam, 2)?,
+                            "D" => scales.kl(layer_base + lam, 6)?,
                             _ => unreachable!(),
                         };
 
@@ -358,7 +360,33 @@ pub fn run(
     tokens: &TokenState,
     stack: &mut StackState,
 ) -> Result<PanelResult, String> {
-    let panels = build(placed, join, scales, tokens)?;
+    run_group(placed, join, scales, tokens, stack, 0)
+}
+
+/// Reconstruct stack panels for the selected
+/// feed-forward model group.
+pub fn run_group(
+    placed: &[PlacedCall],
+    join: &JoinGeometry,
+    scales: &LayerScales,
+    tokens: &TokenState,
+    stack: &mut StackState,
+    model_group: usize,
+) -> Result<PanelResult, String> {
+    if model_group >= 2 {
+        return Err("PANEL: unsupported model group".into());
+    }
+
+    let layer_base = 4 * model_group;
+
+    let panels = build(placed, join, scales, tokens, layer_base)?;
+
+    println!(
+        "FF_PANEL_GROUP model_group={} layer_base={} panels={}",
+        model_group,
+        layer_base,
+        panels.len(),
+    );
 
     if stack.point.len() != 15 || stack.ends.len() != 37 {
         return Err("PANEL: stack endpoint shape".into());

@@ -59,9 +59,31 @@ pub fn run(
     jf: &U3Equation,
     kt: &Affine,
 ) -> Result<StackState, String> {
-    if state.at != 911 || state.next_slot != 1832 {
+    if state.at != 911 {
+        return Err("STACK: G0 transcript boundary".into());
+    }
+
+    run_at(proof, chain, state, jf, kt)
+}
+
+/// Shared feed-forward stack reduction.
+/// The transcript cursor is absolute.
+pub fn run_at(
+    proof: &[u8],
+    chain: &ChainWalk,
+    state: &mut LookupState,
+    jf: &U3Equation,
+    kt: &Affine,
+) -> Result<StackState, String> {
+    if state.next_slot != 1832 || state.equations.len() != 77 {
         return Err("STACK: initial state mismatch".into());
     }
+
+    let start_at = state.at;
+    let start_slot = state.next_slot;
+    let start_equations = state.equations.len();
+
+    state.slots.require_initialized(start_slot as usize)?;
 
     let batching = draw_batch(chain, state.at)?;
 
@@ -134,6 +156,23 @@ pub fn run(
 
     state.next_slot = next;
     state.at = ch.next_index();
+
+    if state.at != start_at + 19
+        || state.next_slot != start_slot + 70
+        || state.equations.len() != start_equations
+    {
+        return Err("STACK: relative accounting mismatch".into());
+    }
+
+    println!(
+        "FF_STACK_REDUCTION start_round={} next_round={} first_slot={} next_slot={} equations={} ends={}",
+        start_at + 1,
+        state.at + 1,
+        start_slot,
+        state.next_slot,
+        state.equations.len(),
+        reduction.ends.len(),
+    );
 
     state.slots.require_initialized(state.next_slot as usize)?;
 
