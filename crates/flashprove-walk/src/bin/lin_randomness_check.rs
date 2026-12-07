@@ -1,0 +1,319 @@
+use flashprove_iop::{
+    code::Codes,
+    shapes::LinShape,
+};
+
+use flashprove_transcript::first_query::{
+    parse_parameters,
+};
+
+use flashprove_walk::{
+    native_shape_plan::StageGeometry,
+    native_security_sizing::{
+        Settings,
+        request_settings_from_policy,
+    },
+    native_lin_randomness::{
+        JointSettings,Templates,
+        solve,compare,erase_tails,
+    },
+};
+
+use std::{env,fs};
+
+fn scalar(
+    policy:&str,
+    name:&str,
+)->Result<u64,String> {
+
+    let lines:Vec<Vec<&str>>=policy.lines()
+        .map(|line|line
+            .split('#')
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .collect())
+        .filter(|v:&Vec<&str>|!v.is_empty())
+        .filter(|v|v[0]==name)
+        .collect();
+
+    if lines.len()!=1 || lines[0].len()!=2 {
+        return Err(format!("invalid scalar {name}"));
+    }
+
+    lines[0][1].parse()
+        .map_err(|_|format!("invalid integer {name}"))
+}
+
+fn work(
+    policy:&str,
+    name:&str,
+)->Result<u32,String> {
+
+    let lines:Vec<Vec<&str>>=policy.lines()
+        .map(|line|line
+            .split('#')
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .collect())
+        .filter(|v:&Vec<&str>|
+            v.len()>=2
+            &&v[0]=="work"
+            &&v[1]==name)
+        .collect();
+
+    if lines.len()!=1 || lines[0].len()!=5 {
+        return Err(format!("invalid work {name}"));
+    }
+
+    lines[0][3].parse()
+        .map_err(|_|format!("invalid work integer {name}"))
+}
+
+fn run()->Result<(),String> {
+
+    let args:Vec<String>=env::args()
+        .skip(1).collect();
+
+    if args.len()!=2 {
+        return Err(
+            "usage: lin_randomness_check POLICY FIRST_PARAMETERS"
+                .into()
+        );
+    }
+
+    let policy=fs::read_to_string(&args[0])
+        .map_err(|e|e.to_string())?;
+
+    let own=request_settings_from_policy(&policy)?;
+
+    let shared=Settings {
+        target:own.target,
+        samples:own.samples,
+        instances:1,
+        field_work:work(&policy,"field")?,
+        sample_work:work(&policy,"sample")?,
+        closeness_work:work(&policy,"closeness")?,
+        query_work:work(&policy,"positions")?,
+    };
+
+    let raw=fs::read(&args[1])
+        .map_err(|e|e.to_string())?;
+
+    let first=parse_parameters(&raw)
+        .map_err(|e|e.to_string())?;
+
+    let item=|name:&str|->Result<&[u8],String> {
+
+        let matches:Vec<_>=first.items.iter()
+            .filter(|i|i.name==name)
+            .collect();
+
+        if matches.len()!=1 {
+            return Err(format!(
+                "invalid item {name}"
+            ));
+        }
+
+        Ok(&matches[0].value)
+    };
+
+    let codes=Codes::parse(item("codes")?)
+        .map_err(|e|format!("{e:?}"))?;
+
+    let shape=LinShape::parse(
+        item("the test on the table")?
+    ).map_err(|e|format!("{e:?}"))?;
+
+    let split=shape.shared_split_needed();
+
+    println!(
+        "LIN_CONFIGURATION shared_split={} own_split={} masks_ahead={} masks_ride={}",
+        split,
+        shape.own_split_needed(),
+        shape.masks_ahead,
+        shape.masks_ride,
+    );
+
+    println!(
+        "LIN_CODE_IDS folded={:?} omega={:?} own={:?}",
+        shape.fold.u.code,
+        shape.omega.code,
+        shape.w.code,
+    );
+
+    println!(
+        "LIN_STAGE_COUNTS folded={} omega={} own={}",
+        shape.test_u.len(),
+        shape.test_omega.len(),
+        shape.test_own.len(),
+    );
+
+    if shape.own_split_needed()
+        ||!shape.masks_ahead
+        ||!shape.masks_ride
+    {
+        return Err(
+            "unsupported own-split or mask configuration".into()
+        );
+    }
+
+    if first.samples!=own.samples {
+        return Err("sample count mismatch".into());
+    }
+
+    let folded=StageGeometry::from_stage(
+        &codes,
+        *shape.test_u.first()
+            .ok_or("missing folded test")?,
+    )?;
+
+    let omega=if split {
+        Some(StageGeometry::from_stage(
+            &codes,
+            *shape.test_omega.first()
+                .ok_or("missing Omega test")?,
+        )?)
+    } else {
+        if !shape.test_omega.is_empty() {
+            return Err(
+                "unexpected Omega split test".into()
+            );
+        }
+
+        None
+    };
+
+    let own_geometry=StageGeometry::from_stage(
+        &codes,
+        *shape.test_own.first()
+            .ok_or("missing own test")?,
+    )?;
+
+    let reference=Templates {
+        folded,
+        omega,
+        own:own_geometry,
+    };
+
+    println!(
+        "REFERENCE_INITIAL_GEOMETRY={reference:?}"
+    );
+
+    let settings=JointSettings {
+        shared,
+        own,
+        requests:scalar(&policy,"slots")?,
+        table_answers:u64::from(
+            shape.fold.index.answers
+        ),
+        table_columns:shape.fold.columns,
+    };
+
+    println!(
+        "JOINT_SETTINGS={settings:?}"
+    );
+
+    let erased=erase_tails(reference);
+
+    println!(
+        "REFERENCE_RANDOMNESS_TAILS_CONSUMED_BY_SOLVER=NO"
+    );
+
+    let result=solve(&settings,&erased)?;
+
+    for i in &result.iterations {
+
+        println!(
+            "JOINT_ITERATION turn={} a={} b={} c={} folded_r={} shared_mask_r={} omega_r={} next_a={} next_b={} next_c={} fallback={:?}",
+            i.turn,
+            i.old.a,
+            i.old.b,
+            i.old.c,
+            i.tails.folded_main,
+            i.tails.shared_mask,
+            i.tails.omega_main,
+            i.next.a,
+            i.next.b,
+            i.next.c,
+            i.fallback,
+        );
+    }
+
+    println!(
+        "JOINT_FIXED_POINT a={} b={} c={} omega_tail={} shared_mask_tail={}",
+        result.counts.a,
+        result.counts.b,
+        result.counts.c,
+        result.tails.omega_main,
+        result.tails.shared_mask,
+    );
+
+    println!(
+        "JOINT_PROXIMITY_M={:?}",
+        result.m,
+    );
+
+    println!(
+        "DERIVED_FOLDED={:?}",
+        result.folded,
+    );
+
+    println!(
+        "DERIVED_OMEGA={:?}",
+        result.omega,
+    );
+
+    println!(
+        "DERIVED_OWN={:?}",
+        result.own,
+    );
+
+    compare(&result,&reference)?;
+
+    println!(
+        "JOINT_INITIAL_CODE_DIFFERENTIAL=PASS"
+    );
+
+    println!(
+        "JOINT_FINAL_INTERVAL_CERTIFICATION=PASS"
+    );
+
+    let mut altered=reference;
+
+    altered.own.main.r=altered.own.main.r
+        .checked_add(1)
+        .ok_or("negative control overflow")?;
+
+    let second=solve(&settings,&altered)?;
+
+    if second.counts!=result.counts
+        ||second.tails.omega_main
+            !=result.tails.omega_main
+    {
+        return Err(
+            "solver depends on external tails".into()
+        );
+    }
+
+    if compare(&second,&altered).is_ok() {
+        return Err(
+            "altered reference code accepted".into()
+        );
+    }
+
+    println!("EXTERNAL_TAIL_INDEPENDENCE=PASS");
+    println!("ALTERED_REFERENCE_TAIL_REJECTION=PASS");
+    println!("JOINT_RANDOMNESS_FROM_ZERO=PASS");
+    println!("PRODUCTION_SECURITY_AUTHORIZATION=NOT_ESTABLISHED");
+
+    Ok(())
+}
+
+fn main() {
+    if let Err(e)=run() {
+        eprintln!("LIN_RANDOMNESS_REJECT: {e}");
+        std::process::exit(1);
+    }
+}

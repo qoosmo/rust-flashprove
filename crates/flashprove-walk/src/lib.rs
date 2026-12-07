@@ -1297,3 +1297,6 @@ pub mod native_interval;
 
 /// Conservative proximity and query certificates.
 pub mod native_proximity_certificate;
+
+/// Split-aware joint LIN randomness sizing.
+pub mod native_lin_randomness;
