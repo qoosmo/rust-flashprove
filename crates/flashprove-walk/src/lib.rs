@@ -1333,3 +1333,6 @@ pub mod native_model_own;
 
 /// Native model closing relation-count geometry.
 pub mod native_model_sigma;
+
+/// Unified native model callback planning.
+pub mod native_model_callbacks;
