@@ -1221,3 +1221,7 @@ pub mod attention_join;
 
 pub mod attention_batch;
 pub mod head_lookup;
+
+/// Diagnostic native request verification.
+/// Does not constitute full production acceptance.
+pub mod request_audit;
