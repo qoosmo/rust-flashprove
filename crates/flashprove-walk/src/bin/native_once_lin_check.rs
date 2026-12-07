@@ -52,8 +52,8 @@ fn work(policy:&str,name:&str)->Result<u32,String> {
 fn run()->Result<(),String> {
     let args:Vec<_>=env::args().skip(1).collect();
 
-    if args.len()!=1 {
-        return Err("usage: POLICY".into());
+    if args.len()!=2 {
+        return Err("usage: POLICY OUTPUT_DIR".into());
     }
 
     let policy=fs::read(&args[0])
@@ -104,7 +104,13 @@ fn run()->Result<(),String> {
 
     // Previously certified fixture parameter.
     // Recheck both sides of its point-error boundary.
-    let m=82_u64;
+    let recorded =
+        flashprove_walk::native_recorded_table
+            ::derive(&policy)?;
+
+    let m=recorded.once.m;
+
+    println!("ONCE_RADIUS_AUTONOMOUS=PASS");
 
     let p=proximity(&table,m)?;
     let next=proximity(&table,m+1)?;
@@ -292,6 +298,298 @@ fn run()->Result<(),String> {
 
     println!("ONCE_REPEAT_DETERMINISM=PASS");
     println!("ONCE_NATIVE_FIXED_POINT=PASS");
+
+    use flashprove_iop::code::Codes;
+
+    // KEY-specific subsequent stage sizing.
+    use flashprove_walk::native_stage_sizing::solve_test;
+
+    use flashprove_walk::native_code_inventory::{
+        stage_choices,
+        allocate_test,
+    };
+
+    use flashprove_walk::native_shape_plan::StageGeometry;
+
+    use flashprove_iop::shapes::{
+        IndexShape,
+        FoldeqShape,
+        OracleShape,
+        LinShape,
+    };
+
+    let folded=solve_test(
+        &settings.shared,
+        native.folded,
+        native.counts.a,
+        native.m[0],
+        &stage_choices(text,"once-folded")?,
+    )?;
+
+    let omega=solve_test(
+        &settings.shared,
+        native.omega.ok_or(
+            "missing ONCE Omega"
+        )?,
+        native.counts.b,
+        native.m[1],
+        &stage_choices(text,"once-omega")?,
+    )?;
+
+    let own=solve_test(
+        &settings.own,
+        native.own,
+        native.counts.c,
+        native.m[2],
+        &stage_choices(text,"once-own")?,
+    )?;
+
+    let mut total=0_usize;
+
+    for (name,test) in [
+        ("folded",&folded),
+        ("omega",&omega),
+        ("own",&own),
+    ] {
+        if test.stages.len()!=3 {
+            return Err(format!(
+                "unexpected ONCE stage count: {name}"
+            ));
+        }
+
+        total+=test.stages.len();
+
+        for (i,stage) in test.stages.iter().enumerate() {
+            let g=&stage.geometry;
+
+            println!(
+                "ONCE_STAGE group={} index={} k={} h={} main=({},{},{}) mask=({},{},{}) reserved={} m={} r_ood={}",
+                name,i,g.stage.k,g.stage.h,
+                g.main.log_n,g.main.ell,g.main.r,
+                g.mask.log_n,g.mask.ell,g.mask.r,
+                stage.positions,stage.m,stage.r_ood
+            );
+        }
+
+        println!(
+            "ONCE_QUERIES group={} {:?}",
+            name,test.queries
+        );
+    }
+
+    if total!=9 {
+        return Err("ONCE stage count mismatch".into());
+    }
+
+    println!("ONCE_STAGE_COUNT={total}");
+    println!("ONCE_SUBSEQUENT_SIZING=PASS");
+
+    // Independent KEY code namespace.
+    let mut codes=Codes {
+        base:Vec::new(),
+        mask:Vec::new(),
+    };
+
+    let folded_ids=allocate_test(
+        &mut codes,&folded
+    )?;
+
+    let omega_ids=allocate_test(
+        &mut codes,&omega
+    )?;
+
+    let own_ids=allocate_test(
+        &mut codes,&own
+    )?;
+
+    let f=folded_ids[0];
+    let o=omega_ids[0];
+    let w=own_ids[0];
+
+    if f.code==o.code
+        ||o.code!=w.code
+        ||f.mask_code!=o.mask_code
+    {
+        return Err(
+            "ONCE shared code mismatch".into()
+        );
+    }
+
+    for (name,ids,test) in [
+        ("folded",&folded_ids,&folded),
+        ("omega",&omega_ids,&omega),
+        ("own",&own_ids,&own),
+    ] {
+        for (i,(id,stage)) in ids.iter()
+            .zip(&test.stages)
+            .enumerate()
+        {
+            let actual=StageGeometry::from_stage(
+                &codes,*id
+            )?;
+
+            let expected=&stage.geometry;
+
+            if format!("{:?}",actual.main)
+                !=format!("{:?}",expected.main)
+                ||format!("{:?}",actual.mask)
+                !=format!("{:?}",expected.mask)
+                ||actual.stage.k!=expected.stage.k
+                ||actual.stage.h!=expected.stage.h
+            {
+                return Err(
+                    "allocated ONCE code mismatch".into()
+                );
+            }
+
+            println!(
+                "ONCE_STAGE_ID group={} index={} code={} mask={} k={} h={}",
+                name,i,id.code,id.mask_code,id.k,id.h
+            );
+        }
+    }
+
+    let code_bytes=codes.to_bytes();
+
+    let decoded=Codes::parse(&code_bytes)
+        .map_err(|e|e.to_string())?;
+
+    if decoded.to_bytes()!=code_bytes {
+        return Err(
+            "ONCE codes roundtrip mismatch".into()
+        );
+    }
+
+    println!("ONCE_BASE_CODES={}",codes.base.len());
+    println!("ONCE_MASK_CODES={}",codes.mask.len());
+    println!("ONCE_CODE_BYTES={}",code_bytes.len());
+
+    println!("ONCE_CODE_INVENTORY=PASS");
+
+    // Same structural geometry as the previously
+    // validated split LIN profile, with independent
+    // ONCE numerical codes and table columns.
+
+    let g=&geometry;
+    let samples=g.table.samples;
+
+    let oracle=|
+        code:u32,
+        rows:u64,
+        mask_code:u32,
+        mask_rows:u64,
+    | OracleShape {
+        code:(rows>0).then_some(code),
+        main_rows:rows,
+        main_deg:if rows>0 {3} else {1},
+        mask_rows,
+        mask_code:(mask_rows>0)
+            .then_some(mask_code),
+        answers:samples,
+    };
+
+    let empty=OracleShape {
+        code:None,
+        main_rows:0,
+        main_deg:1,
+        mask_rows:0,
+        mask_code:None,
+        answers:samples,
+    };
+
+    let index=IndexShape {
+        code:g.table.code,
+        v:g.table.v,
+        answers:samples,
+        salt_bytes:g.table.salt_bytes,
+    };
+
+    let shape=LinShape {
+        fold:FoldeqShape {
+            index,
+            u:oracle(
+                f.code,g.folded_rows,
+                f.mask_code,0
+            ),
+            rows_high:true,
+            leaf_class:0,
+            columns,
+        },
+        k_lo:g.table.k_lo,
+        matrix_rows:g.matrix_rows,
+
+        omega:oracle(
+            o.code,g.omega_rows,
+            o.mask_code,0
+        ),
+
+        w:oracle(
+            w.code,g.w_rows,
+            w.mask_code,g.w_mask_rows
+        ),
+
+        omega_rows_high:true,
+        w_rows_high:true,
+
+        shared_split:oracle(
+            f.code,0,f.mask_code,1
+        ),
+
+        own_split:empty,
+
+        omega_leaf_class:1,
+        shared_split_leaf_class:2,
+        w_leaf_class:0,
+        own_split_leaf_class:3,
+
+        shared_mask_code:f.mask_code,
+        own_mask_code:w.mask_code,
+
+        masks_ahead:true,
+
+        test_u:folded_ids,
+        test_omega:omega_ids,
+        test_own:own_ids,
+        test_own_omega:Vec::new(),
+
+        masks_ride:true,
+    };
+
+    if let Some(fault)=shape.fault_with(&codes) {
+        return Err(format!(
+            "ONCE LIN fault: {fault}"
+        ));
+    }
+
+    let lin_bytes=shape.to_bytes();
+
+    let decoded=LinShape::parse(&lin_bytes)
+        .map_err(|e|e.to_string())?;
+
+    if decoded!=shape {
+        return Err(
+            "ONCE LIN roundtrip mismatch".into()
+        );
+    }
+
+    println!("ONCE_LIN_BYTES={}",lin_bytes.len());
+    println!("ONCE_LIN_STRUCTURAL_VALIDATION=PASS");
+
+    let output=std::path::Path::new(&args[1]);
+
+    fs::write(
+        output.join("once-codes.bin"),
+        &code_bytes
+    ).map_err(|e|e.to_string())?;
+
+    fs::write(
+        output.join("once-lin-shape.bin"),
+        &lin_bytes
+    ).map_err(|e|e.to_string())?;
+
+    println!("ONCE_NATIVE_STAGES=PASS");
+    println!("ONCE_NATIVE_LIN_METADATA=PASS");
+
 
     Ok(())
 }
