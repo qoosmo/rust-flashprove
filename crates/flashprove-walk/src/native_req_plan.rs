@@ -454,3 +454,448 @@ mod tests {
     }
 
 }
+
+/// Explicit LOC sizing input.
+///
+/// The query budget is not independently
+/// authorized by this structural planner.
+#[derive(Debug, Clone, Copy)]
+pub struct LocBudget {
+    pub positions: u64,
+    pub work: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct TransitionPlan {
+
+    pub group: usize,
+
+    pub commitment: SendPlan,
+
+    pub rounds: Vec<Round>,
+
+    pub kept_rows: u64,
+
+    pub old_samples: u64,
+
+    pub carried: u64,
+
+    pub current_samples: u64,
+
+}
+
+/// Construct the notices for a group's first
+/// commitment, including the terminal group.
+///
+/// Ordering follows req_plan() and the native
+/// request_start transition verifier.
+pub fn transition_notices(
+    codes: &Codes,
+    request: &BoundRequest,
+    index: usize,
+) -> Result<Vec<OracleNotice>, String> {
+
+    request.validate_codes(codes)
+        .map_err(|e| e.to_string())?;
+
+    let groups = request.groups()
+        .map_err(|e| e.to_string())?;
+
+    if index == 0 {
+
+        return Err(
+            "REQ transition requires a preceding group".into()
+        );
+
+    }
+
+    let group = groups.get(index)
+        .ok_or("REQ transition group out of range")?;
+
+    let carrying = group.carrying
+        .ok_or("REQ transition missing carrying message")?;
+
+    let mut notices = vec![
+        OracleNotice {
+            shape: carrying,
+            leaf_class: 0,
+        }
+    ];
+
+    for kept in &group.kept {
+
+        notices.push(OracleNotice {
+            shape: kept.shape,
+            leaf_class: kept.leaf_class,
+        });
+
+    }
+
+    if let Some(link) =
+        request.request.links.get(index)
+    {
+
+        for m in link.messages.iter()
+            .filter(|m| m.moment == 0)
+        {
+
+            notices.push(OracleNotice {
+                shape: m.shape,
+                leaf_class: m.leaf_class,
+            });
+
+        }
+
+    }
+
+    let mask_rows =
+        1_u64.checked_shl(group.h)
+            .ok_or("REQ transition mask overflow")?;
+
+    notices.push(OracleNotice {
+
+        shape: OracleShape {
+
+            code: None,
+
+            main_rows: 0,
+
+            main_deg: 1,
+
+            mask_rows,
+
+            mask_code: Some(
+                request.request.mask_code
+            ),
+
+            answers: 0,
+
+        },
+
+        leaf_class: 0,
+
+    });
+
+    Ok(notices)
+
+}
+
+/// Build an empty algebraic round record.
+fn transition_round(name: &str) -> Round {
+
+    Round {
+
+        name: name.into(),
+
+        count: 1,
+
+        work: 0,
+
+        message_bytes: 0,
+
+        roots: 0,
+
+        answers: 0,
+
+        draw_e: 0,
+
+        nonzero: 0,
+
+        positions: 0,
+
+        log_n: 0,
+
+        trits: 0,
+
+        rows: 0,
+
+    }
+
+}
+
+/// Construct the LOC round that carries the
+/// answers to a transition SEND.
+///
+/// The answers use the current group's seed;
+/// the sampled positions authenticate the
+/// previous group's commitments.
+pub fn transition_loc(
+    answers: u64,
+    log_n: u32,
+    budget: LocBudget,
+) -> Result<Round, String> {
+
+    if answers == 0
+        || log_n == 0
+        || log_n > 32
+        || budget.positions == 0
+        || budget.work > 64
+    {
+
+        return Err(
+            "invalid REQ transition LOC geometry".into()
+        );
+
+    }
+
+    let domain = 1_u64
+        .checked_shl(log_n)
+        .ok_or("REQ LOC domain overflow")?;
+
+    if budget.positions > domain {
+
+        return Err(
+            "REQ LOC query count exceeds domain".into()
+        );
+
+    }
+
+    let mut round =
+        transition_round("LOC");
+
+    round.message_bytes =
+        mul(answers, 24)?;
+
+    round.answers = answers;
+
+    round.positions =
+        budget.positions;
+
+    round.log_n =
+        u64::from(log_n);
+
+    round.work = budget.work;
+
+    Ok(round)
+
+}
+
+/// Construct one transition from the bound
+/// request shape and an explicit LOC budget.
+///
+/// This does not consume reference SEND or
+/// LOC message geometry.
+pub fn plan_transition(
+    codes: &Codes,
+    request: &BoundRequest,
+    index: usize,
+    budget: LocBudget,
+) -> Result<TransitionPlan, String> {
+
+    let notices = transition_notices(
+        codes,
+        request,
+        index,
+    )?;
+
+    let commitment =
+        plan_send(codes, &notices)?;
+
+    let groups = request.groups()
+        .map_err(|e| e.to_string())?;
+
+    let group = groups.get(index)
+        .ok_or("missing transition group")?;
+
+    let previous_code = codes.base
+        .get(request.request.code as usize)
+        .ok_or("missing preceding group code")?;
+
+    let mut kept_rows = 0_u64;
+
+    let mut old_samples = 0_u64;
+
+    for kept in &group.kept {
+
+        kept_rows = add(
+            kept_rows,
+            kept.shape.main_rows,
+        )?;
+
+        old_samples = add(
+            old_samples,
+            u64::from(kept.shape.answers),
+        )?;
+
+    }
+
+    let carried = carried_rows(
+        budget.positions,
+        kept_rows,
+        old_samples,
+    )?;
+
+    let mut rounds = Vec::new();
+
+    // A segment's newly public scalars
+    // precede its first oracle commitment.
+
+    if let Some(link) =
+        request.request.links.get(index)
+    {
+
+        if link.plain > 0 {
+
+            let mut reply =
+                transition_round("REPLY");
+
+            reply.message_bytes =
+                mul(u64::from(link.plain),24)?;
+
+            rounds.push(reply);
+
+        }
+
+    }
+
+    rounds.push(
+        commitment.rounds[0].clone()
+    );
+
+    // Do not emit commitment.rounds[1]:
+    // the answers are carried in LOC.
+
+    rounds.push(
+        transition_loc(
+            commitment.answers,
+            previous_code.log_n,
+            budget,
+        )?
+    );
+
+    Ok(TransitionPlan {
+
+        group: index,
+
+        current_samples:
+            commitment.answers,
+
+        commitment,
+
+        rounds,
+
+        kept_rows,
+
+        old_samples,
+
+        carried,
+
+    })
+
+}
+
+#[cfg(test)]
+mod transition_tests {
+
+    use super::*;
+
+    #[test]
+    fn loc_carries_current_answers() {
+
+        let r = transition_loc(
+            4,
+            18,
+            LocBudget {
+                positions: 218,
+                work: 20,
+            },
+        ).unwrap();
+
+        assert_eq!(r.name, "LOC");
+
+        assert_eq!(r.message_bytes, 96);
+
+        assert_eq!(r.answers, 4);
+
+        assert_eq!(r.positions, 218);
+
+        assert_eq!(r.log_n, 18);
+
+        assert_eq!(r.work, 20);
+
+    }
+
+    #[test]
+    fn loc_rejects_zero_positions() {
+
+        assert!(
+            transition_loc(
+                1,
+                18,
+                LocBudget {
+                    positions: 0,
+                    work: 20,
+                },
+            ).is_err()
+        );
+
+    }
+
+    #[test]
+    fn loc_rejects_domain_overflow() {
+
+        assert!(
+            transition_loc(
+                1,
+                8,
+                LocBudget {
+                    positions: 257,
+                    work: 20,
+                },
+            ).is_err()
+        );
+
+    }
+
+    #[test]
+    fn loc_rejects_answer_overflow() {
+
+        assert!(
+            transition_loc(
+                u64::MAX,
+                18,
+                LocBudget {
+                    positions: 1,
+                    work: 20,
+                },
+            ).is_err()
+        );
+
+    }
+
+    #[test]
+    fn first_carried_inventory() {
+
+        assert_eq!(
+            carried_rows(218, 4, 2)
+                .unwrap(),
+            1529,
+        );
+
+    }
+
+}
+
+#[cfg(test)]
+mod reply_round_tests {
+
+    use super::*;
+
+    #[test]
+    fn reply_is_single_payload_round() {
+
+        let mut r=transition_round("REPLY");
+
+        r.message_bytes=mul(1,24).unwrap();
+
+        assert_eq!(r.name,"REPLY");
+        assert_eq!(r.count,1);
+        assert_eq!(r.message_bytes,24);
+        assert_eq!(r.draw_e,0);
+        assert_eq!(r.answers,0);
+        assert_eq!(r.roots,0);
+        assert_eq!(r.positions,0);
+
+    }
+
+}
