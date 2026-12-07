@@ -1345,3 +1345,6 @@ pub mod native_first_metadata;
 
 /// Native request packing from public layout.
 pub mod native_request_packing;
+
+/// Native policy-derived LIN geometry.
+pub mod native_lin_geometry;
