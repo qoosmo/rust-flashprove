@@ -1330,3 +1330,6 @@ pub mod native_model_smallness;
 
 /// Native model-specific mathematical planners.
 pub mod native_model_own;
+
+/// Native model closing relation-count geometry.
+pub mod native_model_sigma;
