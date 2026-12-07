@@ -1318,3 +1318,6 @@ pub mod native_req_load;
 
 /// Native initial REQ numerical security sizing.
 pub mod native_req_sizing;
+
+/// Consolidated native REQ frame planner.
+pub mod native_req_frame_plan;
