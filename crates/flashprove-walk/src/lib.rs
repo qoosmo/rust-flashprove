@@ -1354,3 +1354,6 @@ pub mod native_code_inventory;
 
 /// Certified recorded-table sizing.
 pub mod native_recorded_table;
+
+/// Autonomous first-chain parameter generation.
+pub mod native_first_parameters;
