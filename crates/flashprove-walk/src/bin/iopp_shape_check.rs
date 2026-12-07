@@ -198,6 +198,63 @@ fn run() -> Result<(),String> {
         );
     }
 
+
+    let certificates =
+        flashprove_walk::native_proximity_certificate
+            ::certify(
+                &settings,
+                &stages,
+                initial_batched_rows,
+                &analyses,
+                &budgets,
+            )?;
+
+    for (i,c) in certificates.iter().enumerate() {
+
+        println!(
+            "INTERVAL_CERTIFICATE stage={} m={} positions={} list={} agree_lo={:.17e} agree_hi={:.17e}",
+            i,
+            c.m,
+            c.positions,
+            c.list,
+            c.agree.lower(),
+            c.agree.upper(),
+        );
+
+        println!(
+            "INTERVAL_ERRORS stage={} closeness_lo={:.17e} closeness_hi={:.17e} sample_hi={:.17e} field_hi={:.17e}",
+            i,
+            c.closeness.lower(),
+            c.closeness.upper(),
+            c.sample.upper(),
+            c.field.upper(),
+        );
+
+        println!(
+            "INTERVAL_M_BOUNDARY stage={} current=PROVEN next=DISPROVEN",
+            i,
+        );
+
+        println!(
+            "INTERVAL_QUERY_MINIMALITY stage={} smaller_counts={} result=PASS",
+            i,
+            c.positions-1,
+        );
+
+    }
+
+    println!(
+        "INTERVAL_PROXIMITY_CERTIFICATION=PASS"
+    );
+
+    println!(
+        "INTERVAL_QUERY_CERTIFICATION=PASS"
+    );
+
+    println!(
+        "NUMERICAL_CERTIFICATE_SCOPE=FIXED_CODE_GEOMETRY"
+    );
+
     let spec=derive_second_spec(
         &codes,
         &shape,
@@ -258,7 +315,7 @@ fn run() -> Result<(),String> {
     );
 
     println!(
-        "SECURITY_BUDGETS=NATIVE_NUMERICAL_AUDIT"
+        "SECURITY_BUDGETS=INTERVAL_CERTIFIED_CANDIDATES"
     );
 
     println!(

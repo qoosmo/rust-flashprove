@@ -1294,3 +1294,6 @@ pub mod native_security_sizing;
 
 /// Conservative numerical interval primitives.
 pub mod native_interval;
+
+/// Conservative proximity and query certificates.
+pub mod native_proximity_certificate;
