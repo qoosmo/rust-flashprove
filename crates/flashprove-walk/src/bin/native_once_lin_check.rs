@@ -590,6 +590,118 @@ fn run()->Result<(),String> {
     println!("ONCE_NATIVE_STAGES=PASS");
     println!("ONCE_NATIVE_LIN_METADATA=PASS");
 
+    // Optional KEY transcript composition.
+    // All reference files remain outside the constructor.
+    if let Ok(dir)=std::env::var("FP_KEY_FIXED_DIR") {
+        let dir=std::path::Path::new(&dir);
+
+        let read=|name:&str| {
+            std::fs::read(dir.join(name))
+                .map_err(|e|e.to_string())
+        };
+
+        let config:[u8;32]=read("configuration.bin")?
+            .try_into()
+            .map_err(|_|"invalid KEY configuration")?;
+
+        let full_codes_bytes=read("codes.bin")?;
+
+        let full_codes=Codes::parse(
+            &full_codes_bytes
+        ).map_err(|e|e.to_string())?;
+
+        if full_codes.to_bytes()!=full_codes_bytes {
+            return Err("noncanonical KEY codes".into());
+        }
+
+        let full_shape_bytes=read("lin.bin")?;
+
+        if shape.to_bytes()!=full_shape_bytes {
+            return Err(
+                "KEY LIN reconstruction mismatch".into()
+            );
+        }
+
+        if full_codes.base.len()<codes.base.len()
+            ||full_codes.mask.len()<codes.mask.len()
+        {
+            return Err(
+                "KEY code inventory truncated".into()
+            );
+        }
+
+        for (a,b) in codes.base.iter()
+            .zip(&full_codes.base)
+        {
+            if format!("{a:?}")!=format!("{b:?}") {
+                return Err(
+                    "KEY base namespace mismatch".into()
+                );
+            }
+        }
+
+        for (a,b) in codes.mask.iter()
+            .zip(&full_codes.mask)
+        {
+            if format!("{a:?}")!=format!("{b:?}") {
+                return Err(
+                    "KEY mask namespace mismatch".into()
+                );
+            }
+        }
+
+        let shared=flashprove_walk
+            ::native_shared_plan
+            ::shared_parameter_bytes(
+                config,
+                &full_codes,
+                &shape,
+                &settings.shared,
+                &folded,
+                &omega,
+                &full_codes_bytes,
+                &full_shape_bytes,
+            )?;
+
+        let second=flashprove_walk
+            ::native_stage_sizing
+            ::second_bytes_from_sized_test(
+                config,
+                &settings.own,
+                &own,
+            )?;
+
+        let target=std::env::var(
+            "FP_KEY_TRANSCRIPT_OUT"
+        ).map_err(|e|e.to_string())?;
+
+        let target=std::path::Path::new(&target);
+
+        std::fs::write(
+            target.join("key.shared.parameters"),
+            &shared
+        ).map_err(|e|e.to_string())?;
+
+        std::fs::write(
+            target.join("key.second.parameters"),
+            &second
+        ).map_err(|e|e.to_string())?;
+
+        println!(
+            "KEY_NATIVE_SHARED_BYTES={}",
+            shared.len()
+        );
+
+        println!(
+            "KEY_NATIVE_SECOND_BYTES={}",
+            second.len()
+        );
+
+        println!("KEY_SHARED_NATIVE_COMPOSITION=PASS");
+        println!("KEY_SECOND_NATIVE_COMPOSITION=PASS");
+    }
+
+
 
     Ok(())
 }
