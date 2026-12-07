@@ -1285,3 +1285,6 @@ pub mod native_parameters;
 
 /// Structural native IOPP planning.
 pub mod native_iopp_plan;
+
+/// Native shape-to-IOPP structural planning.
+pub mod native_shape_plan;
