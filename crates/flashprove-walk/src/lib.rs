@@ -1360,3 +1360,6 @@ pub mod native_first_parameters;
 
 /// Native model commitment identification.
 pub mod native_model_identity;
+
+/// Structural primitives for weight well-formedness.
+pub mod native_wf_geometry;
