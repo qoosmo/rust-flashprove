@@ -482,3 +482,385 @@ mod tests {
         ).is_err());
     }
 }
+
+/// Independent semantic array declaration.
+/// Dimensions are not recovered from layout blocks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArrayDeclaration {
+    pub name:String,
+    pub rows:u64,
+    pub columns:u64,
+    pub over_extension:bool,
+    pub life:usize,
+}
+
+pub type ArrayInventory=Vec<Vec<Vec<ArrayDeclaration>>>;
+
+fn declaration(
+    name:&str,
+    rows:usize,
+    columns:usize,
+    extension:bool,
+    life:usize,
+)->ArrayDeclaration {
+    ArrayDeclaration {
+        name:name.into(),
+        rows:rows as u64,
+        columns:columns as u64,
+        over_extension:extension,
+        life,
+    }
+}
+
+/// Current supported H821 semantic inventory.
+///
+/// Reuses the algebraic verifier's physical symbol
+/// identities and independently validated dimensions.
+///
+/// The functional-table and range-check constants
+/// are still restricted to the admitted fixture.
+pub fn native_array_inventory(
+    policy:&[u8],
+)->Result<ArrayInventory,String> {
+    use crate::model_physical_req::{
+        G0_SYMBOLS,
+        G1_SYMBOL_IDENTITIES,
+        A0_SYMBOLS,
+        H_SYMBOLS,
+    };
+
+    use crate::native_model_smallness::model_matrix_plan;
+
+    let topology=SegmentTopology::from_policy(policy)?;
+
+    if topology.layer_groups!=2 {
+        return Err(
+            "unsupported array inventory topology".into()
+        );
+    }
+
+    let mut inventory=Vec::new();
+
+    for group in 0..5 {
+        let plan=model_matrix_plan(policy,group)?;
+
+        let mut own=Vec::new();
+
+        match group {
+            0=>{
+                for &(name,rows,columns) in &G0_SYMBOLS {
+                    let life=match name {
+                        "M6"=>1,
+                        "M7"=>2,
+                        _=>0,
+                    };
+
+                    own.push(declaration(
+                        name,
+                        rows.div_ceil(3),
+                        columns,
+                        false,
+                        life,
+                    ));
+                }
+            }
+
+            2=>{
+                for (mu,&(born,name)) in
+                    G1_SYMBOL_IDENTITIES.iter().enumerate()
+                {
+                    if born!=group {
+                        continue;
+                    }
+
+                    let (_,rows,columns)=G0_SYMBOLS[mu];
+
+                    let life=match name {
+                        "M6"=>1,
+                        "M7"=>2,
+                        _=>0,
+                    };
+
+                    own.push(declaration(
+                        name,
+                        rows.div_ceil(3),
+                        columns,
+                        false,
+                        life,
+                    ));
+                }
+            }
+
+            1|3=>{
+                for &(name,born,rows,columns) in &A0_SYMBOLS {
+                    if born!=1 {
+                        continue;
+                    }
+
+                    own.push(declaration(
+                        name,
+                        rows.div_ceil(3),
+                        columns,
+                        false,
+                        0,
+                    ));
+                }
+            }
+
+            4=>{
+                for &(name,born,rows,columns) in &H_SYMBOLS {
+                    if born!=4 {
+                        continue;
+                    }
+
+                    own.push(declaration(
+                        name,
+                        rows.div_ceil(3),
+                        columns,
+                        false,
+                        0,
+                    ));
+                }
+            }
+
+            _=>unreachable!(),
+        }
+
+        // Upstream vf_segments.inc:
+        // declare PK matrices first, then PX.
+        // Retained matrices are PX.
+        own.sort_by_key(|a| {
+            (
+                a.life!=0,
+                a.name.trim_start_matches('M')
+                    .parse::<usize>()
+                    .unwrap_or(usize::MAX),
+            )
+        });
+
+        // Every smallness matrix is either owned
+        // locally or inherited from an earlier link.
+        let inherited=match group {
+            0=>0,
+            2=>G1_SYMBOL_IDENTITIES.iter()
+                .filter(|&&(born,_)|born!=group)
+                .count(),
+            1|3=>A0_SYMBOLS.iter()
+                .filter(|&&(_,born,_,_)|born!=1)
+                .count(),
+            4=>H_SYMBOLS.iter()
+                .filter(|&&(_,born,_,_)|born!=4)
+                .count(),
+            _=>unreachable!(),
+        };
+
+        let expected_owned=plan.matrices.len()
+            .checked_sub(inherited)
+            .ok_or("invalid inherited matrix inventory")?;
+
+        println!(
+            "ARRAY_OWNERSHIP group={} matrices={} inherited={} owned={}",
+            group,
+            plan.matrices.len(),
+            inherited,
+            own.len(),
+        );
+
+        if own.len()!=expected_owned {
+            return Err(format!(
+                "owned array inventory group={group}: {}",
+                own.len(),
+            ));
+        }
+
+        let u3=match group {
+            0|2=>{
+                use flashprove_iop::model_plan::ModelPlan;
+
+                let model=ModelPlan::reference(
+                    policy,group/2,
+                )?;
+
+                model.validate_coverage()?;
+
+                model.order.iter().try_fold(
+                    0_usize,
+                    |total,name| {
+                        let table=model.table(name)?;
+
+                        total.checked_add(
+                            table.len as usize
+                        ).ok_or_else(
+                            ||String::from("U3 inventory overflow")
+                        )
+                    },
+                )?
+            }
+
+            1|3=>34152,
+            4=>11264,
+
+            _=>unreachable!(),
+        };
+
+        let functional=vec![
+            declaration("U3",1,u3,true,0),
+        ];
+
+        let digit_cols=plan.matrix_rows
+            .checked_mul(2)
+            .ok_or("digit columns overflow")?;
+
+        let digits=vec![
+            declaration(
+                "ZZ",
+                plan.tau,
+                digit_cols,
+                false,
+                0,
+            ),
+            declaration(
+                "BZ",
+                32,
+                2048,
+                false,
+                0,
+            ),
+        ];
+
+        inventory.push(vec![
+            own,
+            functional,
+            digits,
+        ]);
+    }
+
+    Ok(inventory)
+}
+
+/// Join independently declared arrays with their
+/// public physical blocks.
+///
+/// Preserve upstream first-appearance ordering.
+pub fn pack_arrays(
+    packed:&PackedRequest,
+    layout:&LayoutLines,
+    declarations:&ArrayInventory,
+)->Result<flashprove_iop::req_layout::ReqLayout,String> {
+    use flashprove_iop::{
+        laid::{LaidBlock,LaidMatrix},
+        req_layout::{ReqArray,ReqLayout},
+    };
+
+    let n=packed.shape.links.len();
+
+    if declarations.len()!=n {
+        return Err(
+            "invalid declaration link count".into()
+        );
+    }
+
+    let mut result=ReqLayout {
+        links:vec![Vec::new();n],
+    };
+
+    let mut assigned=BTreeMap::new();
+
+    let mut expected=0_usize;
+
+    for moments in declarations {
+        if moments.len()!=3 {
+            return Err(
+                "invalid declaration moments".into()
+            );
+        }
+
+        for arrays in moments {
+            expected=expected.checked_add(arrays.len())
+                .ok_or("array count overflow")?;
+        }
+    }
+
+    for b in &layout.blocks {
+        let declared=declarations.get(b.link)
+            .and_then(|m|m.get(b.moment))
+            .and_then(|a|a.get(b.array))
+            .ok_or("block has no semantic array")?;
+
+        let key=(b.link,b.moment,b.array);
+
+        let message=*packed.message_of.get(
+            &(b.link,b.moment,b.group)
+        ).ok_or("block has no oracle message")?;
+
+        let m=&packed.shape.links[b.link]
+            .messages[message];
+
+        if declared.over_extension
+            !=(m.shape.main_deg==3)
+        {
+            return Err(
+                "array field class mismatch".into()
+            );
+        }
+
+        if m.life<declared.life {
+            return Err(
+                "insufficient array lifetime".into()
+            );
+        }
+
+        let index=if let Some(&i)=assigned.get(&key) {
+            i
+        } else {
+            let i=result.links[b.link].len();
+
+            result.links[b.link].push(ReqArray {
+                name:declared.name.clone(),
+                message,
+                matrix:LaidMatrix {
+                    size_i:declared.rows,
+                    size_c:declared.columns,
+                    blocks:Vec::new(),
+                },
+            });
+
+            assigned.insert(key,i);
+
+            i
+        };
+
+        let a=&mut result.links[b.link][index];
+
+        if a.message!=message {
+            return Err(
+                "array spans multiple messages".into()
+            );
+        }
+
+        let block=LaidBlock {
+            first_i:b.first_i,
+            first_c:b.first_c,
+            first_row:b.first_row,
+            first_place:b.first_place,
+            bits_i:b.bits_i,
+            bits_c:b.bits_c,
+            row_bits:b.row_bits,
+            place_bits:b.place_bits,
+            i_is_low:b.i_is_low,
+        };
+
+        block.validate()
+            .map_err(|e|e.to_string())?;
+
+        a.matrix.blocks.push(block);
+    }
+
+    if assigned.len()!=expected {
+        return Err(
+            "incomplete declared-array inventory".into()
+        );
+    }
+
+    Ok(result)
+}

@@ -401,7 +401,7 @@ pub fn append_smallness_zz(
 ///
 /// This is reference-specific until the complete
 /// authenticated segment plan supplies these identities.
-const G0_SYMBOLS: [(&str, usize, usize); 9] = [
+pub(crate) const G0_SYMBOLS: [(&str, usize, usize); 9] = [
     ("M0", 8192, 247),
     ("M1", 8192, 247),
     ("M2", 8192, 247),
@@ -1095,7 +1095,7 @@ mod tests {
 
 /// Logical dimensions of A0's physical arrays.
 /// The qa matrix is inherited from G0.
-const A0_SYMBOLS: [(&str, usize, usize, usize); 5] = [
+pub(crate) const A0_SYMBOLS: [(&str, usize, usize, usize); 5] = [
     ("M0", 1, 2048, 120),
     ("M1", 1, 4096, 4),
     ("M2", 1, 8192, 32),
@@ -1338,7 +1338,7 @@ pub fn assemble_a0(a: &crate::attention_batch::A0Batch) -> Result<ReqEquation, &
     Ok(eq)
 }
 
-fn a0_shape(born: usize, array: &str) -> Result<(usize, usize), &'static str> {
+pub(crate) fn a0_shape(born: usize, array: &str) -> Result<(usize, usize), &'static str> {
     match (born, array) {
         (1, "U3") => Ok((1, 34152)),
         (1, "ZZ") => Ok((128, 61440)),
@@ -1596,7 +1596,7 @@ mod a0_physical_tests {
 ///
 /// The inherited xbI is G0's xbO, namely M7.
 /// Its original commitment identity must survive CS.
-const G1_SYMBOL_IDENTITIES: [(usize, &str); 9] = [
+pub(crate) const G1_SYMBOL_IDENTITIES: [(usize, &str); 9] = [
     (2, "M0"),
     (2, "M1"),
     (2, "M2"),
@@ -1608,7 +1608,7 @@ const G1_SYMBOL_IDENTITIES: [(usize, &str); 9] = [
     (0, "M7"),
 ];
 
-fn g1_shape(born: usize, array: &str) -> Result<(usize, usize), &'static str> {
+pub(crate) fn g1_shape(born: usize, array: &str) -> Result<(usize, usize), &'static str> {
     match (born, array) {
         (2, "U3") => Ok((1, 166688)),
         (2, "ZZ") => Ok((128, 131072)),
@@ -1934,7 +1934,7 @@ mod a1_origin_tests {
 
 // H: four new matrices and one inherited
 // G1 residual-stream matrix.
-const H_SYMBOLS: [(&str, usize, usize, usize); 5] = [
+pub(crate) const H_SYMBOLS: [(&str, usize, usize, usize); 5] = [
     ("M0", 4, 16384, 20),
     ("M1", 4, 4096, 16),
     ("M2", 4, 4096, 2),
@@ -2092,7 +2092,7 @@ pub fn assemble_head(a: &crate::head_lookup::HeadBatch) -> Result<ReqEquation, &
     Ok(eq)
 }
 
-fn head_shape(born: usize, array: &str) -> Result<(usize, usize), &'static str> {
+pub(crate) fn head_shape(born: usize, array: &str) -> Result<(usize, usize), &'static str> {
     match (born, array) {
         (4, "U3") => Ok((1, 11264)),
         (4, "ZZ") => Ok((128, 81920)),
