@@ -1342,3 +1342,6 @@ pub mod native_first_composition;
 
 /// Native first-chain header and metadata.
 pub mod native_first_metadata;
+
+/// Native request packing from public layout.
+pub mod native_request_packing;
