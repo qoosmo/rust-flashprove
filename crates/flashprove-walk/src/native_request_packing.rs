@@ -864,3 +864,231 @@ pub fn pack_arrays(
 
     Ok(result)
 }
+
+/// Explicit external code-allocation seam.
+///
+/// The complete LIN constructor will derive these
+/// identifiers and the initial rider's dimensions.
+#[derive(Debug, Clone, Copy)]
+pub struct RequestCodeAllocation {
+    pub first_main:u32,
+    pub first_mask:u32,
+    pub rider_mask:u32,
+    pub rider_rows:u64,
+    pub rider_class:u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalStagePolicy {
+    pub k:u32,
+    pub h:u32,
+    pub main_log_n:u32,
+    pub mask_log_n:u32,
+}
+
+/// Parse the supported terminal REQ stage policy.
+///
+/// First stage: h, main_log_n, mask_log_n.
+/// Subsequent stages: k, h, main_log_n, mask_log_n.
+///
+/// The first k is supplied by the reduction
+/// geometry of the initial terminal stage.
+pub fn terminal_stage_policy(
+    policy:&[u8],
+)->Result<Vec<TerminalStagePolicy>,String> {
+    let text=std::str::from_utf8(policy)
+        .map_err(|e|e.to_string())?;
+
+    let lines:Vec<Vec<&str>>=text.lines()
+        .map(|line| {
+            line.split('#')
+                .next().unwrap_or("")
+                .split_whitespace()
+                .collect()
+        })
+        .filter(|w: &Vec<&str>| {
+            w.len()>=2
+                && w[0]=="stages"
+                && w[1]=="link"
+        })
+        .collect();
+
+    if lines.len()!=1 {
+        return Err(
+            "missing or duplicate link stages".into()
+        );
+    }
+
+    let w=&lines[0];
+
+    if w.len()<3 {
+        return Err(
+            "missing link stage count".into()
+        );
+    }
+
+    let n=w[2].parse::<usize>()
+        .map_err(|e|e.to_string())?;
+
+    if n==0 || n>16
+        || w.len()!=3+3+4*(n-1)
+    {
+        return Err(
+            "invalid link stage policy length".into()
+        );
+    }
+
+    let number=|i:usize|->Result<u32,String> {
+        w[i].parse::<u32>()
+            .map_err(|e|e.to_string())
+    };
+
+    let first_h=number(3)?;
+
+    // Supported REQ terminal reduction convention:
+    // first extension-variable count plus one
+    // retained main variable.
+    //
+    // This is a profile restriction, not yet a
+    // general stage-geometry derivation.
+    let first_k=first_h.checked_add(1)
+        .ok_or("terminal geometry overflow")?;
+
+    let mut result=vec![
+        TerminalStagePolicy {
+            k:first_k,
+            h:first_h,
+            main_log_n:number(4)?,
+            mask_log_n:number(5)?,
+        },
+    ];
+
+    let mut at=6;
+
+    for _ in 1..n {
+        result.push(TerminalStagePolicy {
+            k:number(at)?,
+            h:number(at+1)?,
+            main_log_n:number(at+2)?,
+            mask_log_n:number(at+3)?,
+        });
+
+        at+=4;
+    }
+
+    for (i,s) in result.iter().enumerate() {
+        if s.h>s.k
+            || s.k>=32
+            || s.main_log_n>=48
+            || s.mask_log_n>s.main_log_n
+            || (s.k==0)!=(i+1==result.len())
+        {
+            return Err(
+                "invalid terminal stage geometry".into()
+            );
+        }
+    }
+
+    Ok(result)
+}
+
+/// Construct the complete bound request.
+///
+/// Reference request bytes are not accepted.
+///
+/// Rider allocation and the supported masks_ride
+/// convention remain explicit profile assumptions.
+pub fn native_bound_request(
+    policy:&[u8],
+    layout:&LayoutLines,
+    allocation:RequestCodeAllocation,
+    answers:u32,
+)->Result<
+    flashprove_iop::req_bound::BoundRequest,
+    String
+> {
+    use flashprove_iop::{
+        req_bound::{BoundRequest,Rider},
+        shapes::IoppStage,
+    };
+
+    let topology=SegmentTopology::from_policy(
+        policy
+    )?;
+
+    let packed=pack_messages(
+        &topology,
+        layout,
+        allocation.first_main,
+        allocation.first_mask,
+        answers,
+    )?;
+
+    let groups=flashprove_iop::req::groups(
+        &packed.shape
+    ).map_err(|e|e.to_string())?;
+
+    let final_group=groups.last()
+        .ok_or("missing final REQ group")?;
+
+    let mut last=vec![
+        IoppStage {
+            code:allocation.first_main,
+            mask_code:allocation.first_mask,
+            k:final_group.k,
+            h:final_group.h,
+        },
+    ];
+
+    let stages=terminal_stage_policy(policy)?;
+
+    for (i,s) in stages.iter().enumerate() {
+        let offset=u32::try_from(i+1)
+            .map_err(|_|"stage index overflow")?;
+
+        last.push(IoppStage {
+            code:allocation.first_main
+                .checked_add(offset)
+                .ok_or("main code index overflow")?,
+            mask_code:allocation.first_mask
+                .checked_add(offset)
+                .ok_or("mask code index overflow")?,
+            k:s.k,
+            h:s.h,
+        });
+    }
+
+    if allocation.rider_rows==0
+        || allocation.rider_rows>(1<<20)
+    {
+        return Err(
+            "invalid initial rider allocation".into()
+        );
+    }
+
+    let riders=vec![
+        Rider {
+            shape:OracleShape {
+                code:None,
+                main_rows:0,
+                main_deg:1,
+                mask_rows:allocation.rider_rows,
+                mask_code:Some(allocation.rider_mask),
+                answers,
+            },
+            leaf_class:allocation.rider_class,
+        },
+    ];
+
+    let result=BoundRequest {
+        request:packed.shape,
+        riders,
+        last,
+        masks_ride:true,
+    };
+
+    result.validate()
+        .map_err(|e|e.to_string())?;
+
+    Ok(result)
+}
