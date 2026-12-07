@@ -689,3 +689,198 @@ mod tests {
         );
     }
 }
+
+/// Parse the structural choices of the
+/// terminal REQ stages from policy.
+///
+/// The bound request supplies code identifiers.
+/// All folding dimensions and code lengths
+/// originate from policy, not reference codes.
+///
+/// Message lengths and random tails are
+/// derived later by the numerical solver.
+pub fn subsequent_choices(
+    policy: &str,
+    request: &BoundRequest,
+) -> Result<
+    Vec<crate::native_stage_sizing::StageChoice>,
+    String
+> {
+
+    use crate::native_stage_sizing::StageChoice;
+
+    let rows: Vec<Vec<&str>> =
+        policy.lines()
+            .map(|l| {
+                l.split('#')
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .collect()
+            })
+            .filter(|l: &Vec<&str>| {
+                l.len() >= 2
+                    && l[0] == "stages"
+                    && l[1] == "link"
+            })
+            .collect();
+
+    if rows.len() != 1 {
+        return Err(
+            "missing or duplicate link stages policy"
+                .into()
+        );
+    }
+
+    let fields = &rows[0][2..];
+
+    if fields.is_empty()
+        || fields.len() % 4 != 0
+        || fields.len() > 256
+    {
+        return Err(
+            "invalid link stages policy length"
+                .into()
+        );
+    }
+
+    let n = fields.len() / 4;
+
+    if request.last.len() != n + 1 {
+        return Err(
+            "policy/bound stage inventory mismatch"
+                .into()
+        );
+    }
+
+    let mut choices = Vec::new();
+
+    for (i, part) in fields.chunks_exact(4)
+        .enumerate()
+    {
+        let number = |j: usize|
+            -> Result<u32, String>
+        {
+            part[j].parse()
+                .map_err(|_| {
+                    format!(
+                        "invalid link stage {i} field {j}"
+                    )
+                })
+        };
+
+        let k = number(0)?;
+        let h = number(1)?;
+
+        let main_log_n = number(2)?;
+        let mask_log_n = number(3)?;
+
+        let last = i + 1 == n;
+
+        if k > 32
+            || h > k
+            || main_log_n > 32
+            || mask_log_n > main_log_n
+            || last != (k == 0)
+        {
+            return Err(format!(
+                "invalid link stage geometry {i}"
+            ));
+        }
+
+        let bound = request.last[i + 1];
+
+        if k != bound.k || h != bound.h {
+            return Err(format!(
+                "policy/bound folding mismatch at stage {}",
+                i + 1
+            ));
+        }
+
+        choices.push(StageChoice {
+            stage: IoppStage {
+                code: bound.code,
+                mask_code: bound.mask_code,
+                k,
+                h,
+            },
+            main_log_n,
+            mask_log_n,
+        });
+    }
+
+    Ok(choices)
+}
+
+/// Solve the complete terminal REQ test.
+///
+/// Initial codes and Johnson m are inherited
+/// from the independently solved multislot
+/// request group, as in upstream derive().
+///
+/// Subsequent stages use single-slot geometry.
+pub fn solve_terminal_test(
+    policy: &str,
+    request: &BoundRequest,
+    input: &ReqSizingInput,
+    solved: &ReqSizingResult,
+) -> Result<
+    crate::native_stage_sizing::SizedTest,
+    String
+> {
+
+    use crate::native_stage_sizing::solve_test;
+
+    request.validate()
+        .map_err(|e| e.to_string())?;
+
+    if !request.masks_ride {
+        return Err(
+            "unsupported terminal REQ mask topology"
+                .into()
+        );
+    }
+
+    certify(
+        input,
+        &solved.geometry,
+        solved.positions,
+        solved.m,
+    )?;
+
+    let groups = request.groups()
+        .map_err(|e| e.to_string())?;
+
+    let last_group = groups.last()
+        .ok_or("missing terminal REQ group")?;
+
+    if last_group.k == 0
+        || last_group.h != 0
+    {
+        return Err(
+            "unsupported terminal initial fold geometry"
+                .into()
+        );
+    }
+
+    let mut initial = solved.geometry;
+
+    // d.last = d.link;
+    // d.last.group.k = f.last_rows_log;
+    // d.last.group.slots = 1;
+    // d.last.group.main.over_E = true;
+
+    initial.stage.k = last_group.k;
+    initial.stage.h = last_group.h;
+
+    let choices =
+        subsequent_choices(policy, request)?;
+
+    solve_test(
+        &input.settings,
+        initial,
+        solved.positions,
+        solved.m,
+        &choices,
+    )
+}
