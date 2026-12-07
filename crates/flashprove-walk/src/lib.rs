@@ -1315,3 +1315,6 @@ pub mod native_req_plan;
 
 /// Native REQ structural sizing load.
 pub mod native_req_load;
+
+/// Native initial REQ numerical security sizing.
+pub mod native_req_sizing;
