@@ -643,3 +643,90 @@ mod tests {
         );
     }
 }
+
+/// Generate the physical lookup plan from
+/// an independently constructed model forest.
+///
+/// The caller remains responsible for the
+/// forest's semantic and configuration binding.
+pub fn plan_forest(
+    forest: &flashprove_iop::lookup_forest::Forest,
+    saved: bool,
+) -> Result<LookupPlan, String> {
+
+    let calls = forest.iota.len();
+
+    if calls == 0 || calls > 16 {
+        return Err(
+            "invalid model forest call count".into()
+        );
+    }
+
+    forest.validate_padding()
+        .map_err(|e| e.to_string())?;
+
+    let spec = LookupSpec::forest(
+        forest.key_variables(),
+        forest.table_variables(),
+        calls > 1,
+    );
+
+    plan_lookup(&spec, saved)
+}
+
+/// Native geometry for all initial lookup
+/// forests in the currently supported model.
+///
+/// The current policy uses the same public
+/// feed-forward lookup geometry in both
+/// ordinary layer groups.
+///
+/// No proof or reference parameter records
+/// enter this function.
+pub fn initial_model_forest(
+    policy: &[u8],
+    scales: &[u8],
+    group: usize,
+    groups: usize,
+    token: u32,
+    vocabulary: u32,
+) -> Result<
+    flashprove_iop::lookup_forest::Forest,
+    String,
+> {
+
+    if groups < 3
+        || groups % 2 == 0
+        || group >= groups
+    {
+        return Err(
+            "unsupported model segment topology".into()
+        );
+    }
+
+    if group + 1 == groups {
+
+        return Ok(
+            crate::head_lookup::reconstruct(
+                policy,
+                token,
+                vocabulary,
+            )?.forest
+        );
+    }
+
+    if group % 2 == 0 {
+
+        return crate::lookup_public::reconstruct(
+            policy
+        );
+    }
+
+    Ok(
+        crate::attention_lookup::reconstruct(
+            policy,
+            scales,
+            group / 2,
+        )?.forest
+    )
+}
