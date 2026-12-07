@@ -1299,3 +1299,271 @@ mod closing_plan_tests {
         );
     }
 }
+
+/// Terminal REQ IOPP planning.
+///
+/// Code dimensions are obtained from the bound
+/// request shape and code inventory.
+///
+/// Query budgets remain explicit inputs:
+/// independent numerical REQ sizing is pending.
+#[derive(Debug, Clone)]
+pub struct TerminalReqPlan {
+
+    pub initial_rows: u64,
+
+    pub carried_rows: u64,
+
+    pub sample_rows: u64,
+
+    pub geometries:
+        Vec<crate::native_shape_plan::StageGeometry>,
+
+    pub budgets: Vec<LocBudget>,
+
+    pub rounds: Vec<Round>,
+}
+
+/// Generate the final REQ proximity test.
+///
+/// Scope:
+/// single-slot IOPP, one sample family,
+/// masks ride, saved coefficients,
+/// initial fresh mask already committed.
+pub fn plan_terminal_req(
+    codes: &Codes,
+    request: &BoundRequest,
+    preceding_loc: LocBudget,
+    budgets: &[LocBudget],
+) -> Result<TerminalReqPlan, String> {
+
+    use crate::native_iopp_plan::{
+        BaseStage,
+        FoldStage,
+        IoppPlanSpec,
+        Planner,
+    };
+
+    use crate::native_shape_plan::{
+        StageGeometry,
+        QueryBudget,
+        check_transition,
+    };
+
+    request.validate_codes(codes)
+        .map_err(|e| e.to_string())?;
+
+    if !request.masks_ride {
+
+        return Err(
+            "terminal REQ requires masks-ride topology"
+                .into()
+        );
+
+    }
+
+    let samples =
+        u64::from(request.request.answers);
+
+    if samples == 0 {
+
+        return Err(
+            "terminal REQ has no samples".into()
+        );
+
+    }
+
+    let n = request.last.len();
+
+    if n < 2 || n != budgets.len() {
+
+        return Err(
+            "terminal REQ stage budget inventory mismatch"
+                .into()
+        );
+
+    }
+
+    let final_group =
+        request.request.links.len();
+
+    let transition = plan_transition(
+        codes,
+        request,
+        final_group,
+        preceding_loc,
+    )?;
+
+    if transition.kept_rows != 0
+        || transition.old_samples != 0
+    {
+
+        return Err(
+            "terminal REQ retains unexpected rows".into()
+        );
+
+    }
+
+    let initial_rows = add(
+        transition.carried,
+        transition.current_samples,
+    )?;
+
+    let geometries = request.last.iter()
+        .map(|stage| {
+
+            StageGeometry::from_stage(
+                codes,
+                *stage,
+            )
+
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    for (i, g) in geometries.iter()
+        .enumerate()
+    {
+
+        let budget = budgets[i];
+
+        g.check_budget(
+            QueryBudget {
+
+                positions: budget.positions,
+
+                work: budget.work,
+
+            }
+        )?;
+
+        let terminal = i + 1 == n;
+
+        if terminal != (g.stage.k == 0) {
+
+            return Err(
+                "invalid terminal REQ fold placement"
+                    .into()
+            );
+
+        }
+
+        if i > 0 {
+
+            check_transition(
+                &geometries[i - 1],
+                g,
+                samples,
+            )?;
+
+        }
+
+    }
+
+    let mut folds = Vec::new();
+
+    for i in 0..n - 1 {
+
+        let current = &geometries[i];
+
+        let next = &geometries[i + 1];
+
+        let budget = budgets[i];
+
+        folds.push(FoldStage {
+
+            k: current.stage.k,
+
+            h: current.stage.h,
+
+            fresh_mask_roots: 0,
+
+            next_cube_bits:
+                next.cube_bits()?,
+
+            switch_roots: 1,
+
+            switch_answers: samples,
+
+            switched_symbols: 3,
+
+            carried_rows: 1,
+
+            positions:
+                budget.positions,
+
+            log_n:
+                current.main.log_n,
+
+            work: budget.work,
+
+        });
+
+    }
+
+    let terminal =
+        geometries.last()
+            .ok_or("missing terminal code")?;
+
+    let final_budget =
+        budgets.last()
+            .ok_or("missing terminal query budget")?;
+
+    terminal.base_elements()?;
+
+    let spec = IoppPlanSpec {
+
+        initial_rows,
+
+        samples,
+
+        folds,
+
+        base: BaseStage {
+
+            fresh_mask_roots: 0,
+
+            main_ell: terminal.main.ell,
+
+            mask_ell: terminal.mask.ell,
+
+            main_tail: terminal.main.r,
+
+            mask_tail: terminal.mask.r,
+
+            positions:
+                final_budget.positions,
+
+            log_n:
+                terminal.main.log_n,
+
+            work:
+                final_budget.work,
+
+        },
+
+    };
+
+    let mut planner = Planner::new();
+
+    planner.iopp(&spec)?;
+
+    Ok(TerminalReqPlan {
+
+        initial_rows,
+
+        carried_rows:
+            transition.carried,
+
+        sample_rows:
+            transition.current_samples,
+
+        geometries,
+
+        budgets:
+            budgets.to_vec(),
+
+        rounds:
+            planner.into_rounds(),
+
+    })
+}
