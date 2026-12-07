@@ -1351,3 +1351,6 @@ pub mod native_lin_geometry;
 
 /// Native canonical code inventory.
 pub mod native_code_inventory;
+
+/// Certified recorded-table sizing.
+pub mod native_recorded_table;

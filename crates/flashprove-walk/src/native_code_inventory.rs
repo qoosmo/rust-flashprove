@@ -740,3 +740,19 @@ pub fn native_lin_shape(
 
     Ok(shape)
 }
+
+/// Policy-derived code inventory.
+///
+/// The recorded-table column count is computed
+/// internally, never supplied by the caller.
+pub fn construct_from_policy(
+    policy:&[u8],
+    layout:&[u8],
+)->Result<NativeCodeInventory,String> {
+    let table=
+        crate::native_recorded_table::derive(
+            policy
+        )?;
+
+    construct(policy,layout,table.columns)
+}
