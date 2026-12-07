@@ -2447,7 +2447,7 @@ fn run_audit_core(
 
         println!("A1_LIVE_FOLD_NATIVE=PASS");
 
-        if let Some(path) = compare.get("--reply") {
+        if compare.contains_key("--reply") {
             let client_reply = reply_bytes.clone().ok_or_else(|| "missing reply bytes".to_string())?;
 
             let before = a1_fold.single.target;

@@ -909,7 +909,26 @@ pub fn walk_proof(proof: &[u8], i: &ProofInputs<'_>) -> Result<ProofWalk, WalkEr
             )));
         }
     }
-    let s3 = parse_items(i.shared.statement)?;
+    let native_shared_statement =
+        crate::native_statement::derive_shared(
+            &table_item,
+            &broot,
+        ).map_err(WalkError::Linkage)?;
+
+    if native_shared_statement.as_slice()
+        != i.shared.statement
+    {
+        return Err(WalkError::Linkage(
+            "shared statement differs from native derivation".into()
+        ));
+    }
+
+    println!(
+        "NATIVE_SHARED_STATEMENT_BYTE_EQUALITY=PASS"
+    );
+
+    let s3 = parse_items(&native_shared_statement)?;
+
     if names(&s3) != ["table", "the binding tree's root"] {
         return Err(WalkError::Linkage(format!(
             "shared chain statement: {:?}",
@@ -935,7 +954,7 @@ pub fn walk_proof(proof: &[u8], i: &ProofInputs<'_>) -> Result<ProofWalk, WalkEr
             label: LABEL_PROOF_SHARED_CHAIN,
             plan: &p3,
             parameters_digest: pd3,
-            statement: i.shared.statement,
+            statement: &native_shared_statement,
             configuration,
             schedule: i.schedule,
             given_salt: Some(broot),
@@ -953,7 +972,26 @@ pub fn walk_proof(proof: &[u8], i: &ProofInputs<'_>) -> Result<ProofWalk, WalkEr
             "second chain parameters: exactly the configuration".into(),
         ));
     }
-    let s4 = parse_items(i.second.statement)?;
+    let native_second_statement =
+        crate::native_statement::derive_second(
+            &seal1,
+            &seal3,
+        ).map_err(WalkError::Linkage)?;
+
+    if native_second_statement.as_slice()
+        != i.second.statement
+    {
+        return Err(WalkError::Linkage(
+            "second statement differs from native derivation".into()
+        ));
+    }
+
+    println!(
+        "NATIVE_SECOND_STATEMENT_BYTE_EQUALITY=PASS"
+    );
+
+    let s4 = parse_items(&native_second_statement)?;
+
     if names(&s4) != [SEAL_ITEM, SEAL_ITEM] || s4[0].value != seal1 || s4[1].value != seal3 {
         return Err(WalkError::Linkage(
             "second chain statement: exactly the first chain's seal, then the shared chain's"
@@ -969,7 +1007,7 @@ pub fn walk_proof(proof: &[u8], i: &ProofInputs<'_>) -> Result<ProofWalk, WalkEr
             label: LABEL_PROOF_SECOND_CHAIN,
             plan: &p4,
             parameters_digest: pd4,
-            statement: i.second.statement,
+            statement: &native_second_statement,
             configuration,
             schedule: i.schedule,
             given_salt: None,
@@ -1225,3 +1263,5 @@ pub mod head_lookup;
 /// Diagnostic native request verification.
 /// Does not constitute full production acceptance.
 pub mod request_audit;
+
+pub mod native_statement;
