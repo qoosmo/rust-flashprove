@@ -143,6 +143,28 @@ fn run()->Result<(),String> {
             one.digit_linear,
         );
 
+        if group==0 || group==2 || group==4 {
+            use flashprove_walk::native_model_sigma::{
+                native_layer_reads,
+                native_head_reads,
+            };
+
+            let reads = if group==4 {
+                native_head_reads(&plan)?
+            } else {
+                native_layer_reads(&policy,group/2)?
+            };
+
+            let result=derive_sigma(
+                &plan,lid,own,reads,
+            )?;
+
+            println!(
+                "MODEL_SIGMA_NATIVE group={} reads={} total={} breakdown={:?}",
+                group,reads,result.total,result,
+            );
+        }
+
         if group==1 || group==3 {
             // Matrix order: as, ah, ao, bA, qa.
             // ah has 4096 rows and T=64.
@@ -163,7 +185,7 @@ fn run()->Result<(),String> {
             )?;
 
             println!(
-                "ATTENTION_SIGMA_NATIVE group={} reads={} total={} breakdown={:?}",
+                "MODEL_SIGMA_NATIVE group={} reads={} total={} breakdown={:?}",
                 group,reads,result.total,result,
             );
         }

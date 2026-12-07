@@ -349,3 +349,121 @@ mod ledger_regression {
         );
     }
 }
+
+/// Count ordinary-layer functional reads using the
+/// same table geometry as the algebraic verifier.
+pub fn native_layer_reads(
+    policy: &[u8],
+    group: usize,
+) -> Result<usize, String> {
+    use flashprove_iop::model_plan::ModelPlan;
+
+    let model = ModelPlan::reference(policy, group)?;
+
+    model.validate_coverage()?;
+
+    crate::model_smallness_claims::functional_read_count(
+        &model,
+    )
+}
+
+/// Count head functional reads from the existing
+/// native allocation, not from transcript counts.
+pub fn native_head_reads(
+    plan: &Plan,
+) -> Result<usize, String> {
+    let tables = crate::head_lookup::head_allocation(plan)?;
+
+    tables.iter().try_fold(
+        0_usize,
+        |total, table| {
+            total.checked_add(table.segments)
+                .ok_or_else(
+                    || "head functional read overflow".into()
+                )
+        },
+    )
+}
+
+/// Validate the exact physical relation count.
+pub fn validate_sigma_count(
+    native: &SigmaBreakdown,
+    declared: u64,
+) -> Result<(), String> {
+    if native.total != declared {
+        return Err(format!(
+            "sigma relation mismatch: native={} declared={declared}",
+            native.total,
+        ));
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod count_regression {
+    use super::*;
+    use flashprove_iop::smallness::Matrix;
+
+    #[test]
+    fn relation_count_mutations_rejected() {
+        let plan = Plan::new(
+            vec![Matrix {
+                rows:65536,
+                columns:20,
+            }],
+            128,
+        ).unwrap();
+
+        let result = derive_sigma(
+            &plan,24,100,20,
+        ).unwrap();
+
+        assert!(
+            validate_sigma_count(
+                &result,result.total
+            ).is_ok()
+        );
+
+        for delta in [1_u64,128,129] {
+            assert!(
+                validate_sigma_count(
+                    &result,result.total+delta
+                ).is_err()
+            );
+
+            assert!(
+                validate_sigma_count(
+                    &result,result.total-delta
+                ).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn omitted_functional_read_changes_both_inventories() {
+        let plan = Plan::new(
+            vec![Matrix {
+                rows:65536,
+                columns:20,
+            }],
+            128,
+        ).unwrap();
+
+        let a=derive_sigma(
+            &plan,24,100,20,
+        ).unwrap();
+
+        let b=derive_sigma(
+            &plan,24,100,19,
+        ).unwrap();
+
+        assert_eq!(a.total-b.total,129);
+        assert_eq!(
+            a.smallness_linear-b.smallness_linear,1
+        );
+        assert_eq!(
+            a.read_equations-b.read_equations,128
+        );
+    }
+}

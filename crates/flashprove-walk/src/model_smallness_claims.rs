@@ -35,14 +35,12 @@ pub struct ClaimPlan {
     pub total: usize,
 }
 
-impl ClaimPlan {
-    pub fn reference(
-        model: &ModelPlan,
-        small: &SmallnessState,
-        forest: &DigitForest,
-    ) -> Result<Self, String> {
-        let has_embedding = model.table("xbI@Z_E").is_ok();
 
+/// Pure functional-read count from native evaluation
+/// table geometry. No proof or transcript is required.
+pub fn functional_read_count(
+    model: &ModelPlan,
+) -> Result<usize, String> {
         let mut reads = 0_usize;
 
         // Each table's length divided by the
@@ -75,13 +73,25 @@ impl ClaimPlan {
 
             let n = (table.len / k) as usize;
 
-            reads += n;
+            reads = reads.checked_add(n)
+                .ok_or("SMALLNESS_CLAIMS: read overflow")?;
 
-            println!(
-                "MODEL_SMALLNESS_READ_PLAN name={} entries={} columns={} reads={}",
-                name, table.len, k, n
-            );
+
         }
+
+
+    Ok(reads)
+}
+
+impl ClaimPlan {
+    pub fn reference(
+        model: &ModelPlan,
+        small: &SmallnessState,
+        forest: &DigitForest,
+    ) -> Result<Self, String> {
+        let has_embedding = model.table("xbI@Z_E").is_ok();
+
+        let reads = functional_read_count(model)?;
 
         // vf_layers_plan.inc, lin:
         //

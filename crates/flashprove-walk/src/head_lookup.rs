@@ -1322,7 +1322,7 @@ pub struct HeadSmallness {
     pub smallness: crate::model_smallness::SmallnessState,
 }
 
-fn head_allocation(plan: &flashprove_iop::smallness::Plan) -> Result<Vec<HeadTable>, String> {
+pub(crate) fn head_allocation(plan: &flashprove_iop::smallness::Plan) -> Result<Vec<HeadTable>, String> {
     if plan.matrices.len() != 5 {
         return Err("H ALLOC: matrix inventory".into());
     }
