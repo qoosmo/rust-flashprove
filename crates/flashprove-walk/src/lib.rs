@@ -1366,3 +1366,6 @@ pub mod native_wf_geometry;
 
 /// Native WF partition and multiplicity geometry.
 pub mod native_wf_partition;
+
+/// Native model WF declarations.
+pub mod native_wf_model;

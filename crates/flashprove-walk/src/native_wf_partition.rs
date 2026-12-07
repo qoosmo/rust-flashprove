@@ -432,15 +432,23 @@ pub fn mask_rows(
     ell:u64,
     samples:u64,
 )->Result<u64,String> {
-    if entries==0 ||samples==0 ||ell<=samples {
-        return Err(
-            "invalid WF mask capacity".into()
-        );
+    if ell==0 || ell<samples {
+        return Err("invalid mask capacity".into());
     }
 
-    let total=add(entries,samples)?;
+    let per_row=(ell-samples)
+        .checked_add(1)
+        .ok_or("capacity overflow")?;
 
-    Ok(1+(total-1)/ell)
+    let rows=(entries/per_row)
+        .checked_add(1)
+        .ok_or("row overflow")?;
+
+    if rows>4096 {
+        return Err("mask row limit exceeded".into());
+    }
+
+    Ok(rows)
 }
 
 #[cfg(test)]
@@ -626,7 +634,46 @@ mod tests {
         );
 
         assert!(
-            mask_rows(1,1,1).is_err()
+            mask_rows(1,1,2).is_err()
         );
+    }
+}
+
+
+#[cfg(test)]
+mod exact_capacity_tests {
+    use super::*;
+
+    #[test]
+    fn multiple_samples() {
+        assert_eq!(mask_rows(253,256,3).unwrap(),1);
+        assert_eq!(mask_rows(254,256,3).unwrap(),2);
+        assert_eq!(mask_rows(507,256,3).unwrap(),2);
+        assert_eq!(mask_rows(508,256,3).unwrap(),3);
+    }
+
+    #[test]
+    fn row_limit() {
+        assert_eq!(mask_rows(4095,1,1).unwrap(),4096);
+        assert!(mask_rows(4096,1,1).is_err());
+    }
+
+    #[test]
+    fn capacity_differential() {
+        for ell in 1_u64..=32 {
+            for samples in 0..=ell {
+                for a in 0_u64..=128 {
+                    let expected=(1_u64..=4096)
+                        .find(|&r| {
+                            r*(ell-samples)+r-1>=a
+                        });
+
+                    assert_eq!(
+                        mask_rows(a,ell,samples).ok(),
+                        expected
+                    );
+                }
+            }
+        }
     }
 }
