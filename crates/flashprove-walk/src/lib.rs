@@ -1357,3 +1357,6 @@ pub mod native_recorded_table;
 
 /// Autonomous first-chain parameter generation.
 pub mod native_first_parameters;
+
+/// Native model commitment identification.
+pub mod native_model_identity;

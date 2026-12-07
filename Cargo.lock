@@ -85,6 +85,7 @@ name = "flashprove-walk"
 version = "0.1.0"
 dependencies = [
  "flashprove-field",
+ "flashprove-format",
  "flashprove-iop",
  "flashprove-merkle",
  "flashprove-transcript",
