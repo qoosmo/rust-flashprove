@@ -1282,3 +1282,6 @@ pub mod native_statement;
 
 /// Canonical native protocol parameter serialization.
 pub mod native_parameters;
+
+/// Structural native IOPP planning.
+pub mod native_iopp_plan;
