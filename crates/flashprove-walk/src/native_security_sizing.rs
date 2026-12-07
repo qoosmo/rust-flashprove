@@ -1101,3 +1101,51 @@ mod integration_tests {
         );
     }
 }
+
+/// Exact own-request LIN BAT relation count.
+/// Reference: lin_sized() and lin_plan_second(),
+/// blocks/frame/lin_frame.h.
+pub fn own_lin_batched_rows(
+    samples: u64,
+) -> Result<u64, String> {
+    if samples == 0 {
+        return Err("missing LIN samples".into());
+    }
+
+    samples.checked_mul(3)
+        .and_then(|n| n.checked_add(2))
+        .ok_or_else(|| {
+            "LIN relation count overflow".into()
+        })
+}
+
+#[cfg(test)]
+mod lin_load_tests {
+    use super::*;
+
+    #[test]
+    fn own_lin_relation_formula() {
+        assert_eq!(
+            own_lin_batched_rows(1).unwrap(),5
+        );
+
+        assert_eq!(
+            own_lin_batched_rows(2).unwrap(),8
+        );
+
+        assert_eq!(
+            own_lin_batched_rows(4).unwrap(),14
+        );
+    }
+
+    #[test]
+    fn invalid_own_lin_load() {
+        assert!(
+            own_lin_batched_rows(0).is_err()
+        );
+
+        assert!(
+            own_lin_batched_rows(u64::MAX).is_err()
+        );
+    }
+}

@@ -125,11 +125,10 @@ fn run() -> Result<(),String> {
         })
         .collect::<Result<Vec<_>,_>>()?;
 
-    // Exploratory initial relation load.
-    // Compare with the conservative generic load
-    // below. The exact upstream initial load
-    // formula is still to be independently mapped.
-    let initial_batched_rows = 5;
+    // Exact upstream LIN relation count.
+    let initial_batched_rows =
+        flashprove_walk::native_security_sizing
+            ::own_lin_batched_rows(settings.samples)?;
 
     let (budgets, analyses) =
         derive_query_budgets(
@@ -203,7 +202,7 @@ fn run() -> Result<(),String> {
         &codes,
         &shape,
         first.samples,
-        5,
+        initial_batched_rows,
         &budgets,
     )?;
 
@@ -263,7 +262,7 @@ fn run() -> Result<(),String> {
     );
 
     println!(
-        "INITIAL_BAT_ROWS=EXPLICIT_TEST_INPUT"
+        "INITIAL_BAT_ROWS=NATIVE_LIN_FORMULA"
     );
 
     println!(

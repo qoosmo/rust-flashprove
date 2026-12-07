@@ -1291,3 +1291,6 @@ pub mod native_shape_plan;
 
 /// Numerical audit of upstream security sizing.
 pub mod native_security_sizing;
+
+/// Conservative numerical interval primitives.
+pub mod native_interval;
