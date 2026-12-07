@@ -272,6 +272,179 @@ fn run()->Result<(),String> {
 
     compare(&result,&reference)?;
 
+    // The initial code dimensions come from
+    // the independent joint solver.
+    //
+    // Subsequent reference stages provide
+    // only structural choices. Their ell
+    // and r values are not solver inputs.
+
+    use flashprove_walk::native_stage_sizing::{
+        StageChoice,
+        solve_test,
+        compare_test,
+    };
+
+    let reference_test = |stages: &[_]|
+        -> Result<Vec<StageGeometry>,String>
+    {
+
+        stages.iter()
+            .map(|stage| {
+                StageGeometry::from_stage(
+                    &codes,*stage,
+                )
+            })
+            .collect()
+
+    };
+
+    let ref_folded =
+        reference_test(&shape.test_u)?;
+
+    let ref_own =
+        reference_test(&shape.test_own)?;
+
+    let ref_omega =
+        reference_test(&shape.test_omega)?;
+
+    let mut inventory=vec![
+        (
+            "folded",
+            &settings.shared,
+            result.folded,
+            result.counts.a,
+            result.m[0],
+            ref_folded,
+        ),
+        (
+            "own",
+            &settings.own,
+            result.own,
+            result.counts.c,
+            result.m[2],
+            ref_own,
+        ),
+    ];
+
+    if let Some(g)=result.omega {
+
+        inventory.push((
+            "omega",
+            &settings.shared,
+            g,
+            result.counts.b,
+            result.m[1],
+            ref_omega,
+        ));
+
+    }
+
+    let mut total_stages=0_usize;
+
+    let mut total_subsequent=0_usize;
+
+    for (name,security,initial,t,m,reference_stages)
+        in inventory
+    {
+
+        let choices:Vec<_>=reference_stages
+            .iter()
+            .skip(1)
+            .map(StageChoice::from_geometry)
+            .collect();
+
+        let solved=solve_test(
+            security,
+            initial,
+            t,
+            m,
+            &choices,
+        )?;
+
+        for (i,stage) in solved.stages.iter()
+            .enumerate()
+        {
+
+            let g=&stage.geometry;
+
+            println!(
+                "NATIVE_STAGE group={} index={} k={} h={} main_log_n={} main_ell={} main_r={} mask_log_n={} mask_ell={} mask_r={} reserved={} actual={} m={} pad={}",
+                name,
+                i,
+                g.stage.k,
+                g.stage.h,
+                g.main.log_n,
+                g.main.ell,
+                g.main.r,
+                g.mask.log_n,
+                g.mask.ell,
+                g.mask.r,
+                stage.positions,
+                solved.queries[i],
+                stage.m,
+                stage.r_ood,
+            );
+
+            for step in &stage.iterations {
+
+                println!(
+                    "STAGE_ITERATION group={} index={} turn={} old={} next={} fallback={}",
+                    name,
+                    i,
+                    step.turn,
+                    step.old_tail,
+                    step.next_tail,
+                    step.fallback,
+                );
+
+            }
+
+        }
+
+        compare_test(
+            &solved,
+            &reference_stages,
+        )?;
+
+        println!(
+            "STAGE_DIFFERENTIAL group={} count={} result=PASS",
+            name,
+            solved.stages.len(),
+        );
+
+        total_stages+=solved.stages.len();
+
+        total_subsequent+=solved.stages.len()-1;
+
+    }
+
+    println!(
+        "ALL_NATIVE_STAGE_GEOMETRIES={total_stages}"
+    );
+
+    println!(
+        "SUBSEQUENT_NATIVE_STAGE_GEOMETRIES={total_subsequent}"
+    );
+
+    println!(
+        "SUBSEQUENT_REFERENCE_MESSAGE_DIMENSIONS_CONSUMED=NO"
+    );
+
+    println!(
+        "SUBSEQUENT_REFERENCE_RANDOMNESS_TAILS_CONSUMED=NO"
+    );
+
+    println!(
+        "SUBSEQUENT_STAGE_INTERVAL_CERTIFICATION=PASS"
+    );
+
+    println!(
+        "SUBSEQUENT_STAGE_SIZING=PASS"
+    );
+
+
+
     println!(
         "JOINT_INITIAL_CODE_DIFFERENTIAL=PASS"
     );

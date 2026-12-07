@@ -1300,3 +1300,6 @@ pub mod native_proximity_certificate;
 
 /// Split-aware joint LIN randomness sizing.
 pub mod native_lin_randomness;
+
+/// Native subsequent-stage IOPP sizing.
+pub mod native_stage_sizing;
