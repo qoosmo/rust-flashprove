@@ -1327,3 +1327,6 @@ pub mod native_model_lookup;
 
 /// Native model smallness transcript planner.
 pub mod native_model_smallness;
+
+/// Native model-specific mathematical planners.
+pub mod native_model_own;
