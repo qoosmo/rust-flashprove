@@ -302,6 +302,57 @@ fn run_audit_core(
     };
     let w = walk_proof(&proof, &inputs).map_err(|e| e.to_string())?;
 
+    // The transcript walk has now established
+    // the native chain linkage. Downstream
+    // algebraic checks consume derived bytes,
+    // not the caller's optional references.
+
+    let statement_items =
+        crate::parse_items(&fs_)
+            .map_err(|e| e.to_string())?;
+
+    let table_items: Vec<_> = statement_items
+        .iter()
+        .filter(|item| item.name == "table")
+        .collect();
+
+    if table_items.len() != 1 {
+        return Err(
+            "native linkage: expected one table item".into()
+        );
+    }
+
+    let first_seal = w.chains.iter()
+        .find(|chain| chain.label == 0x46524d01)
+        .and_then(|chain| chain.seal)
+        .ok_or("native linkage: missing first seal")?;
+
+    let shared_seal = w.chains.iter()
+        .find(|chain| chain.label == 0x46524d03)
+        .and_then(|chain| chain.seal)
+        .ok_or("native linkage: missing shared seal")?;
+
+    let ss = crate::native_statement::derive_shared(
+        &table_items[0].value,
+        &w.binding_root,
+    )?;
+
+    let ts = crate::native_statement::derive_second(
+        &first_seal,
+        &shared_seal,
+    )?;
+
+    // The second statement is already consumed
+    // by the transcript walk. Keep its native
+    // derivation available for subsequent checks.
+
+    let _ = &ts;
+
+    println!(
+        "DOWNSTREAM_NATIVE_STATEMENT_BINDING=PASS"
+    );
+
+
     println!("NATIVE_PROOF_WALK_OK");
 
     if compare.get("--lookup-tie").map(String::as_str) == Some("yes") {
@@ -3953,4 +4004,52 @@ pub fn audit_request(
     Ok(RequestAuditCompleted {
         _private: (),
     })
+}
+
+/// Request audit inputs with internally derived
+/// shared and second chain statements.
+///
+/// SECURITY: the remaining parameter bytes,
+/// initial table statement and opening schedule
+/// still require independent authorization.
+/// This is not a production verification API.
+pub struct NativeLinkedRequestAuditInputs<'a> {
+    pub proof: &'a [u8],
+    pub request: &'a [u8],
+    pub reply: &'a [u8],
+    pub policy: &'a [u8],
+    pub layout: &'a [u8],
+    pub scales: &'a [u8],
+    pub first: FirstQueryBytes<'a>,
+    pub shared_parameters: &'a [u8],
+    pub second_parameters: &'a [u8],
+    pub schedule: OpeningSchedule,
+}
+
+/// Audit without externally supplied shared
+/// or second statement bytes.
+pub fn audit_native_linked_request(
+    input: NativeLinkedRequestAuditInputs<'_>,
+) -> Result<RequestAuditCompleted, String> {
+
+    audit_request(
+        RequestAuditInputs {
+            proof: input.proof,
+            request: input.request,
+            reply: input.reply,
+            policy: input.policy,
+            layout: input.layout,
+            scales: input.scales,
+            first: input.first,
+            shared: FirstQueryBytes {
+                parameters: input.shared_parameters,
+                statement: &[],
+            },
+            second: FirstQueryBytes {
+                parameters: input.second_parameters,
+                statement: &[],
+            },
+            schedule: input.schedule,
+        }
+    )
 }

@@ -915,17 +915,24 @@ pub fn walk_proof(proof: &[u8], i: &ProofInputs<'_>) -> Result<ProofWalk, WalkEr
             &broot,
         ).map_err(WalkError::Linkage)?;
 
-    if native_shared_statement.as_slice()
-        != i.shared.statement
+    if !i.shared.statement.is_empty()
+        && native_shared_statement.as_slice()
+            != i.shared.statement
     {
         return Err(WalkError::Linkage(
             "shared statement differs from native derivation".into()
         ));
     }
 
-    println!(
-        "NATIVE_SHARED_STATEMENT_BYTE_EQUALITY=PASS"
-    );
+    if i.shared.statement.is_empty() {
+        println!(
+            "NATIVE_SHARED_STATEMENT_INTERNAL_ONLY=PASS"
+        );
+    } else {
+        println!(
+            "NATIVE_SHARED_STATEMENT_BYTE_EQUALITY=PASS"
+        );
+    }
 
     let s3 = parse_items(&native_shared_statement)?;
 
@@ -978,17 +985,24 @@ pub fn walk_proof(proof: &[u8], i: &ProofInputs<'_>) -> Result<ProofWalk, WalkEr
             &seal3,
         ).map_err(WalkError::Linkage)?;
 
-    if native_second_statement.as_slice()
-        != i.second.statement
+    if !i.second.statement.is_empty()
+        && native_second_statement.as_slice()
+            != i.second.statement
     {
         return Err(WalkError::Linkage(
             "second statement differs from native derivation".into()
         ));
     }
 
-    println!(
-        "NATIVE_SECOND_STATEMENT_BYTE_EQUALITY=PASS"
-    );
+    if i.second.statement.is_empty() {
+        println!(
+            "NATIVE_SECOND_STATEMENT_INTERNAL_ONLY=PASS"
+        );
+    } else {
+        println!(
+            "NATIVE_SECOND_STATEMENT_BYTE_EQUALITY=PASS"
+        );
+    }
 
     let s4 = parse_items(&native_second_statement)?;
 

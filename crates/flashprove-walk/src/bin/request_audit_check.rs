@@ -8,6 +8,8 @@ use flashprove_walk::{
 use flashprove_walk::request_audit::{
     audit_request,
     RequestAuditInputs,
+    NativeLinkedRequestAuditInputs,
+    audit_native_linked_request,
 };
 
 use std::{env,fs};
@@ -54,9 +56,47 @@ fn run() -> Result<(),String> {
     let fp=q("first-parameters.bin")?;
     let fs_=q("first-statement.bin")?;
     let sp=q("shared-parameters.bin")?;
-    let ss=q("shared-statement.bin")?;
+    let shared_path = format!(
+        "{}/shared-statement.bin",args[6]
+    );
+
+    let second_path = format!(
+        "{}/second-statement.bin",args[6]
+    );
+
+    let shared_exists =
+        std::path::Path::new(&shared_path)
+            .try_exists()
+            .map_err(|e| e.to_string())?;
+
+    let second_exists =
+        std::path::Path::new(&second_path)
+            .try_exists()
+            .map_err(|e| e.to_string())?;
+
+    if shared_exists != second_exists {
+        return Err(
+            "provide both differential statements or neither".into()
+        );
+    }
+
+    let ss = if shared_exists {
+        q("shared-statement.bin")?
+    } else {
+        Vec::new()
+    };
     let tp=q("second-parameters.bin")?;
-    let ts=q("second-statement.bin")?;
+    let ts = if second_exists {
+        q("second-statement.bin")?
+    } else {
+        Vec::new()
+    };
+
+    if shared_exists && (ss.is_empty() || ts.is_empty()) {
+        return Err(
+            "empty differential statement".into()
+        );
+    }
 
     let schedule_text=String::from_utf8(
         read(&args[7],1<<20)?
@@ -66,7 +106,35 @@ fn run() -> Result<(),String> {
         &schedule_text
     ).map_err(|e|e.to_string())?;
 
-    let completed=audit_request(
+    let completed = if !shared_exists {
+
+        let result = audit_native_linked_request(
+            NativeLinkedRequestAuditInputs {
+                proof: &proof,
+                request: &request,
+                reply: &reply,
+                policy: &policy,
+                layout: &layout,
+                scales: &scales,
+                first: FirstQueryBytes {
+                    parameters: &fp,
+                    statement: &fs_,
+                },
+                shared_parameters: &sp,
+                second_parameters: &tp,
+                schedule,
+            }
+        )?;
+
+        println!(
+            "NATIVE_LINKED_API_COMPLETED=PASS"
+        );
+
+        result
+
+    } else {
+
+        audit_request(
         RequestAuditInputs {
             proof: &proof,
             request: &request,
@@ -88,7 +156,8 @@ fn run() -> Result<(),String> {
             },
             schedule,
         }
-    )?;
+    )?
+    };
 
     println!(
         "TYPED_REQUEST_AUDIT_RESULT={completed:?}"
