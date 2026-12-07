@@ -1336,3 +1336,6 @@ pub mod native_model_sigma;
 
 /// Unified native model callback planning.
 pub mod native_model_callbacks;
+
+/// Autonomous first-chain round composition.
+pub mod native_first_composition;
