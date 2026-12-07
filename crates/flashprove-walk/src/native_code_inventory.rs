@@ -540,3 +540,203 @@ mod tests {
         assert!(v.is_empty());
     }
 }
+
+/// Construct LIN's canonical structural metadata
+/// from the native numerical sizing result.
+///
+/// Source: blocks/frame/lin_frame.h::lin_sized.
+/// Table sampling columns remain an explicit
+/// input to NativeCodeInventory::construct().
+pub fn native_lin_shape(
+    native:&NativeCodeInventory,
+)->Result<
+    flashprove_iop::shapes::LinShape,
+    String
+> {
+    use flashprove_iop::shapes::{
+        IndexShape,
+        FoldeqShape,
+        OracleShape,
+        LinShape,
+    };
+
+    let g=&native.geometry;
+
+    let folded=*native.folded_ids.first()
+        .ok_or("missing folded stage")?;
+
+    let omega=*native.omega_ids.first()
+        .ok_or("missing Omega stage")?;
+
+    let own=*native.own_ids.first()
+        .ok_or("missing own stage")?;
+
+    if !g.split
+        ||folded.code==omega.code
+        ||omega.code!=own.code
+        ||folded.mask_code!=omega.mask_code
+    {
+        return Err(
+            "unsupported LIN split geometry".into()
+        );
+    }
+
+    let samples=g.table.samples;
+
+    let oracle=|
+        code:u32,
+        rows:u64,
+        mask_code:u32,
+        mask_rows:u64,
+    | OracleShape {
+        code:(rows>0).then_some(code),
+        main_rows:rows,
+        main_deg:if rows>0 {3} else {1},
+        mask_rows,
+        mask_code:(mask_rows>0)
+            .then_some(mask_code),
+        answers:samples,
+    };
+
+    // The unused split retains the configured
+    // sample-answer count in public_bytes().
+    let empty=OracleShape {
+        code:None,
+        main_rows:0,
+        main_deg:1,
+        mask_rows:0,
+        mask_code:None,
+        answers:samples,
+    };
+
+    let index=IndexShape {
+        code:g.table.code,
+        v:g.table.v,
+        answers:samples,
+        salt_bytes:g.table.salt_bytes,
+    };
+
+    let fold=FoldeqShape {
+        index,
+        u:oracle(
+            folded.code,
+            g.folded_rows,
+            folded.mask_code,
+            0,
+        ),
+        rows_high:true,
+        leaf_class:0,
+        columns:native.table_columns,
+    };
+
+    let shape=LinShape {
+        fold,
+        k_lo:g.table.k_lo,
+        matrix_rows:g.matrix_rows,
+
+        omega:oracle(
+            omega.code,
+            g.omega_rows,
+            omega.mask_code,
+            0,
+        ),
+
+        w:oracle(
+            own.code,
+            g.w_rows,
+            own.mask_code,
+            g.w_mask_rows,
+        ),
+
+        omega_rows_high:true,
+        w_rows_high:true,
+
+        shared_split:oracle(
+            folded.code,
+            0,
+            folded.mask_code,
+            1,
+        ),
+
+        own_split:empty,
+
+        // Upstream LinShape defaults.
+        omega_leaf_class:1,
+        shared_split_leaf_class:2,
+        w_leaf_class:0,
+        own_split_leaf_class:3,
+
+        shared_mask_code:folded.mask_code,
+        own_mask_code:own.mask_code,
+
+        masks_ahead:true,
+
+        test_u:native.folded_ids.clone(),
+        test_omega:native.omega_ids.clone(),
+        test_own:native.own_ids.clone(),
+        test_own_omega:Vec::new(),
+
+        masks_ride:true,
+    };
+
+    if let Some(f)=shape.fault_with(
+        &native.codes
+    ) {
+        return Err(format!(
+            "native LIN structural fault: {f}"
+        ));
+    }
+
+    // Validate all stages against the numerical
+    // geometries from which they were allocated.
+    for (stages,test) in [
+        (&shape.test_u,&native.folded),
+        (&shape.test_omega,&native.omega),
+        (&shape.test_own,&native.own),
+    ] {
+        if stages.len()!=test.stages.len() {
+            return Err(
+                "LIN stage inventory mismatch".into()
+            );
+        }
+
+        for (s,t) in stages.iter()
+            .zip(&test.stages)
+        {
+            let actual=
+                crate::native_shape_plan
+                    ::StageGeometry::from_stage(
+                        &native.codes,*s
+                    )?;
+
+            let expected=&t.geometry;
+
+            if actual.stage.k!=expected.stage.k
+                ||actual.stage.h!=expected.stage.h
+                ||!same(
+                    &actual.main,&expected.main
+                )
+                ||!same(
+                    &actual.mask,&expected.mask
+                )
+            {
+                return Err(
+                    "LIN sized-stage mismatch".into()
+                );
+            }
+        }
+    }
+
+    let bytes=shape.to_bytes();
+
+    let decoded=LinShape::parse(&bytes)
+        .map_err(|e|e.to_string())?;
+
+    if decoded!=shape {
+        return Err(
+            "LIN serialization roundtrip mismatch".into()
+        );
+    }
+
+    Ok(shape)
+}
