@@ -1321,3 +1321,6 @@ pub mod native_req_sizing;
 
 /// Consolidated native REQ frame planner.
 pub mod native_req_frame_plan;
+
+/// Native mathematical lookup round planner.
+pub mod native_model_lookup;
