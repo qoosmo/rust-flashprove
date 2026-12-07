@@ -1339,3 +1339,6 @@ pub mod native_model_callbacks;
 
 /// Autonomous first-chain round composition.
 pub mod native_first_composition;
+
+/// Native first-chain header and metadata.
+pub mod native_first_metadata;
