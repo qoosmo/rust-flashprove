@@ -857,3 +857,211 @@ mod tests {
         );
     }
 }
+
+/// Explicit semantic configuration, not transcript data.
+#[derive(Debug, Clone, Copy)]
+pub struct LayerLedger {
+    pub limbs: u32,
+    pub norms_per_layer: u64,
+    pub weight_column_bits: u32,
+    pub with_terms: bool,
+}
+
+fn layer_number(policy: &str, key: &str) -> Result<u64, String> {
+    let mut result = None;
+    for line in policy.lines() {
+        let words: Vec<_> = line.split('#')
+            .next().unwrap_or("")
+            .split_whitespace().collect();
+
+        if words.first() == Some(&key) {
+            if words.len() != 2 || result.is_some() {
+                return Err(format!("invalid layer policy {key}"));
+            }
+            result = Some(words[1].parse::<u64>()
+                .map_err(|e| e.to_string())?);
+        }
+    }
+    result.ok_or_else(|| format!("missing layer policy {key}"))
+}
+
+fn layer_log(n: u64) -> Result<u32, String> {
+    if n == 0 {
+        return Err("zero layer dimension".into());
+    }
+    Ok(64 - (n - 1).leading_zeros())
+}
+
+fn layer_pow(k: u32) -> Result<u64, String> {
+    1_u64.checked_shl(k)
+        .ok_or_else(|| "layer dimension overflow".into())
+}
+
+fn layer_pad(n: u64) -> Result<u64, String> {
+    layer_pow(layer_log(n)?)
+}
+
+/// vf_layers_plan.inc: batched inner-product inventory.
+pub fn layer_inner_inventory(
+    lam: u64,
+    lam_m: u64,
+    d: u64,
+    dq: u64,
+    f: u64,
+    fe: u64,
+    ne: u64,
+) -> Result<u64, String> {
+    let wl = layer_pad(lam)?;
+    let wm = layer_pad(lam_m)?;
+    let pd = layer_pad(d)?;
+    let pq = layer_pad(dq)?;
+    let pf = layer_pad(f)?;
+    let pfe = layer_pad(fe)?;
+    let pe = layer_pad(ne)?;
+
+    let terms = [
+        mul(4, mul(wl, pd)?)?,
+        mul(wl, pq)?,
+        mul(wl, pf)?,
+        mul(2, wl)?,
+        mul(wm, pd)?,
+        wm,
+        mul(2, mul(wm, pe)?)?,
+        mul(lam_m, add(
+            mul(2, mul(pe, pd)?)?,
+            mul(pe, pfe)?,
+        )?)?,
+    ];
+
+    terms.into_iter().try_fold(0_u64, add)
+}
+
+/// Current admitted routed reference model.
+/// The ledger and weight-column geometry remain
+/// explicit semantic inputs.
+pub fn layer_spec_from_policy(
+    policy: &[u8],
+    group: usize,
+    ledger: LayerLedger,
+) -> Result<LayerSpec, String> {
+    use flashprove_iop::model_plan::ModelPlan;
+
+    let model = ModelPlan::reference(policy, group)?;
+    model.validate_coverage()?;
+
+    let text = std::str::from_utf8(policy)
+        .map_err(|e| e.to_string())?;
+
+    let n = |k: &str| layer_number(text, k);
+    let u = |v: u64| u32::try_from(v)
+        .map_err(|_| "layer u32 overflow".to_string());
+
+    let lt = u(n("lt")?)?;
+    let la = u(n("la")?)?;
+    let ll = u(n("ll")?)?;
+    let lam = layer_pow(ll)?;
+    let layers = n("L")?;
+
+    if lam < 2 || layers % lam != 0
+        || group as u64 >= layers / lam
+    {
+        return Err("invalid layer topology".into());
+    }
+
+    let lam_m = lam / 2;
+    let d = n("d")?;
+    let f = n("f")?;
+    let fe = n("fe")?;
+    let ne = n("NE")?;
+    let dq = mul(n("H")?, n("dh")?)?;
+
+    let ls = la.checked_sub(lt)
+        .ok_or("invalid feature block")?;
+
+    let lpd = layer_log(d)?;
+
+    if ls > lpd || ledger.norms_per_layer == 0 {
+        return Err("invalid norm/block geometry".into());
+    }
+
+    let ni = mul(lam, ledger.norms_per_layer)?;
+
+    let (ns, np, no) = match ledger.limbs {
+        5 => (9_u64, 7_u64, 4_u64),
+        3 => (5_u64, 3_u64, 3_u64),
+        _ => return Err("unsupported ledger mode".into()),
+    };
+
+    let weight_claims = add(
+        mul(6, lam)?,
+        mul(4, lam_m)?,
+    )?;
+
+    let shown_by_terms = if ledger.with_terms {
+        add(ni, mul(lam_m, add(1, ne)?)?)?
+    } else {
+        0
+    };
+
+    let inner = layer_inner_inventory(
+        lam, lam_m, d, dq, f, fe, ne,
+    )?;
+
+    Ok(LayerSpec {
+        lt,
+        ls,
+        lni: layer_log(ni)?,
+        lpd,
+        ll,
+        lpf: layer_log(f)?,
+        lfe: layer_log(fe)?,
+        lams: layer_log(inner)?,
+        lkw: ledger.weight_column_bits,
+        ni,
+        ns,
+        np,
+        no,
+        with_terms: ledger.with_terms,
+        shown_by_terms,
+        never_sent: add(1, lam_m)?,
+        weight_claims,
+        first_group: group == 0,
+        routed: true,
+    })
+}
+
+#[cfg(test)]
+mod layer_geometry_tests {
+    use super::*;
+
+    #[test]
+    fn inner_inventory_exact() {
+        let n = layer_inner_inventory(
+            4, 2, 512, 512, 1024, 512, 4,
+        ).unwrap();
+
+        assert_eq!(n, 27674);
+        assert_eq!(layer_log(n).unwrap(), 15);
+    }
+
+    #[test]
+    fn zero_width_rejected() {
+        assert!(layer_inner_inventory(
+            4, 2, 0, 512, 1024, 512, 4,
+        ).is_err());
+    }
+
+    #[test]
+    fn padding_geometry() {
+        assert_eq!(layer_pad(513).unwrap(), 1024);
+        assert_eq!(layer_log(512).unwrap(), 9);
+        assert!(layer_pow(64).is_err());
+    }
+
+    #[test]
+    fn duplicate_policy_rejected() {
+        assert!(layer_number(
+            "lt 6\nlt 7", "lt"
+        ).is_err());
+    }
+}
