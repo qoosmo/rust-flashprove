@@ -1309,3 +1309,6 @@ pub mod native_shared_plan;
 
 /// Native first-chain planning primitives.
 pub mod native_first_plan;
+
+/// Native REQ commitment planning.
+pub mod native_req_plan;
