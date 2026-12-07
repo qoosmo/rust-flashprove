@@ -1363,3 +1363,6 @@ pub mod native_model_identity;
 
 /// Structural primitives for weight well-formedness.
 pub mod native_wf_geometry;
+
+/// Native WF partition and multiplicity geometry.
+pub mod native_wf_partition;
