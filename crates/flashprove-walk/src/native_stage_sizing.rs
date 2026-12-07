@@ -989,3 +989,318 @@ mod tests {
     }
 
 }
+
+/// Construct an IOPP structural plan directly
+/// from the output of the native sizing engine.
+///
+/// Scope: single-slot, masked, masks-ride,
+/// initial fresh masks already committed.
+///
+/// This mapping does not independently
+/// authorize the supplied structural choices.
+/// Its caller must use the certified solver
+/// and perform configuration binding.
+pub fn spec_from_sized_test(
+    sized: &SizedTest,
+    settings: &Settings,
+    initial_rows: u64,
+) -> Result<
+    crate::native_iopp_plan::IoppPlanSpec,
+    String,
+> {
+
+    use crate::native_iopp_plan::{
+        BaseStage,
+        FoldStage,
+        IoppPlanSpec,
+    };
+
+    use crate::native_shape_plan::{
+        QueryBudget,
+        check_transition,
+    };
+
+    settings.validate()?;
+
+    let n = sized.stages.len();
+
+    if n < 2
+        || sized.queries.len() != n
+        || initial_rows == 0
+    {
+
+        return Err(
+            "invalid sized-test inventory".into()
+        );
+
+    }
+
+    for (i,stage) in
+        sized.stages.iter().enumerate()
+    {
+
+        let g = &stage.geometry;
+
+        let t = sized.queries[i];
+
+        if t == 0
+            || t > stage.positions
+        {
+
+            return Err(format!(
+                "stage {i}: invalid query reservation"
+            ));
+
+        }
+
+        if !g.main.ok()
+            || !g.mask.ok()
+            || g.stage.h > g.stage.k
+        {
+
+            return Err(format!(
+                "stage {i}: invalid code geometry"
+            ));
+
+        }
+
+        let terminal = i+1 == n;
+
+        if terminal != (g.stage.k == 0) {
+
+            return Err(
+                "invalid terminal stage placement".into()
+            );
+
+        }
+
+        g.check_budget(
+            QueryBudget {
+                positions: t,
+                work: u64::from(
+                    settings.query_work
+                ),
+            }
+        )?;
+
+        if i > 0 {
+
+            if g.main.r != stage.positions
+                || g.mask.r != stage.positions
+                || stage.r_ood < settings.samples
+            {
+
+                return Err(format!(
+                    "stage {i}: invalid sized randomness"
+                ));
+
+            }
+
+            check_transition(
+                &sized.stages[i-1].geometry,
+                g,
+                settings.samples,
+            )?;
+
+        }
+
+    }
+
+    let mut folds = Vec::new();
+
+    for i in 0..n-1 {
+
+        let from =
+            &sized.stages[i].geometry;
+
+        let next =
+            &sized.stages[i+1].geometry;
+
+        folds.push(
+            FoldStage {
+
+                k: from.stage.k,
+                h: from.stage.h,
+
+                fresh_mask_roots: 0,
+
+                next_cube_bits:
+                    next.cube_bits()?,
+
+                switch_roots: 1,
+
+                switch_answers:
+                    settings.samples,
+
+                switched_symbols: 3,
+
+                carried_rows: 1,
+
+                positions:
+                    sized.queries[i],
+
+                log_n:
+                    from.main.log_n,
+
+                work: u64::from(
+                    settings.query_work
+                ),
+
+            }
+        );
+
+    }
+
+    let last =
+        &sized.stages[n-1].geometry;
+
+    last.base_elements()?;
+
+    Ok(IoppPlanSpec {
+
+        initial_rows,
+
+        samples:
+            settings.samples,
+
+        folds,
+
+        base: BaseStage {
+
+            fresh_mask_roots: 0,
+
+            main_ell:
+                last.main.ell,
+
+            mask_ell:
+                last.mask.ell,
+
+            main_tail:
+                last.main.r,
+
+            mask_tail:
+                last.mask.r,
+
+            positions:
+                sized.queries[n-1],
+
+            log_n:
+                last.main.log_n,
+
+            work: u64::from(
+                settings.query_work
+            ),
+
+        },
+
+    })
+
+}
+
+/// Serialize second-chain parameters using the
+/// independently sized own-request IOPP test.
+pub fn second_bytes_from_sized_test(
+    configuration: [u8;32],
+    settings: &Settings,
+    sized: &SizedTest,
+) -> Result<Vec<u8>,String> {
+
+    let rows =
+        crate::native_security_sizing
+            ::own_lin_batched_rows(
+                settings.samples
+            )?;
+
+    let spec =
+        spec_from_sized_test(
+            sized,
+            settings,
+            rows,
+        )?;
+
+    crate::native_iopp_plan
+        ::second_parameter_bytes(
+            configuration,
+            &spec,
+        )
+
+}
+
+#[cfg(test)]
+mod sized_plan_tests {
+
+    use super::*;
+
+    fn settings()->Settings {
+
+        Settings {
+            target:128,
+            samples:1,
+            instances:1,
+            field_work:0,
+            sample_work:0,
+            closeness_work:0,
+            query_work:20,
+        }
+
+    }
+
+    #[test]
+    fn empty_sized_test_rejected() {
+
+        let test=SizedTest {
+            stages:Vec::new(),
+            queries:Vec::new(),
+        };
+
+        assert!(
+            second_bytes_from_sized_test(
+                [0;32],
+                &settings(),
+                &test,
+            ).is_err()
+        );
+
+    }
+
+    #[test]
+    fn missing_initial_rows_rejected() {
+
+        let test=SizedTest {
+            stages:Vec::new(),
+            queries:vec![1,1],
+        };
+
+        assert!(
+            spec_from_sized_test(
+                &test,
+                &settings(),
+                0,
+            ).is_err()
+        );
+
+    }
+
+    #[test]
+    fn invalid_security_setting_rejected() {
+
+        let mut s=settings();
+
+        s.samples=0;
+
+        let test=SizedTest {
+            stages:Vec::new(),
+            queries:Vec::new(),
+        };
+
+        assert!(
+            second_bytes_from_sized_test(
+                [0;32],
+                &s,
+                &test,
+            ).is_err()
+        );
+
+    }
+
+}

@@ -76,9 +76,9 @@ fn run()->Result<(),String> {
     let args:Vec<String>=env::args()
         .skip(1).collect();
 
-    if args.len()!=2 {
+    if args.len()!=2 && args.len()!=5 {
         return Err(
-            "usage: lin_randomness_check POLICY FIRST_PARAMETERS"
+            "usage: lin_randomness_check POLICY FIRST_PARAMETERS [LAYOUT SCALES OUTPUT]"
                 .into()
         );
     }
@@ -118,6 +118,50 @@ fn run()->Result<(),String> {
 
         Ok(&matches[0].value)
     };
+
+
+    let configuration: Option<[u8;32]> =
+        if args.len()==5 {
+
+            let layout=fs::read(&args[2])
+                .map_err(|e|e.to_string())?;
+
+            let scales=fs::read(&args[3])
+                .map_err(|e|e.to_string())?;
+
+            let digest=
+                flashprove_transcript
+                    ::configuration_digest(
+                        &[
+                            policy.as_bytes(),
+                            &layout,
+                            &scales,
+                        ]
+                    )
+                    .map_err(|e|e.to_string())?;
+
+            if item("configuration")? != digest {
+
+                return Err(
+                    "configuration mismatch".into()
+                );
+
+            }
+
+            println!(
+                "SIZED_PLAN_CONFIGURATION_BINDING=PASS"
+            );
+
+            Some(digest)
+
+        } else {
+
+            None
+
+        };
+
+    let mut generated_second:
+        Option<Vec<u8>>=None;
 
     let codes=Codes::parse(item("codes")?)
         .map_err(|e|format!("{e:?}"))?;
@@ -402,6 +446,93 @@ fn run()->Result<(),String> {
 
         }
 
+
+        if name=="own" {
+
+            if let Some(configuration)=configuration {
+
+                use flashprove_walk
+                    ::native_stage_sizing
+                    ::second_bytes_from_sized_test;
+
+                let generated=
+                    second_bytes_from_sized_test(
+                        configuration,
+                        security,
+                        &solved,
+                    )?;
+
+                // Negative control: a query count
+                // exceeding reserved randomness
+                // must not serialize.
+
+                let mut bad=solved.clone();
+
+                bad.queries[0]=
+                    bad.stages[0].positions
+                        .checked_add(1)
+                        .ok_or(
+                            "negative control overflow"
+                        )?;
+
+                if second_bytes_from_sized_test(
+                    configuration,
+                    security,
+                    &bad,
+                ).is_ok() {
+
+                    return Err(
+                        "excess query reservation accepted".into()
+                    );
+
+                }
+
+                println!(
+                    "EXCESS_QUERY_RESERVATION_REJECTED=PASS"
+                );
+
+                // Negative control: truncate one
+                // later code's randomness inventory.
+
+                let mut bad=solved.clone();
+
+                bad.stages[1].geometry.main.r=
+                    bad.stages[1].geometry.main.r
+                        .checked_sub(1)
+                        .ok_or(
+                            "negative tail underflow"
+                        )?;
+
+                if second_bytes_from_sized_test(
+                    configuration,
+                    security,
+                    &bad,
+                ).is_ok() {
+
+                    return Err(
+                        "inconsistent sized randomness accepted".into()
+                    );
+
+                }
+
+                println!(
+                    "INCONSISTENT_SIZED_RANDOMNESS_REJECTED=PASS"
+                );
+
+                generated_second=Some(generated);
+
+                println!(
+                    "SECOND_PLAN_INPUT=NATIVE_SIZED_TEST"
+                );
+
+                println!(
+                    "SECOND_PLAN_REFERENCE_GEOMETRY_MAPPER=NOT_USED"
+                );
+
+            }
+
+        }
+
         compare_test(
             &solved,
             &reference_stages,
@@ -479,6 +610,41 @@ fn run()->Result<(),String> {
     println!("EXTERNAL_TAIL_INDEPENDENCE=PASS");
     println!("ALTERED_REFERENCE_TAIL_REJECTION=PASS");
     println!("JOINT_RANDOMNESS_FROM_ZERO=PASS");
+
+    if args.len()==5 {
+
+        let bytes=generated_second
+            .ok_or(
+                "missing native sized second parameters"
+            )?;
+
+        let digest=
+            flashprove_transcript::first_query
+                ::parameters_digest(&bytes)
+                .map_err(|e|e.to_string())?;
+
+        let hex:String=digest.iter()
+            .map(|x|format!("{x:02x}"))
+            .collect();
+
+        fs::write(&args[4],&bytes)
+            .map_err(|e|e.to_string())?;
+
+        println!(
+            "NATIVE_SIZED_SECOND_PARAMETER_BYTES={}",
+            bytes.len(),
+        );
+
+        println!(
+            "NATIVE_SIZED_SECOND_PARAMETER_DIGEST={hex}"
+        );
+
+        println!(
+            "NATIVE_SIZED_SECOND_PARAMETER_GENERATION=PASS"
+        );
+
+    }
+
     println!("PRODUCTION_SECURITY_AUTHORIZATION=NOT_ESTABLISHED");
 
     Ok(())
