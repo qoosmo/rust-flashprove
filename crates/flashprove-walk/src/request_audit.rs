@@ -240,6 +240,47 @@ pub fn run_diagnostic(args: &[String]) -> Result<(), String> {
         &String::from_utf8(read(pos[6], 1 << 20)?).map_err(|_| "schedule is not UTF-8")?,
     )
     .map_err(|e| e.to_string())?;
+
+    let reply_bytes = compare.get("--reply")
+        .map(|path| read(path, 4))
+        .transpose()?;
+
+    run_audit_core(
+        proof,
+        request,
+        policy,
+        layout,
+        scales,
+        fp,
+        fs_,
+        sp,
+        ss,
+        tp,
+        ts,
+        schedule,
+        reply_bytes,
+        compare,
+    )
+}
+
+
+#[allow(clippy::too_many_arguments)]
+fn run_audit_core(
+    proof: Vec<u8>,
+    request: Vec<u8>,
+    policy: Vec<u8>,
+    layout: Vec<u8>,
+    scales: Vec<u8>,
+    fp: Vec<u8>,
+    fs_: Vec<u8>,
+    sp: Vec<u8>,
+    ss: Vec<u8>,
+    tp: Vec<u8>,
+    ts: Vec<u8>,
+    schedule: OpeningSchedule,
+    reply_bytes: Option<Vec<u8>>,
+    compare: BTreeMap<String,String>,
+) -> Result<(), String> {
     let inputs = ProofInputs {
         policy: &policy,
         layout: &layout,
@@ -2407,7 +2448,7 @@ pub fn run_diagnostic(args: &[String]) -> Result<(), String> {
         println!("A1_LIVE_FOLD_NATIVE=PASS");
 
         if let Some(path) = compare.get("--reply") {
-            let client_reply = read(path, 4)?;
+            let client_reply = reply_bytes.clone().ok_or_else(|| "missing reply bytes".to_string())?;
 
             let before = a1_fold.single.target;
 
@@ -3845,4 +3886,71 @@ pub fn run_diagnostic(args: &[String]) -> Result<(), String> {
     println!("independence=NO_CPP_OFFSETS_OR_TRACE_INPUTS; non-native inputs: first-query bytes (checked item by item), opening schedule (D7)");
     println!("scope=ALL_CHAINS_TRANSCRIPT_LINKAGE_AND_MERKLE_MEMBERSHIP_TO_EOF_SHARED_CHAIN_ALGEBRA_NOT_A_VERDICT pending=first_chain,second_chain");
     Ok(())
+}
+
+
+/// Explicit in-memory inputs to the native request audit.
+///
+/// The externally supplied first-query inputs and
+/// schedule are not independently derived here.
+/// This API does not provide production acceptance.
+pub struct RequestAuditInputs<'a> {
+    pub proof: &'a [u8],
+    pub request: &'a [u8],
+    pub reply: &'a [u8],
+    pub policy: &'a [u8],
+    pub layout: &'a [u8],
+    pub scales: &'a [u8],
+    pub first: FirstQueryBytes<'a>,
+    pub shared: FirstQueryBytes<'a>,
+    pub second: FirstQueryBytes<'a>,
+    pub schedule: OpeningSchedule,
+}
+
+/// Successful completion of the fixture-compatible
+/// native request audit, not production acceptance.
+#[derive(Debug)]
+pub struct RequestAuditCompleted {
+    _private: (),
+}
+
+/// Executes all mandatory native request checks.
+/// Callers cannot disable algebraic verification.
+pub fn audit_request(
+    input: RequestAuditInputs<'_>,
+) -> Result<RequestAuditCompleted,String> {
+
+    if input.reply.len() != 4 {
+        return Err(
+            "request audit: reply must contain exactly four bytes".into()
+        );
+    }
+
+    let compare = BTreeMap::from([
+        ("--request-start".to_string(),"yes".to_string()),
+        ("--lookup-tie".to_string(),"yes".to_string()),
+        ("--psc-inventory".to_string(),"yes".to_string()),
+        ("--reply".to_string(),"<in-memory>".to_string()),
+    ]);
+
+    run_audit_core(
+        input.proof.to_vec(),
+        input.request.to_vec(),
+        input.policy.to_vec(),
+        input.layout.to_vec(),
+        input.scales.to_vec(),
+        input.first.parameters.to_vec(),
+        input.first.statement.to_vec(),
+        input.shared.parameters.to_vec(),
+        input.shared.statement.to_vec(),
+        input.second.parameters.to_vec(),
+        input.second.statement.to_vec(),
+        input.schedule,
+        Some(input.reply.to_vec()),
+        compare,
+    )?;
+
+    Ok(RequestAuditCompleted {
+        _private: (),
+    })
 }
