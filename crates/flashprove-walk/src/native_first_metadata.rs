@@ -324,3 +324,301 @@ mod tests {
         ).is_err());
     }
 }
+
+/// Source: verifier/src/vf_segments.inc.
+/// Ordered layer, attention and head subproofs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SegmentKind {
+    Layer,
+    Attention,
+    Head,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegmentDescriptor {
+    pub index: usize,
+    pub group: usize,
+    pub identifier: u32,
+    pub kind: SegmentKind,
+    pub plain: u32,
+    pub open_rows: u64,
+    pub table_claim: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegmentTopology {
+    pub layer_groups: usize,
+    pub segments: Vec<SegmentDescriptor>,
+    pub pending_rows: u64,
+}
+
+impl SegmentTopology {
+    pub fn from_policy(
+        policy: &[u8],
+    ) -> Result<Self,String> {
+        let pending = pending_rows(policy)?;
+
+        let groups = usize::try_from(pending-1)
+            .map_err(|_|"layer group overflow")?;
+
+        let links = groups.checked_mul(2)
+            .and_then(|n|n.checked_add(1))
+            .ok_or("segment count overflow")?;
+
+        if groups == 0 || links > 64 {
+            return Err(
+                "unsupported segment count".into()
+            );
+        }
+
+        let mut segments=Vec::with_capacity(links);
+
+        for group in 0..groups {
+            segments.push(SegmentDescriptor {
+                index:segments.len(),
+                group,
+                identifier:(1+group) as u32,
+                kind:SegmentKind::Layer,
+                plain:0,
+                open_rows:1,
+                table_claim:true,
+            });
+
+            segments.push(SegmentDescriptor {
+                index:segments.len(),
+                group,
+                identifier:(2+groups+group) as u32,
+                kind:SegmentKind::Attention,
+                plain:0,
+                open_rows:1,
+                table_claim:false,
+            });
+        }
+
+        segments.push(SegmentDescriptor {
+            index:segments.len(),
+            group:groups,
+            identifier:(1+groups) as u32,
+            kind:SegmentKind::Head,
+            plain:1,
+            open_rows:1,
+            table_claim:true,
+        });
+
+        let result=Self {
+            layer_groups:groups,
+            segments,
+            pending_rows:pending,
+        };
+
+        result.validate()?;
+
+        Ok(result)
+    }
+
+    pub fn validate(&self)->Result<(),String> {
+        use std::collections::BTreeSet;
+
+        let links=self.layer_groups.checked_mul(2)
+            .and_then(|n|n.checked_add(1))
+            .ok_or("segment count overflow")?;
+
+        if self.layer_groups==0
+            || links>64
+            || self.segments.len()!=links
+        {
+            return Err(
+                "invalid topology size".into()
+            );
+        }
+
+        let mut ids=BTreeSet::new();
+        let mut pending=0_u64;
+
+        for (index,s) in self.segments.iter()
+            .enumerate()
+        {
+            if s.index!=index
+                || s.open_rows!=1
+                || !ids.insert(s.identifier)
+            {
+                return Err(
+                    "invalid segment descriptor".into()
+                );
+            }
+
+            let (kind,group,id,plain,table)=
+                if index+1==links {
+                    (
+                        SegmentKind::Head,
+                        self.layer_groups,
+                        1+self.layer_groups,
+                        1,
+                        true,
+                    )
+                } else if index%2==0 {
+                    (
+                        SegmentKind::Layer,
+                        index/2,
+                        1+index/2,
+                        0,
+                        true,
+                    )
+                } else {
+                    (
+                        SegmentKind::Attention,
+                        index/2,
+                        2+self.layer_groups+index/2,
+                        0,
+                        false,
+                    )
+                };
+
+            if s.kind!=kind
+                || s.group!=group
+                || s.identifier as usize!=id
+                || s.plain!=plain
+                || s.table_claim!=table
+            {
+                return Err(
+                    "invalid ordered segment topology".into()
+                );
+            }
+
+            pending+=u64::from(s.table_claim);
+        }
+
+        if pending!=self.pending_rows {
+            return Err(
+                "invalid topology pending rows".into()
+            );
+        }
+
+        Ok(())
+    }
+
+    pub fn identifiers(&self)->Vec<u32> {
+        self.segments.iter()
+            .map(|s|s.identifier)
+            .collect()
+    }
+
+    pub fn open_rows(&self)->Vec<u64> {
+        self.segments.iter()
+            .map(|s|s.open_rows)
+            .collect()
+    }
+
+    /// Canonical vector encoding:
+    /// u64 length followed by u64 identifiers.
+    pub fn identifiers_item(&self)
+        ->Result<Item,String>
+    {
+        self.validate()?;
+
+        let mut value=Vec::new();
+
+        value.extend_from_slice(
+            &(self.segments.len() as u64)
+                .to_le_bytes()
+        );
+
+        for id in self.identifiers() {
+            value.extend_from_slice(
+                &u64::from(id).to_le_bytes()
+            );
+        }
+
+        Ok(Item {
+            name:"links' identifiers".into(),
+            value,
+        })
+    }
+}
+
+#[cfg(test)]
+mod topology_tests {
+    use super::*;
+
+    #[test]
+    fn exact_reference_topology() {
+        let p=SegmentTopology::from_policy(
+            b"L 8\nll 2\n"
+        ).unwrap();
+
+        assert_eq!(
+            p.identifiers(),
+            vec![1,4,2,5,3]
+        );
+
+        assert_eq!(p.open_rows(),vec![1;5]);
+        assert_eq!(p.pending_rows,3);
+        assert_eq!(p.identifiers_item().unwrap().value.len(),48);
+    }
+
+    #[test]
+    fn independent_three_group_topology() {
+        let p=SegmentTopology::from_policy(
+            b"L 12\nll 2\n"
+        ).unwrap();
+
+        assert_eq!(
+            p.identifiers(),
+            vec![1,5,2,6,3,7,4]
+        );
+
+        assert_eq!(p.pending_rows,4);
+        assert_eq!(p.open_rows(),vec![1;7]);
+    }
+
+    #[test]
+    fn duplicate_identifier_rejected() {
+        let mut p=SegmentTopology::from_policy(
+            b"L 8\nll 2\n"
+        ).unwrap();
+
+        p.segments[1].identifier=1;
+
+        assert!(p.validate().is_err());
+    }
+
+    #[test]
+    fn reordered_segments_rejected() {
+        let mut p=SegmentTopology::from_policy(
+            b"L 8\nll 2\n"
+        ).unwrap();
+
+        p.segments.swap(0,1);
+
+        assert!(p.validate().is_err());
+    }
+
+    #[test]
+    fn invalid_head_configuration_rejected() {
+        let mut p=SegmentTopology::from_policy(
+            b"L 8\nll 2\n"
+        ).unwrap();
+
+        p.segments.last_mut().unwrap().plain=0;
+
+        assert!(p.validate().is_err());
+    }
+
+    #[test]
+    fn excessive_links_rejected() {
+        assert!(SegmentTopology::from_policy(
+            b"L 32\nll 0\n"
+        ).is_err());
+    }
+
+    #[test]
+    fn invalid_open_count_rejected() {
+        let mut p=SegmentTopology::from_policy(
+            b"L 8\nll 2\n"
+        ).unwrap();
+
+        p.segments[0].open_rows=2;
+
+        assert!(p.validate().is_err());
+    }
+}
