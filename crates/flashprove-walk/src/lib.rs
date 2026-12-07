@@ -1324,3 +1324,6 @@ pub mod native_req_frame_plan;
 
 /// Native mathematical lookup round planner.
 pub mod native_model_lookup;
+
+/// Native model smallness transcript planner.
+pub mod native_model_smallness;

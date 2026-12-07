@@ -54,7 +54,7 @@ fn policy_number(policy: &[u8], key: &str) -> Result<usize, String> {
     found.ok_or_else(|| format!("SMALLNESS: missing {key}"))
 }
 
-fn geometry(
+pub(crate) fn geometry(
     model: &ModelPlan,
     policy: &[u8],
     b_columns: usize,
