@@ -899,3 +899,403 @@ mod reply_round_tests {
     }
 
 }
+
+/// Model-specific subproof inventory.
+///
+/// These values must eventually be derived by
+/// the independent model subproof planner.
+/// They are explicit differential inputs here.
+#[derive(Debug, Clone, Copy)]
+pub struct SubproofInventory {
+    pub sigma_rows: u64,
+    pub open_rows: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClosingPlan {
+    pub group: usize,
+    pub carried: u64,
+    pub initial_samples: u64,
+    pub later_samples: u64,
+    pub open_rows: u64,
+    pub bat_rows: u64,
+    pub sigma_rows: u64,
+    pub k: u32,
+    pub h: u32,
+    pub rounds: Vec<Round>,
+}
+
+/// Construct a scalar-relation batching round.
+pub fn closing_sigma(
+    rows: u64,
+) -> Result<Round, String> {
+
+    if rows < 2 {
+        return Err(
+            "unsupported closing sigma count".into()
+        );
+    }
+
+    let mut r =
+        transition_round("BAT-sigma");
+
+    r.rows = rows;
+    r.draw_e = 1;
+
+    Ok(r)
+}
+
+/// Construct a group-relation batching round.
+pub fn closing_bat(
+    rows: u64,
+) -> Result<Round, String> {
+
+    if rows < 2 {
+        return Err(
+            "unsupported closing BAT count".into()
+        );
+    }
+
+    let mut r =
+        transition_round("BAT");
+
+    r.rows = rows;
+    r.draw_e = 1;
+
+    Ok(r)
+}
+
+/// Construct FOLD with a previously committed
+/// fresh mask and a saved coefficient.
+///
+/// The current implementation supports h=0.
+/// Other folding layouts must be implemented
+/// before they can be admitted.
+pub fn closing_fold(
+    k: u32,
+    h: u32,
+    saved: bool,
+) -> Result<Vec<Round>, String> {
+
+    if k == 0 || k > 32 || h != 0 {
+        return Err(
+            "unsupported REQ closing FOLD geometry".into()
+        );
+    }
+
+    let mut rounds = Vec::new();
+
+    let mut epsilon =
+        transition_round("FOLD epsilon");
+
+    epsilon.message_bytes = 24;
+    epsilon.draw_e = 1;
+
+    rounds.push(epsilon);
+
+    let coefficients =
+        3_u64 - u64::from(saved);
+
+    for _ in 0..k {
+
+        let mut r =
+            transition_round("FOLD round");
+
+        r.message_bytes =
+            mul(coefficients, 24)?;
+
+        r.draw_e = 1;
+
+        rounds.push(r);
+    }
+
+    Ok(rounds)
+}
+
+/// Count the samples belonging to the current
+/// request group.
+///
+/// At-start riders are deliberately excluded:
+/// their samples belong to another relation
+/// context, not the first REQ group.
+pub fn segment_initial_samples(
+    codes: &Codes,
+    request: &BoundRequest,
+    index: usize,
+) -> Result<u64, String> {
+
+    let notices = if index == 0 {
+
+        let mut n =
+            initial_notices(codes, request)?;
+
+        let keep = n.len()
+            .checked_sub(request.riders.len())
+            .ok_or(
+                "invalid initial rider inventory"
+            )?;
+
+        n.truncate(keep);
+
+        n
+
+    } else {
+
+        transition_notices(
+            codes,
+            request,
+            index,
+        )?
+    };
+
+    let mut total = 0_u64;
+
+    for notice in notices {
+
+        total = add(
+            total,
+            u64::from(notice.shape.answers),
+        )?;
+    }
+
+    Ok(total)
+}
+
+/// Count all later SEND sample relations.
+pub fn segment_later_samples(
+    codes: &Codes,
+    request: &BoundRequest,
+    index: usize,
+) -> Result<u64, String> {
+
+    let link = request.request.links
+        .get(index)
+        .ok_or("missing request segment")?;
+
+    let last = link.messages.iter()
+        .map(|m| m.moment)
+        .max()
+        .ok_or("empty request segment")?;
+
+    let mut total = 0_u64;
+
+    for moment in 1..=last {
+
+        let plan = later_send(
+            codes,
+            request,
+            index,
+            moment,
+        )?;
+
+        total = add(total, plan.answers)?;
+    }
+
+    Ok(total)
+}
+
+/// Plan a complete segment closing.
+///
+/// No reference BAT or FOLD round records
+/// are consumed by this function.
+///
+/// The LOC budget and model subproof inventory
+/// remain explicit, untrusted planning inputs.
+pub fn plan_closing(
+    codes: &Codes,
+    request: &BoundRequest,
+    index: usize,
+    previous_loc: Option<LocBudget>,
+    subproof: SubproofInventory,
+    saved: bool,
+) -> Result<ClosingPlan, String> {
+
+    request.validate_codes(codes)
+        .map_err(|e| e.to_string())?;
+
+    if index >= request.request.links.len() {
+        return Err(
+            "closing segment out of range".into()
+        );
+    }
+
+    let groups = request.groups()
+        .map_err(|e| e.to_string())?;
+
+    let group = groups.get(index)
+        .ok_or("missing closing group")?;
+
+    let carried = match (index, previous_loc) {
+
+        (0, None) => 0,
+
+        (0, Some(_)) => {
+            return Err(
+                "unexpected initial LOC budget".into()
+            );
+        }
+
+        (_, None) => {
+            return Err(
+                "missing preceding LOC budget".into()
+            );
+        }
+
+        (_, Some(budget)) => {
+
+            plan_transition(
+                codes,
+                request,
+                index,
+                budget,
+            )?.carried
+        }
+    };
+
+    let initial_samples =
+        segment_initial_samples(
+            codes,
+            request,
+            index,
+        )?;
+
+    let later_samples =
+        segment_later_samples(
+            codes,
+            request,
+            index,
+        )?;
+
+    let samples =
+        add(initial_samples, later_samples)?;
+
+    let bat_rows = closing_rows(
+        subproof.open_rows,
+        carried,
+        samples,
+    )?;
+
+    let mut rounds = vec![
+        closing_sigma(subproof.sigma_rows)?,
+        closing_bat(bat_rows)?,
+    ];
+
+    rounds.extend(
+        closing_fold(
+            group.k,
+            group.h,
+            saved,
+        )?
+    );
+
+    Ok(ClosingPlan {
+        group: index,
+        carried,
+        initial_samples,
+        later_samples,
+        open_rows: subproof.open_rows,
+        bat_rows,
+        sigma_rows: subproof.sigma_rows,
+        k: group.k,
+        h: group.h,
+        rounds,
+    })
+}
+
+#[cfg(test)]
+mod closing_plan_tests {
+
+    use super::*;
+
+    #[test]
+    fn sigma_round_geometry() {
+
+        let r = closing_sigma(
+            4_347_789
+        ).unwrap();
+
+        assert_eq!(r.name, "BAT-sigma");
+        assert_eq!(r.rows, 4_347_789);
+        assert_eq!(r.draw_e, 1);
+        assert_eq!(r.message_bytes, 0);
+    }
+
+    #[test]
+    fn bat_round_geometry() {
+
+        let r = closing_bat(1536)
+            .unwrap();
+
+        assert_eq!(r.name, "BAT");
+        assert_eq!(r.rows, 1536);
+        assert_eq!(r.draw_e, 1);
+        assert_eq!(r.message_bytes, 0);
+    }
+
+    #[test]
+    fn fold_saved_geometry() {
+
+        let r = closing_fold(
+            9, 0, true,
+        ).unwrap();
+
+        assert_eq!(r.len(), 10);
+        assert_eq!(r[0].name, "FOLD epsilon");
+        assert_eq!(r[0].message_bytes, 24);
+
+        for x in &r[1..] {
+            assert_eq!(x.name, "FOLD round");
+            assert_eq!(x.message_bytes, 48);
+            assert_eq!(x.draw_e, 1);
+        }
+    }
+
+    #[test]
+    fn fold_unsaved_geometry() {
+
+        let r = closing_fold(
+            7, 0, false,
+        ).unwrap();
+
+        assert_eq!(r.len(), 8);
+
+        for x in &r[1..] {
+            assert_eq!(x.message_bytes, 72);
+        }
+    }
+
+    #[test]
+    fn unsupported_mask_folding_rejected() {
+
+        assert!(
+            closing_fold(9, 1, true)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn invalid_fold_dimensions_rejected() {
+
+        assert!(
+            closing_fold(0, 0, true)
+                .is_err()
+        );
+
+        assert!(
+            closing_fold(33, 0, true)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn invalid_batch_counts_rejected() {
+
+        assert!(
+            closing_sigma(0).is_err()
+        );
+
+        assert!(
+            closing_bat(1).is_err()
+        );
+    }
+}
