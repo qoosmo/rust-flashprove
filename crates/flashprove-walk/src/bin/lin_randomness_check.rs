@@ -76,9 +76,9 @@ fn run()->Result<(),String> {
     let args:Vec<String>=env::args()
         .skip(1).collect();
 
-    if args.len()!=2 && args.len()!=5 {
+    if args.len()!=2 && args.len()!=5 && args.len()!=6 {
         return Err(
-            "usage: lin_randomness_check POLICY FIRST_PARAMETERS [LAYOUT SCALES OUTPUT]"
+            "usage: lin_randomness_check POLICY FIRST_PARAMETERS [LAYOUT SCALES SECOND_OUTPUT [SHARED_OUTPUT]]"
                 .into()
         );
     }
@@ -121,7 +121,7 @@ fn run()->Result<(),String> {
 
 
     let configuration: Option<[u8;32]> =
-        if args.len()==5 {
+        if args.len()>=5 {
 
             let layout=fs::read(&args[2])
                 .map_err(|e|e.to_string())?;
@@ -159,6 +159,15 @@ fn run()->Result<(),String> {
             None
 
         };
+
+
+    let mut sized_folded:
+        Option<flashprove_walk::native_stage_sizing::SizedTest>
+        =None;
+
+    let mut sized_omega:
+        Option<flashprove_walk::native_stage_sizing::SizedTest>
+        =None;
 
     let mut generated_second:
         Option<Vec<u8>>=None;
@@ -533,6 +542,15 @@ fn run()->Result<(),String> {
 
         }
 
+
+        if name=="folded" {
+            sized_folded=Some(solved.clone());
+        }
+
+        if name=="omega" {
+            sized_omega=Some(solved.clone());
+        }
+
         compare_test(
             &solved,
             &reference_stages,
@@ -611,7 +629,7 @@ fn run()->Result<(),String> {
     println!("ALTERED_REFERENCE_TAIL_REJECTION=PASS");
     println!("JOINT_RANDOMNESS_FROM_ZERO=PASS");
 
-    if args.len()==5 {
+    if args.len()>=5 {
 
         let bytes=generated_second
             .ok_or(
@@ -641,6 +659,97 @@ fn run()->Result<(),String> {
 
         println!(
             "NATIVE_SIZED_SECOND_PARAMETER_GENERATION=PASS"
+        );
+
+    }
+
+
+    if args.len()==6 {
+
+        let configuration=configuration
+            .ok_or("missing configuration binding")?;
+
+        let folded=sized_folded.as_ref()
+            .ok_or("missing native folded test")?;
+
+        let omega=sized_omega.as_ref()
+            .ok_or("missing native Omega test")?;
+
+        let bytes=
+            flashprove_walk::native_shared_plan
+                ::shared_parameter_bytes(
+                    configuration,
+                    &codes,
+                    &shape,
+                    &settings.shared,
+                    folded,
+                    omega,
+                    item("codes")?,
+                    item("the test on the table")?,
+                )?;
+
+        let parsed=
+            flashprove_transcript::first_query
+                ::parse_parameters(&bytes)
+                .map_err(|e|e.to_string())?;
+
+        let digest=
+            flashprove_transcript::first_query
+                ::parameters_digest(&bytes)
+                .map_err(|e|e.to_string())?;
+
+        let hex:String=digest.iter()
+            .map(|x|format!("{x:02x}"))
+            .collect();
+
+        fs::write(&args[5],&bytes)
+            .map_err(|e|e.to_string())?;
+
+        for (i,r) in parsed.rounds.iter()
+            .enumerate()
+        {
+
+            println!(
+                "NATIVE_SHARED_ROUND round={} name={:?} bytes={} roots={} answers={} draw_e={} nonzero={} positions={} log_n={} rows={} work={}",
+                i+1,
+                r.name,
+                r.message_bytes,
+                r.roots,
+                r.answers,
+                r.draw_e,
+                r.nonzero,
+                r.positions,
+                r.log_n,
+                r.rows,
+                r.work,
+            );
+
+        }
+
+        println!(
+            "NATIVE_SHARED_ROUNDS={}",
+            parsed.rounds.len(),
+        );
+
+        println!(
+            "NATIVE_SHARED_PARAMETER_BYTES={}",
+            bytes.len(),
+        );
+
+        println!(
+            "NATIVE_SHARED_PARAMETER_DIGEST={hex}"
+        );
+
+        println!(
+            "SHARED_PLAN_INPUT=NATIVE_SIZED_TESTS"
+        );
+
+        println!(
+            "SHARED_REFERENCE_ROUND_RECORDS_CONSUMED=NO"
+        );
+
+        println!(
+            "NATIVE_SHARED_PARAMETER_GENERATION=PASS"
         );
 
     }

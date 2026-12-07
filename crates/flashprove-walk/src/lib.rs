@@ -1303,3 +1303,6 @@ pub mod native_lin_randomness;
 
 /// Native subsequent-stage IOPP sizing.
 pub mod native_stage_sizing;
+
+/// Native shared-chain LIN parameter planning.
+pub mod native_shared_plan;
