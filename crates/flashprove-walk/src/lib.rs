@@ -1312,3 +1312,6 @@ pub mod native_first_plan;
 
 /// Native REQ commitment planning.
 pub mod native_req_plan;
+
+/// Native REQ structural sizing load.
+pub mod native_req_load;
