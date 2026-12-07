@@ -1288,3 +1288,6 @@ pub mod native_iopp_plan;
 
 /// Native shape-to-IOPP structural planning.
 pub mod native_shape_plan;
+
+/// Numerical audit of upstream security sizing.
+pub mod native_security_sizing;
