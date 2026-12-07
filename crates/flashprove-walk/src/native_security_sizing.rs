@@ -809,3 +809,295 @@ mod tests {
 
     }
 }
+
+/// Initial LIN load, parameterized by the number
+/// of relations admitted by the caller's sizing rule.
+///
+/// The geometry and the two-message load follow
+/// blocks/frame/lin_frame.h.
+pub fn lin_initial_load(
+    geometry: &StageGeometry,
+    batched_rows: u64,
+) -> Result<Load, String> {
+    if batched_rows == 0 {
+        return Err("missing initial LIN load".into());
+    }
+
+    Ok(Load {
+        cube_bits: geometry.cube_bits()?,
+        messages: 2,
+        batched_rows,
+    })
+}
+
+/// Numerical audit of the query budgets for
+/// an existing sequence of masked IOPP stages.
+///
+/// This is not a production security certificate.
+/// The caller-supplied initial load must be
+/// independently derived, and the arithmetic
+/// must eventually be directed-rounding.
+pub fn derive_query_budgets(
+    settings: &Settings,
+    stages: &[StageGeometry],
+    initial_batched_rows: u64,
+) -> Result<
+    (
+        Vec<crate::native_shape_plan::QueryBudget>,
+        Vec<Analysis>,
+    ),
+    String,
+> {
+    settings.validate()?;
+
+    if stages.len() < 2 {
+        return Err("insufficient IOPP stages".into());
+    }
+
+    if stages.last().map(|g| g.stage.k) != Some(0)
+        || stages.last().map(|g| g.stage.h) != Some(0)
+    {
+        return Err("invalid terminal IOPP stage".into());
+    }
+
+    let mut analyses = Vec::with_capacity(
+        stages.len()
+    );
+
+    for (i, stage) in stages.iter().enumerate() {
+        let load = if i == 0 {
+            lin_initial_load(
+                stage,
+                initial_batched_rows,
+            )?
+        } else {
+            subsequent_load(
+                &stages[i - 1],
+                stage,
+            )?
+        };
+
+        let a = size_group(
+            settings,
+            stage,
+            &load,
+        )?;
+
+        analyses.push(a);
+    }
+
+    let mut budgets = Vec::with_capacity(
+        stages.len()
+    );
+
+    for i in 0..stages.len() {
+        let t = if i + 1 == stages.len() {
+            base_positions(
+                settings,
+                &analyses[i],
+            )?
+        } else {
+            if stages[i].stage.k == 0 {
+                return Err(
+                    "premature terminal stage".into()
+                );
+            }
+
+            cs_positions(
+                settings,
+                &analyses[i],
+                &analyses[i + 1],
+                1,
+                3,
+            )?
+        };
+
+        let budget =
+            crate::native_shape_plan::QueryBudget {
+                positions: t,
+                work: u64::from(
+                    settings.query_work
+                ),
+            };
+
+        stages[i].check_budget(budget)?;
+
+        budgets.push(budget);
+    }
+
+    Ok((budgets, analyses))
+}
+
+/// Parse the numerical security settings used
+/// for REQUEST-scope sizing.
+///
+/// This parses only the security-related policy
+/// items. Full policy authorization remains a
+/// separate production obligation.
+pub fn request_settings_from_policy(
+    policy: &str,
+) -> Result<Settings, String> {
+    let lines: Vec<Vec<&str>> = policy.lines()
+        .map(|line| {
+            line.split('#')
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .collect()
+        })
+        .filter(|line: &Vec<&str>| {
+            !line.is_empty()
+        })
+        .collect();
+
+    let scalar = |name: &str|
+        -> Result<u32, String>
+    {
+        let found: Vec<_> = lines.iter()
+            .filter(|line| line[0] == name)
+            .collect();
+
+        if found.len() != 1
+            || found[0].len() != 2
+        {
+            return Err(format!(
+                "invalid policy scalar {name}"
+            ));
+        }
+
+        found[0][1].parse()
+            .map_err(|_| format!(
+                "invalid policy integer {name}"
+            ))
+    };
+
+    let work = |name: &str|
+        -> Result<u32, String>
+    {
+        let found: Vec<_> = lines.iter()
+            .filter(|line| {
+                line.len() >= 2
+                    && line[0] == "work"
+                    && line[1] == name
+            })
+            .collect();
+
+        if found.len() != 1
+            || found[0].len() != 5
+        {
+            return Err(format!(
+                "invalid work policy {name}"
+            ));
+        }
+
+        found[0][2].parse()
+            .map_err(|_| format!(
+                "invalid work integer {name}"
+            ))
+    };
+
+    let s = Settings {
+        target: scalar("sec")?,
+        samples: u64::from(
+            scalar("answers")?
+        ),
+        instances: 1,
+        field_work: work("field")?,
+        sample_work: work("sample")?,
+        closeness_work: work("closeness")?,
+        query_work: work("positions")?,
+    };
+
+    s.validate()?;
+
+    Ok(s)
+}
+
+#[cfg(test)]
+mod integration_tests {
+    use super::*;
+
+    fn policy() -> &'static str {
+        "sec 128\n\
+         answers 1\n\
+         work field 0 0 0\n\
+         work sample 0 0 0\n\
+         work closeness 0 0 0\n\
+         work positions 20 28 32\n"
+    }
+
+    #[test]
+    fn request_policy_scope() {
+        let s =
+            request_settings_from_policy(
+                policy()
+            ).unwrap();
+
+        assert_eq!(s.target, 128);
+        assert_eq!(s.samples, 1);
+        assert_eq!(s.query_work, 20);
+    }
+
+    #[test]
+    fn changed_policy_changes_budget_goal() {
+        let a =
+            request_settings_from_policy(
+                policy()
+            ).unwrap();
+
+        let changed =
+            policy().replace(
+                "20 28 32",
+                "21 28 32",
+            );
+
+        let b =
+            request_settings_from_policy(
+                &changed
+            ).unwrap();
+
+        assert_eq!(
+            b.goal(b.query_work),
+            2.0 * a.goal(a.query_work),
+        );
+    }
+
+    #[test]
+    fn duplicate_policy_rejected() {
+        let text = format!(
+            "{}sec 128\n",
+            policy(),
+        );
+
+        assert!(
+            request_settings_from_policy(
+                &text
+            ).is_err()
+        );
+    }
+
+    #[test]
+    fn missing_policy_rejected() {
+        assert!(
+            request_settings_from_policy(
+                "sec 128\n"
+            ).is_err()
+        );
+    }
+
+    #[test]
+    fn empty_stage_sequence_rejected() {
+        let s =
+            request_settings_from_policy(
+                policy()
+            ).unwrap();
+
+        assert!(
+            derive_query_budgets(
+                &s,
+                &[],
+                5,
+            ).is_err()
+        );
+    }
+}

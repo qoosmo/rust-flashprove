@@ -21,9 +21,13 @@ use flashprove_walk::{
     native_iopp_plan::second_parameter_bytes,
     native_shape_plan::{
         derive_second_spec,
-        QueryBudget,
         StageGeometry,
     },
+};
+
+use flashprove_walk::native_security_sizing::{
+    derive_query_budgets,
+    request_settings_from_policy,
 };
 
 use std::{env,fs};
@@ -99,20 +103,77 @@ fn run() -> Result<(),String> {
 
     // Explicit security-budget fixture.
     // This is the remaining sizing obligation.
-    let budgets=[
-        QueryBudget {
-            positions:59,
-            work:20,
-        },
-        QueryBudget {
-            positions:75,
-            work:20,
-        },
-        QueryBudget {
-            positions:73,
-            work:20,
-        },
-    ];
+
+    let settings =
+        request_settings_from_policy(
+            std::str::from_utf8(&policy)
+                .map_err(|e| e.to_string())?
+        )?;
+
+    if settings.samples != first.samples {
+        return Err(
+            "policy and plan sample count differ".into()
+        );
+    }
+
+    let stages = shape.test_own.iter()
+        .map(|stage| {
+            StageGeometry::from_stage(
+                &codes,
+                *stage,
+            )
+        })
+        .collect::<Result<Vec<_>,_>>()?;
+
+    // Exploratory initial relation load.
+    // Compare with the conservative generic load
+    // below. The exact upstream initial load
+    // formula is still to be independently mapped.
+    let initial_batched_rows = 5;
+
+    let (budgets, analyses) =
+        derive_query_budgets(
+            &settings,
+            &stages,
+            initial_batched_rows,
+        )?;
+
+    let (conservative, _) =
+        derive_query_budgets(
+            &settings,
+            &stages,
+            1 << 20,
+        )?;
+
+    for (i, b) in budgets.iter().enumerate() {
+        let a = &analyses[i];
+
+        println!(
+            "DERIVED_SECURITY_BUDGET stage={} m={} positions={} work={} list={:.0}",
+            i,
+            a.m,
+            b.positions,
+            b.work,
+            a.list,
+        );
+
+        if b.positions != conservative[i].positions
+            || b.work != conservative[i].work
+        {
+            return Err(
+                "query counts depend on unresolved initial load".into()
+            );
+        }
+    }
+
+    println!(
+        "INITIAL_LOAD_SENSITIVITY=PASS"
+    );
+
+    println!(
+        "SECURITY_BUDGETS_DERIVED_NUMERICALLY=PASS"
+    );
+
 
     for (i,s) in shape.test_own.iter()
         .enumerate()
@@ -198,7 +259,7 @@ fn run() -> Result<(),String> {
     );
 
     println!(
-        "SECURITY_BUDGETS=EXPLICIT_TEST_INPUTS"
+        "SECURITY_BUDGETS=NATIVE_NUMERICAL_AUDIT"
     );
 
     println!(
