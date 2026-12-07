@@ -1279,3 +1279,6 @@ pub mod head_lookup;
 pub mod request_audit;
 
 pub mod native_statement;
+
+/// Canonical native protocol parameter serialization.
+pub mod native_parameters;
