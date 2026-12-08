@@ -318,7 +318,7 @@ pub fn inspect(
 
     // Cross-check the generalized root-tie kernel
     // against the established G0 implementation.
-    let generic = reconstruct_root_ties(proof, chain, 4, 8191, 32, padding)?;
+    let generic = reconstruct_g0_root_ties(proof, chain, 4, 8191, 32, padding)?;
 
     if generic.next_slot != slot
         || generic.next_index != at
@@ -338,17 +338,17 @@ pub fn inspect(
         }
     }
 
-    for bad_roots in [0, 1, 3, 31] {
-        if reconstruct_root_ties(proof, chain, 4, 8191, bad_roots, padding).is_ok() {
+    for bad_roots in [0, 1, 2, 3, 16, 31, 33, 64] {
+        if reconstruct_g0_root_ties(proof, chain, 4, 8191, bad_roots, padding).is_ok() {
             return Err("ROOT TIES: invalid geometry accepted".into());
         }
     }
 
-    if reconstruct_root_ties(proof, chain, 4, 186, 32, padding).is_ok() {
+    if reconstruct_g0_root_ties(proof, chain, 4, 186, 32, padding).is_ok() {
         return Err("ROOT TIES: insufficient capacity accepted".into());
     }
 
-    if reconstruct_root_ties(proof, chain, chain.rounds.len(), 8191, 32, padding).is_ok() {
+    if reconstruct_g0_root_ties(proof, chain, chain.rounds.len(), 8191, 32, padding).is_ok() {
         return Err("ROOT TIES: truncated transcript accepted".into());
     }
 
@@ -513,6 +513,43 @@ pub struct RootTies {
     pub plane_roots: Vec<u32>,
     pub next_slot: u32,
     pub next_index: usize,
+}
+
+/// Strict G0 root-inventory boundary for the supported
+/// H821 inference profile.
+///
+/// The generic reconstruction kernel intentionally supports
+/// partial and non-power-of-two inventories, including WF.
+/// G0 must instead consume its complete plane-root inventory.
+fn reconstruct_g0_root_ties(
+    proof: &[u8],
+    chain: &ChainWalk,
+    at: usize,
+    capacity: usize,
+    roots: usize,
+    padding: E,
+) -> Result<RootTies, String> {
+    if roots != 32 {
+        return Err(
+            "G0 ROOT TIES: invalid root inventory".into()
+        );
+    }
+
+    let result = reconstruct_root_ties(
+        proof, chain, at, capacity, roots, padding
+    )?;
+
+    if result.plane_roots.len() != 32
+        || result.equations.len() != 31
+        || result.next_slot != 187
+        || Some(result.next_index) != at.checked_add(93)
+    {
+        return Err(
+            "G0 ROOT TIES: incomplete reconstruction".into()
+        );
+    }
+
+    Ok(result)
 }
 
 pub fn reconstruct_root_ties(
