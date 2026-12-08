@@ -35,7 +35,8 @@ fn eq_high(p: &[E], i: usize) -> E {
     })
 }
 
-pub fn reference_layout(policy: &[u8]) -> Result<Layout, String> {
+/// Policy-derived weight layout, independent of model size.
+pub fn policy_layout(policy: &[u8]) -> Result<Layout, String> {
     let s = std::str::from_utf8(policy).map_err(|_| "FACTORS: policy encoding")?;
 
     let mut p = BTreeMap::new();
@@ -83,7 +84,12 @@ pub fn reference_layout(policy: &[u8]) -> Result<Layout, String> {
 
     let lk = lk.ok_or("FACTORS: missing table configuration")?;
 
-    let lay = Layout::build(&shape, lk)?;
+    Ok(Layout::build(&shape, lk)?)
+}
+
+/// Preserve the existing small-model inference geometry gate.
+pub fn reference_layout(policy: &[u8]) -> Result<Layout, String> {
+    let lay = policy_layout(policy)?;
 
     if lay.lk != 11 || lay.units.len() != 66 || lay.rows != 59392 {
         return Err("FACTORS: reference weight layout".into());

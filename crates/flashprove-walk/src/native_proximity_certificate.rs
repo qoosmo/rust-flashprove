@@ -279,9 +279,14 @@ pub fn johnson(
     })
 }
 
-pub fn at_distance(
+pub fn at_distance(word: Word, agree: I) -> Result<ProximityBounds,String> {
+    at_distance_from(word, agree, None)
+}
+
+fn at_distance_from(
     word: Word,
     agree: I,
+    driver: Option<(Word, u64)>,
 ) -> Result<ProximityBounds,String> {
 
     let rate = rho(word)?;
@@ -367,8 +372,25 @@ pub fn at_distance(
     if m_lo != m_hi {
         println!("JOHNSON_SLACK_ENCLOSED n={} k={} m_lo={} m_hi={}",
             word.n, word.k, m_lo, m_hi);
+        if let Some((source, parameter)) = driver {
+            println!("JOHNSON_SLACK_DRIVER n={} k={} m={parameter}",source.n,source.k);
+        }
     }
-    let count = johnson_count_enclosure(word, delta, m_lo, m_hi)?;
+    let count = if let Some(reference_m) = driver.and_then(|(source, parameter)|
+        crate::native_security_sizing::equal_rate_reference_slack(word, source, parameter)
+    ) {
+        // The provenance of agree is essential: an arbitrary interval
+        // alone does not justify resolving this integer boundary.
+        if !(m_lo..=m_hi).contains(&reference_m) {
+            return Err(format!("reference slack {reference_m} outside [{m_lo},{m_hi}]"));
+        }
+        if m_lo != m_hi {
+            println!("JOHNSON_REFERENCE_SLACK_RESOLVED n={} k={} m={reference_m}",word.n,word.k);
+        }
+        johnson_count(word, delta, reference_m)?
+    } else {
+        johnson_count_enclosure(word, delta, m_lo, m_hi)?
+    };
 
     let twice_errors =
         u(2)?.mul(errors)?;
@@ -453,9 +475,10 @@ pub fn analyse(
                 johnson(mask,m)?;
 
             let a =
-                at_distance(
+                at_distance_from(
                     main,
                     z.agree,
+                    Some((mask,m)),
                 )?;
 
             (a,z)
@@ -466,9 +489,10 @@ pub fn analyse(
                 johnson(main,m)?;
 
             let z =
-                at_distance(
+                at_distance_from(
                     mask,
                     a.agree,
+                    Some((main,m)),
                 )?;
 
             (a,z)
@@ -1032,6 +1056,24 @@ mod tests {
         // A target between the two counts cannot become a proved bound.
         let target = I::exact((lower.upper() + upper.lower()) / 2.0).unwrap();
         assert_eq!(result.count.le(target), Decision::Undetermined);
+    }
+
+    #[test]
+    fn shared_rate_boundary_uses_proven_reference_rounding() {
+        let w=Word {n:32768,k:284};
+        let a=johnson(w,202).unwrap();
+        let result=at_distance_from(w,a.agree,Some((w,202))).unwrap();
+        let expected=johnson_count(w,result.delta,203).unwrap();
+        assert_eq!(result.count,expected);
+        let smaller=johnson_count(w,result.delta,202).unwrap();
+        let threshold=I::exact((smaller.upper()+expected.lower())/2.0).unwrap();
+        assert_eq!(result.count.le(threshold),Decision::Disproven);
+        // Without provenance the same interval must stay unresolved.
+        assert_eq!(at_distance(w,a.agree).unwrap().count.le(threshold),Decision::Undetermined);
+        let w=Word {n:4096,k:1024};
+        let a=johnson(w,256).unwrap();
+        let result=at_distance_from(w,a.agree,Some((w,256))).unwrap();
+        assert_eq!(result.count,johnson_count(w,result.delta,256).unwrap());
     }
 
     #[test]

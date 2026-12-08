@@ -69,63 +69,34 @@ fn blank(name:&str)->Round {
 
 }
 
-/// Number of variables of the oracle message
-/// sampled by SEND.
-///
-/// This implements the current message geometry:
-/// plain main rows, or a single mask-only row.
-/// Mixed main/mask messages require another mapping.
+/// SEND sample cube, following upstream blocks/iop/send.h::Send::cube.
+/// Each present part is padded independently; a mixed message adds
+/// one part-selection variable. An ahead fold mask with answers=0 is
+/// not sampled by SEND and is not included in this cube.
 pub fn oracle_cube_bits(
     codes:&Codes,
     shape:&OracleShape,
 )->Result<u32,String> {
-
-    match (shape.main_rows,shape.mask_rows) {
-
-        (main,0) if main>0 => {
-
-            let code=shape.code
-                .ok_or("missing main code")?;
-
-            let c=codes.base
-                .get(code as usize)
-                .ok_or("unknown main code")?;
-
-            ceil_log2(main)
-                .checked_add(
-                    ceil_log2(c.ell)
-                )
-                .ok_or_else(
-                    ||"oracle cube overflow".into()
-                )
-
-        }
-
-        (0,mask) if mask>0 => {
-
-            let code=shape.mask_code
-                .ok_or("missing mask code")?;
-
-            let c=codes.mask
-                .get(code as usize)
-                .ok_or("unknown mask code")?;
-
-            ceil_log2(mask)
-                .checked_add(
-                    ceil_log2(c.ell)
-                )
-                .ok_or_else(
-                    ||"mask cube overflow".into()
-                )
-
-        }
-
-        _=>Err(
-            "unsupported shared SEND message shape".into()
-        ),
-
+    let main=if shape.main_rows>0 {
+        let id=shape.code.ok_or("missing main code")?;
+        let c=codes.base.get(id as usize).ok_or("unknown main code")?;
+        if !c.ok() { return Err("invalid main code".into()); }
+        Some(ceil_log2(shape.main_rows).checked_add(c.log_ell())
+            .ok_or("main cube overflow")?)
+    } else { None };
+    let mask=if shape.mask_rows>0 {
+        let id=shape.mask_code.ok_or("missing mask code")?;
+        let c=codes.mask.get(id as usize).ok_or("unknown mask code")?;
+        if !c.ok() { return Err("invalid mask code".into()); }
+        Some(ceil_log2(shape.mask_rows).checked_add(c.log_ell())
+            .ok_or("mask cube overflow")?)
+    } else { None };
+    match (main,mask) {
+        (Some(a),Some(b))=>a.max(b).checked_add(1)
+            .ok_or_else(||"mixed SEND cube overflow".into()),
+        (Some(a),None)|(None,Some(a))=>Ok(a),
+        (None,None)=>Err("empty SEND message".into()),
     }
-
 }
 
 pub fn folded_bat_rows(
@@ -503,6 +474,31 @@ pub fn shared_parameter_bytes(
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn mixed_send_cube_full_size_and_mask_dominant() {
+        use flashprove_iop::code::Code;
+        let codes=Codes {
+            base:vec![Code {log_n:22,ell:1<<18,r:98}],
+            mask:vec![Code {log_n:13,ell:256,r:49}],
+        };
+        let mut shape=OracleShape {
+            code:Some(0),main_rows:1,main_deg:3,
+            mask_rows:1,mask_code:Some(0),answers:1,
+        };
+        assert_eq!(oracle_cube_bits(&codes,&shape).unwrap(),19);
+        shape.mask_rows=1<<12;
+        assert_eq!(oracle_cube_bits(&codes,&shape).unwrap(),21);
+        shape.mask_rows=0;
+        assert_eq!(oracle_cube_bits(&codes,&shape).unwrap(),18);
+        shape.main_rows=0;
+        shape.mask_rows=1;
+        assert_eq!(oracle_cube_bits(&codes,&shape).unwrap(),8);
+        shape.mask_code=None;
+        assert!(oracle_cube_bits(&codes,&shape).is_err());
+        shape.mask_rows=0;
+        assert!(oracle_cube_bits(&codes,&shape).is_err());
+    }
 
     #[test]
     fn folded_bat_formula() {

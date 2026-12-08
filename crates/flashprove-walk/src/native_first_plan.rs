@@ -412,8 +412,8 @@ impl FirstPlanner {
 
     /// First-chain LIN SEND of W.
     ///
-    /// Current topology: one main message,
-    /// one tree, and the fresh mask rides.
+    /// One sampled W message (possibly with a pad mask row),
+    /// one tree, and the unsampled fresh fold mask rides.
     pub fn lin_first(
         &mut self,
         codes:&Codes,
@@ -424,7 +424,7 @@ impl FirstPlanner {
         if shape.own_split_needed()
             ||!shape.masks_ahead
             ||!shape.masks_ride
-            ||shape.w.mask_rows!=0
+            ||shape.w.main_rows==0
             ||u64::from(shape.w.answers)!=samples
         {
 

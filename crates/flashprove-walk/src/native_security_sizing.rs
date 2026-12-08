@@ -235,9 +235,56 @@ pub fn johnson(
     })
 }
 
-pub fn at_distance(
+/// Resolve the upstream directed-rounding convention for a shared
+/// Johnson radius when the two codes have exactly the same rate.
+///
+/// Let r = sqrt(k/n), a = r + r/m. The real quotient r/(a-r)
+/// is m. Upstream uses ceil of the 192-bit *upper* endpoint.
+/// For dyadic rates, the root is dyadic iff the reduced numerator
+/// is a square and the reduced denominator exponent is even.
+/// If the root or r/m is not dyadic, the upper quotient is strictly
+/// greater than m (upper root, lower positive slack). Otherwise all
+/// these operations are exact in 192 bits for the admitted sizes.
+/// The interval certificate separately checks the resulting integer
+/// against its outward-rounded enclosure; no error bound is waived.
+pub(crate) fn equal_rate_reference_slack(
+    word: Word, driver: Word, m: u64,
+) -> Option<u64> {
+    if m < 3 || m > (1_u64 << 40)
+        || word.k == 0 || word.k >= word.n
+        || driver.k == 0 || driver.k >= driver.n
+        || !word.n.is_power_of_two() || !driver.n.is_power_of_two()
+        || u128::from(word.k) * u128::from(driver.n)
+            != u128::from(driver.k) * u128::from(word.n)
+    {
+        return None;
+    }
+    let t = word.k.trailing_zeros();
+    let exponent = word.n.trailing_zeros().checked_sub(t)?;
+    let odd = word.k >> t;
+    // Exact integer square root, not a floating-point equality test.
+    let (mut lo, mut hi) = (0_u64, 1_u64 << 32);
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if u128::from(mid) * u128::from(mid) <= u128::from(odd) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let odd_m = m >> m.trailing_zeros();
+    let exact = exponent % 2 == 0 && lo * lo == odd && lo % odd_m == 0;
+    if exact { Some(m) } else { m.checked_add(1) }
+}
+
+pub fn at_distance(word: Word, agree: f64) -> Option<Proximity> {
+    at_distance_from(word, agree, None)
+}
+
+fn at_distance_from(
     word: Word,
     agree: f64,
+    driver: Option<(Word, u64)>,
 ) -> Option<Proximity> {
 
     if word.k >= word.n
@@ -285,7 +332,9 @@ pub fn at_distance(
         return None;
     }
 
-    let m = (q as u64).max(3);
+    let m = driver.and_then(|(source, parameter)|
+        equal_rate_reference_slack(word, source, parameter)
+    ).unwrap_or((q as u64).max(3));
 
     let list =
         if 2.0*delta*(word.n as f64)
@@ -349,8 +398,8 @@ pub fn analyse(
         let z = johnson(mask,m)?;
 
         let a =
-            at_distance(
-                main,z.agree,
+            at_distance_from(
+                main,z.agree,Some((mask,m)),
             )?;
 
         (a,z)
@@ -360,8 +409,8 @@ pub fn analyse(
         let a = johnson(main,m)?;
 
         let z =
-            at_distance(
-                mask,a.agree,
+            at_distance_from(
+                mask,a.agree,Some((main,m)),
             )?;
 
         (a,z)
@@ -703,6 +752,26 @@ pub fn subsequent_load(
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn reference_equal_rate_slack_cases() {
+        // Known answers from pinned blocks/numbers/real.h, q.hi.ceil().
+        for (n,k,m,expected) in [
+            (32768,284,202,203), (32768,284,201,202),
+            (4096,1024,348,349), (4096,1024,256,256),
+            (4096,576,3,3), (4096,576,5,6),
+        ] {
+            let w=Word { n,k };
+            let repeated=Word { n:2*n,k:2*k };
+            assert_eq!(equal_rate_reference_slack(w,repeated,m),Some(expected));
+            let a=johnson(w,m).unwrap();
+            let z=at_distance_from(w,a.agree,Some((w,m))).unwrap();
+            assert_eq!(z.source,CountSource::Johnson);
+            assert_eq!(z.m,expected);
+        }
+        let w=Word { n:32768,k:284 };
+        assert_eq!(equal_rate_reference_slack(w,Word {n:32768,k:285},202),None);
+    }
 
     #[test]
     fn exact_power_of_two_queries() {

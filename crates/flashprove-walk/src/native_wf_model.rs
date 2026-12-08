@@ -9,7 +9,7 @@ use crate::native_wf_partition::{
     multiplicity_layout,index_mask_entries,
 };
 
-use crate::model_weight_factors::reference_layout;
+use crate::model_weight_factors::policy_layout;
 
 #[derive(Debug,Clone,Copy)]
 pub struct Unit {
@@ -292,7 +292,7 @@ pub fn lookup_capacity(
 }
 
 pub fn derive(policy:&[u8])->Result<WfModel,String> {
-    let lay=reference_layout(policy)?;
+    let lay=policy_layout(policy)?;
 
     let mut units=Vec::new();
 

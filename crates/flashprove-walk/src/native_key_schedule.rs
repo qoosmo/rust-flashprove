@@ -74,12 +74,15 @@ fn position_rounds(
     p:&Parameters,
     skip:usize,
 )->Vec<u64> {
-    p.rounds.iter()
-        .skip(skip)
-        .enumerate()
-        .filter(|(_,r)|r.positions!=0)
-        .map(|(i,_)|i as u64+1)
-        .collect()
+    let mut at=0_u64;
+    let mut out=Vec::new();
+    for r in p.rounds.iter().skip(skip) {
+        for _ in 0..r.count {
+            at+=1;
+            if r.positions!=0 { out.push(at); }
+        }
+    }
+    out
 }
 
 fn tree(
@@ -146,9 +149,11 @@ pub fn derive(
     if lin.matrix_rows!=model.rows
         || !lin.masks_ride
         || lin.own_split_needed()
-        || lin.test_u.len()!=3
-        || lin.test_omega.len()!=3
-        || lin.test_own.len()!=3
+        || !lin.shared_split_needed()
+        || !lin.masks_ahead
+        || !(2..=9).contains(&lin.test_u.len())
+        || !(2..=9).contains(&lin.test_omega.len())
+        || !(2..=9).contains(&lin.test_own.len())
     {
         return Err(
             "unsupported KEY schedule topology".into()
@@ -166,7 +171,11 @@ pub fn derive(
     let b=position_rounds(&p2,0);
     let c=position_rounds(&p3,0);
 
-    if a.len()!=4 ||b.len()!=7 ||c.len()!=3 {
+    let (nu,no,nw)=(lin.test_u.len(),lin.test_omega.len(),lin.test_own.len());
+    let nf=crate::native_code_inventory::stage_choices(
+        std::str::from_utf8(policy).map_err(|e|e.to_string())?,"once-ranges"
+    )?.len()+1;
+    if !(2..=9).contains(&nf) || a.len()!=nf || b.len()!=1+nu+no || c.len()!=nw {
         return Err(format!(
             "unsupported opening-round inventory: {a:?} {b:?} {c:?}"
         ));
@@ -174,12 +183,12 @@ pub fn derive(
 
     // Extract WF stage geometry from canonical
     // ranges metadata. Its tail contains:
-    // stage count, four stage records, masks_ride.
+    // stage count, policy-derived stage records, masks_ride.
 
     let ranges=item(&p1,"ranges")?;
 
     let tail=ranges.get(
-        ranges.len().checked_sub(144)
+        ranges.len().checked_sub(16+32*nf)
             .ok_or("truncated WF ranges")?..
     ).ok_or("missing WF stage tail")?;
 
@@ -192,7 +201,7 @@ pub fn derive(
         ))
     };
 
-    if word(0)?!=4 ||word(17)?!=1 {
+    if word(0)?!=nf as u64 ||word(1+4*nf)?!=1 {
         return Err("unsupported WF stage tail".into());
     }
 
@@ -244,10 +253,10 @@ pub fn derive(
 
     add(&mut schedule,ONCE,a[0],&[&wf])?;
 
-    for i in 1..4 {
+    for i in 1..nf {
         let (m,z,k,h)=stage(i)?;
 
-        let (main,mask)=if i==3 {
+        let (main,mask)=if i+1==nf {
             (vec![3,3],vec![3,3])
         } else {
             (
@@ -318,65 +327,35 @@ pub fn derive(
 
     add(&mut schedule,SHARED,b[1],&[&u,&split])?;
 
-    let u1=lin.test_u[1];
+    let fresh=|chain:u64,root:usize,number:u32,stage:flashprove_iop::shapes::IoppStage,terminal:bool| -> Result<Tree,String> {
+        let (main,mask)=if terminal {
+            if stage.k!=0 || stage.h!=0 { return Err("invalid terminal tree".into()); }
+            (vec![3,3],vec![3,3])
+        } else {
+            (vec![3*rows(stage.k)?,0],vec![3*rows(stage.h)?,3*rows(stage.h)?])
+        };
+        Ok(tree(chain,root,number,main_n(stage.code)?,mask_n(stage.mask_code)?,main,mask))
+    };
 
-    let ut=tree(
-        SHARED,3,3,
-        main_n(u1.code)?,
-        mask_n(u1.mask_code)?,
-        vec![3*rows(u1.k)?,0],
-        vec![3*rows(u1.h)?,3*rows(u1.h)?],
-    );
-
-    add(&mut schedule,SHARED,b[2],&[&ut])?;
-
-    let u2=lin.test_u[2];
-
-    let ub=tree(
-        SHARED,4,4,
-        main_n(u2.code)?,
-        mask_n(u2.mask_code)?,
-        vec![3,3],vec![3,3],
-    );
-
-    add(&mut schedule,SHARED,b[3],&[&ub])?;
+    for i in 1..nu {
+        let number=i+2;
+        let t=fresh(SHARED,number,number as u32,lin.test_u[i],i+1==nu)?;
+        add(&mut schedule,SHARED,b[1+i],&[&t])?;
+    }
 
     let rider_n=mask_n(o0.mask_code)?;
-
+    let rider_number=nu+2;
     let omega_rider=tree(
-        SHARED,5,5,
-        rider_n,rider_n,
-        vec![0],
-        vec![3*rows(o0.h)?],
+        SHARED,rider_number,rider_number as u32,
+        rider_n,rider_n,vec![0],vec![3*rows(o0.h)?],
     );
+    add(&mut schedule,SHARED,b[1+nu],&[&omega,&split,&omega_rider])?;
 
-    add(
-        &mut schedule,SHARED,b[4],
-        &[&omega,&split,&omega_rider],
-    )?;
-
-    let o1=lin.test_omega[1];
-
-    let ot=tree(
-        SHARED,6,6,
-        main_n(o1.code)?,
-        mask_n(o1.mask_code)?,
-        vec![3*rows(o1.k)?,0],
-        vec![3*rows(o1.h)?,3*rows(o1.h)?],
-    );
-
-    add(&mut schedule,SHARED,b[5],&[&ot])?;
-
-    let o2=lin.test_omega[2];
-
-    let ob=tree(
-        SHARED,7,7,
-        main_n(o2.code)?,
-        mask_n(o2.mask_code)?,
-        vec![3,3],vec![3,3],
-    );
-
-    add(&mut schedule,SHARED,b[6],&[&ob])?;
+    for i in 1..no {
+        let number=rider_number+i;
+        let t=fresh(SHARED,number,number as u32,lin.test_omega[i],i+1==no)?;
+        add(&mut schedule,SHARED,b[1+nu+i],&[&t])?;
+    }
 
     // SECOND: inherited index masks, W and Omega.
 
@@ -392,7 +371,7 @@ pub fn derive(
     let w0=lin.test_own[0];
 
     let w=tree(
-        ONCE,5,5,
+        ONCE,nf+1,(nf+1) as u32,
         main_n(w0.code)?,
         mask_n(w0.mask_code)?,
         vec![3*lin.w.main_rows as usize,0],
@@ -407,36 +386,85 @@ pub fn derive(
         &[&index,&w,&omega],
     )?;
 
-    let w1=lin.test_own[1];
+    // The SECOND book retains ONCE's trees and adopts Omega in one slot.
+    // Fresh SECOND roots have local root indices starting at zero, but their
+    // hashed tree numbers follow the inherited and adopted slots.
+    for i in 1..nw {
+        let number=nf+2+i;
+        let t=fresh(SECOND,i-1,number as u32,lin.test_own[i],i+1==nw)?;
+        add(&mut schedule,SECOND,c[i],&[&t])?;
+    }
 
-    let wt=tree(
-        SECOND,0,7,
-        main_n(w1.code)?,
-        mask_n(w1.mask_code)?,
-        vec![3*rows(w1.k)?,0],
-        vec![3*rows(w1.h)?,3*rows(w1.h)?],
-    );
-
-    add(&mut schedule,SECOND,c[1],&[&wt])?;
-
-    let w2=lin.test_own[2];
-
-    let wb=tree(
-        SECOND,1,8,
-        main_n(w2.code)?,
-        mask_n(w2.mask_code)?,
-        vec![3,3],vec![3,3],
-    );
-
-    add(&mut schedule,SECOND,c[2],&[&wb])?;
-
-    if schedule.len()!=19
-        ||schedule.by_round.len()!=14
-    {
-        return Err(
-            "incorrect derived opening inventory".into()
-        );
+    let rounds=nf+1+nu+no+nw;
+    // The two shared tests and the second test contain respectively one,
+    // two, and two extra openings relative to one opening per draw round.
+    if schedule.len()!=rounds+5 || schedule.by_round.len()!=rounds {
+        return Err("incorrect derived opening inventory".into());
     }
 
     Ok(schedule)
+}
+
+#[cfg(test)]
+mod mig01_key_corpus {
+    use super::*;
+    use crate::{binding_root, walk_chain, BindingShape, ChainInputs, Session};
+    use crate::native_model_identity::{configuration,public_shape,read_unproved_table,identify_anchor,TableRole};
+    use crate::native_statement::{encode_items,derive_shared,derive_second};
+    use flashprove_transcript::first_query::parameters_digest;
+
+    fn replay(proof:&[u8],offset:usize,config:[u8;32],root:[u8;32],table:&[u8],native:&NativeKeyParameters,schedule:&OpeningSchedule)->Result<(),String>{
+        let mut p1=parse_parameters(&native.once).map_err(|e|e.to_string())?;
+        let p2=parse_parameters(&native.shared).map_err(|e|e.to_string())?;
+        let p3=parse_parameters(&native.second).map_err(|e|e.to_string())?;
+        let pd1=parameters_digest(&native.once).map_err(|e|e.to_string())?;
+        let pd2=parameters_digest(&native.shared).map_err(|e|e.to_string())?;
+        let pd3=parameters_digest(&native.second).map_err(|e|e.to_string())?;
+        if p1.rounds.first().map(|r|r.name.as_str())!=Some("RECORD") { return Err("missing RECORD".into()); }
+        p1.rounds.remove(0);
+        let binding=BindingShape::from_item(item(&p1,"binding tree")?).map_err(|e|e.to_string())?;
+        let mut session=Session::default();
+        let statement=encode_items(&[("table",table)])?;
+        let c1=walk_chain(proof,offset,&ChainInputs{label:ONCE,plan:&p1,parameters_digest:pd1,statement:&statement,configuration:config,schedule,given_salt:None,table_root:Some(root),follows:&[]},&mut session).map_err(|e|format!("ONCE: {e:?}"))?;
+        println!("KEY_REPLAY_CHAIN label=ONCE rounds={} roots={} openings={} end={}",c1.rounds.len(),c1.roots.len(),c1.openings.len(),c1.end);
+        let seal1=c1.seal.ok_or("missing ONCE seal")?;
+        let (broot,place,used)=binding_root(proof.get(c1.end..).ok_or("binding offset")?,binding,&config,&seal1).map_err(|e|e.to_string())?;
+        if place!=0 {return Err("invalid KEY binding place".into());}
+        let statement=derive_shared(table,&broot)?;
+        let c2=walk_chain(proof,c1.end.checked_add(used).ok_or("binding overflow")?,&ChainInputs{label:SHARED,plan:&p2,parameters_digest:pd2,statement:&statement,configuration:config,schedule,given_salt:Some(broot),table_root:Some(root),follows:&[]},&mut session).map_err(|e|format!("SHARED: {e:?}"))?;
+        println!("KEY_REPLAY_CHAIN label=SHARED rounds={} roots={} openings={} end={}",c2.rounds.len(),c2.roots.len(),c2.openings.len(),c2.end);
+        let seal2=c2.seal.ok_or("missing SHARED seal")?;
+        let statement=derive_second(&seal1,&seal2)?;
+        let c3=walk_chain(proof,c2.end,&ChainInputs{label:SECOND,plan:&p3,parameters_digest:pd3,statement:&statement,configuration:config,schedule,given_salt:None,table_root:Some(root),follows:&[&c1,&c2]},&mut session).map_err(|e|format!("SECOND: {e:?}"))?;
+        println!("KEY_REPLAY_CHAIN label=SECOND rounds={} roots={} openings={} end={}",c3.rounds.len(),c3.roots.len(),c3.openings.len(),c3.end);
+        if c3.end!=proof.len() || c1.openings.len()+c2.openings.len()+c3.openings.len()!=schedule.len(){return Err("incomplete KEY replay".into());}
+        Ok(())
+    }
+    #[test]
+    #[ignore="requires pinned upstream proof corpus"]
+    fn key_replay_all_profiles(){
+        let base=std::path::PathBuf::from(std::env::var_os("FP_KEY_FIXTURES").expect("fixture directory"));
+        for name in ["full-size","full-size-clipped-gap","accepted-proof","accepted-proof-clipped-gap"] {
+            println!("MIG01_KEY_START={name}");
+            let f=base.join(name);
+            let read=|p:&str|std::fs::read(f.join(p)).unwrap_or_else(|e|panic!("{name}: {p}: {e}"));
+            let (policy,layout,scales,key)=(read("config/policy.txt"),read("config/layout.txt"),read("config/KL.bin"),read("ivk/key.bin"));
+            let id=read("ID.txt"); let id=std::str::from_utf8(&id).unwrap().trim(); assert_eq!(id.len(),64);
+            let mut expected=[0u8;32];for(i,x)in expected.iter_mut().enumerate(){*x=u8::from_str_radix(&id[2*i..2*i+2],16).unwrap();}
+            let config=configuration(&policy,&layout,&scales).unwrap();
+            let table=read_unproved_table(&key,TableRole::Anchor,config,public_shape(&policy).unwrap()).unwrap();
+            let identified=identify_anchor(table,&expected).unwrap();let table=identified.table();
+            let model=crate::native_wf_model::derive(&policy).unwrap_or_else(|e|panic!("{name}: WF geometry: {e}"));
+            println!("KEY_WF_GEOMETRY rows={} column_bits={} pending={} masks={} main_rows={} own_mask_rows={} index_mask_rows={}",model.rows,model.k_col,model.pending,model.index_masks,model.main_rows,model.own_mask_rows,model.index_mask_rows);
+            let native=crate::native_key_inputs::derive(&policy,&layout,&scales).unwrap_or_else(|e|panic!("{name}: KEY parameters: {e}"));
+            let schedule=derive(&policy,&native).unwrap_or_else(|e|panic!("{name}: KEY schedule: {e}"));
+            println!("KEY_NATIVE_PLAN_BYTES once={} shared={} second={} openings={} rounds={}",native.once.len(),native.shared.len(),native.second.len(),schedule.len(),schedule.by_round.len());
+            let item=table.table_item();let run=|proof:&[u8]|replay(proof,table.proof_offset(),config,table.root(),&item,&native,&schedule);
+            run(&key).unwrap_or_else(|e|panic!("{name}: KEY replay: {e}"));
+            println!("MIG01_KEY_TRANSCRIPT_MERKLE_PASS={name}");
+            let mut bad=key.clone();*bad.last_mut().unwrap()^=1;
+            let e=run(&bad).expect_err("corrupted KEY replay accepted");
+            println!("MIG01_KEY_REPLAY_NEGATIVE_PASS={name} reason={e}");
+        }
+    }
 }
