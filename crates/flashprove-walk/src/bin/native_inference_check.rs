@@ -4,8 +4,8 @@ use flashprove_walk::{
     native_link_public::verify_leaf,
     native_first_parameters::generate_all,
     request_audit::{
-        NativeAllParametersInputs,
-        audit_native_all_parameters,
+        NativeStatementAuditInputs,
+        audit_native_statement,
     },
 };
 
@@ -197,8 +197,8 @@ fn run() -> Result<(), String> {
     println!("E2E_ALL_PARAMETERS_BYTE_EXACT=PASS");
 
 
-    let completed = audit_native_all_parameters(
-        NativeAllParametersInputs {
+    let completed = audit_native_statement(
+        NativeStatementAuditInputs {
             leaf: &leaf,
             proof: &proof,
             request: &request,
@@ -206,13 +206,150 @@ fn run() -> Result<(), String> {
             policy: &policy,
             layout: &layout,
             scales: &scales,
-            first_statement: &native_statement,
+            authorized_copy: 0,
             schedule,
         }
     )?;
 
     println!("E2E_AUDIT_RESULT={completed:?}");
     println!("E2E_AUTHENTICATED_INFERENCE=PASS");
+
+    println!("E2E_NATIVE_STATEMENT_API=PASS");
+
+    // Parse a fresh schedule for each independent
+    // invocation of the complete verifier.
+    let run_negative = |
+        name: &str,
+        copy: u32,
+        p: &[u8],
+        req: &[u8],
+        rep: &[u8],
+        sc: &[u8],
+    | -> Result<(), String> {
+
+        let schedule =
+            OpeningSchedule::parse(&schedule_text)
+                .map_err(|e| e.to_string())?;
+
+        let result = std::panic::catch_unwind(
+            std::panic::AssertUnwindSafe(|| {
+                audit_native_statement(
+                    NativeStatementAuditInputs {
+                        leaf: &leaf,
+                        authorized_copy: copy,
+                        proof: p,
+                        request: req,
+                        reply: rep,
+                        policy: &policy,
+                        layout: &layout,
+                        scales: sc,
+                        schedule,
+                    }
+                )
+            })
+        );
+
+        match result {
+            Ok(Err(e)) => {
+                if e.contains("internal verifier panic") {
+                    return Err(format!(
+                        "negative {name}: internal panic: {e}"
+                    ));
+                }
+
+                println!(
+                    "NATIVE_STATEMENT_NEGATIVE name={name} rejected=PASS reason={e}"
+                );
+
+                Ok(())
+            }
+
+            Ok(Ok(_)) => Err(format!(
+                "negative {name}: invalid input accepted"
+            )),
+
+            Err(_) => Err(format!(
+                "negative {name}: verifier panicked"
+            )),
+        }
+    };
+
+    run_negative(
+        "wrong_copy",
+        1, &proof, &request, &reply, &scales
+    )?;
+
+    let mut wrong_copy_proof = proof.clone();
+
+    wrong_copy_proof[8..12]
+        .copy_from_slice(&1u32.to_le_bytes());
+
+    run_negative(
+        "modified_proof_copy",
+        0, &wrong_copy_proof,
+        &request, &reply, &scales
+    )?;
+
+    let mut wrong_request = request.clone();
+
+    if wrong_request.is_empty() {
+        return Err("empty reference request".into());
+    }
+
+    wrong_request[0] ^= 1;
+
+    run_negative(
+        "modified_request",
+        0, &proof, &wrong_request,
+        &reply, &scales
+    )?;
+
+    let mut wrong_reply = reply.clone();
+    wrong_reply[0] ^= 1;
+
+    run_negative(
+        "modified_reply",
+        0, &proof, &request,
+        &wrong_reply, &scales
+    )?;
+
+    let mut wrong_scales = scales.clone();
+
+    if wrong_scales.is_empty() {
+        return Err("empty reference scales".into());
+    }
+
+    wrong_scales[0] ^= 1;
+
+    run_negative(
+        "modified_configuration",
+        0, &proof, &request,
+        &reply, &wrong_scales
+    )?;
+
+    run_negative(
+        "truncated_proof",
+        0, &proof[..proof.len()-1],
+        &request, &reply, &scales
+    )?;
+
+    run_negative(
+        "invalid_reply_length",
+        0, &proof, &request,
+        &reply[..3], &scales
+    )?;
+
+    let mut trailing_proof = proof.clone();
+    trailing_proof.push(0);
+
+    run_negative(
+        "trailing_proof",
+        0, &trailing_proof,
+        &request, &reply, &scales
+    )?;
+
+    println!("NATIVE_STATEMENT_NEGATIVES=8/8");
+
 
     println!("PRODUCTION_ACCEPTANCE=NOT_ESTABLISHED");
 

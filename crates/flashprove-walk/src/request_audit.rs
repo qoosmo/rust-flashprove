@@ -4396,3 +4396,69 @@ pub fn audit_native_all_parameters(
         }
     )
 }
+
+/// Authenticated inference with native statements
+/// and native parameters for all three chains.
+///
+/// The caller authorizes the configuration, leaf
+/// and stored copy. Only the opening schedule remains
+/// an externally supplied construction artifact.
+pub struct NativeStatementAuditInputs<'a> {
+    pub leaf: &'a crate::native_link_public::AuthenticatedLeaf,
+    pub authorized_copy: u32,
+    pub proof: &'a [u8],
+    pub request: &'a [u8],
+    pub reply: &'a [u8],
+    pub policy: &'a [u8],
+    pub layout: &'a [u8],
+    pub scales: &'a [u8],
+    pub schedule: OpeningSchedule,
+}
+
+pub fn audit_native_statement(
+    input: NativeStatementAuditInputs<'_>,
+) -> Result<RequestAuditCompleted, String> {
+
+    if input.reply.len() != 4 {
+        return Err(
+            "native request: invalid reply length".into()
+        );
+    }
+
+    let configuration =
+        crate::native_model_identity::configuration(
+            input.policy,
+            input.layout,
+            input.scales,
+        )?;
+
+    if configuration != input.leaf.configuration() {
+        return Err(
+            "native request: configuration mismatch".into()
+        );
+    }
+
+    let statement =
+        crate::native_statement::derive_first(
+            input.leaf,
+            input.authorized_copy,
+            input.proof,
+            input.policy,
+            input.scales,
+            input.request,
+        )?;
+
+    audit_native_all_parameters(
+        NativeAllParametersInputs {
+            leaf: input.leaf,
+            proof: input.proof,
+            request: input.request,
+            reply: input.reply,
+            policy: input.policy,
+            layout: input.layout,
+            scales: input.scales,
+            first_statement: &statement,
+            schedule: input.schedule,
+        }
+    )
+}
