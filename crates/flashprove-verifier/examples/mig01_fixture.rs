@@ -41,8 +41,8 @@ fn run()->Result<(),String> {
         println!("HEADER_CONSTRUCTED bytes={} context={t}",h.len());
         return Ok(());
     }
-    if a[0]!="auth" { return Err("invalid mode".into()); }
-    require_exact_h821_profile(&pol).map_err(|e|e.to_string())?;
+    if a[0]!="auth" && a[0]!="auth-pinned" { return Err("invalid mode".into()); }
+    if a[0]=="auth" { require_exact_h821_profile(&pol).map_err(|e|e.to_string())?; }
     // Called only after the fixture hashes are checked. We extract expected
     // public values from trusted pinned test data, not an untrusted proof.
     let config=configuration(&pol,&read("config/layout.txt")?,&scales)?;
