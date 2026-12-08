@@ -4,8 +4,8 @@ use flashprove_walk::{
     native_link_public::verify_leaf,
     native_first_parameters::generate_all,
     request_audit::{
-        NativeStatementAuditInputs,
-        audit_native_statement,
+        AutonomousInferenceInputs,
+        audit_autonomous_inference,
     },
 };
 
@@ -196,72 +196,56 @@ fn run() -> Result<(), String> {
 
     println!("E2E_ALL_PARAMETERS_BYTE_EXACT=PASS");
 
-    let native_shared_schedule =
+
+    let native_schedule =
         flashprove_walk::native_request_schedule
-            ::derive_shared(&native)?;
-
-    let mut reference_shared_schedule =
-        OpeningSchedule::default();
-
-    for (&key, entries) in &schedule.by_round {
-        if key.0 == 0x46524d03 {
-            reference_shared_schedule.by_round
-                .insert(key, entries.clone());
-        }
-    }
+            ::derive_all(&native)?;
 
     println!(
-        "SHARED_SCHEDULE_NATIVE_OPENINGS={}",
-        native_shared_schedule.len()
+        "COMPLETE_SCHEDULE_NATIVE_OPENINGS={}",
+        native_schedule.len()
     );
 
     println!(
-        "SHARED_SCHEDULE_REFERENCE_OPENINGS={}",
-        reference_shared_schedule.len()
+        "COMPLETE_SCHEDULE_REFERENCE_OPENINGS={}",
+        schedule.len()
     );
 
-    if native_shared_schedule != reference_shared_schedule {
-        for (key, expected) in
-            &reference_shared_schedule.by_round
-        {
+    if native_schedule != schedule {
+        let keys: std::collections::BTreeSet<_> =
+            native_schedule.by_round.keys()
+                .chain(schedule.by_round.keys())
+                .copied()
+                .collect();
+
+        for key in keys {
             let actual =
-                native_shared_schedule.by_round.get(key);
+                native_schedule.by_round.get(&key);
+            let expected =
+                schedule.by_round.get(&key);
 
-            if actual != Some(expected) {
+            if actual != expected {
                 println!(
-                    "SHARED_SCHEDULE_MISMATCH key={key:?}"
+                    "SCHEDULE_MISMATCH key={key:?}"
                 );
                 println!(
-                    "SHARED_SCHEDULE_EXPECTED={expected:?}"
+                    "SCHEDULE_EXPECTED={expected:?}"
                 );
                 println!(
-                    "SHARED_SCHEDULE_ACTUAL={actual:?}"
+                    "SCHEDULE_ACTUAL={actual:?}"
                 );
             }
         }
 
         return Err(
-            "shared schedule differential mismatch".into()
+            "complete schedule differential mismatch".into()
         );
     }
 
-    println!("E2E_SHARED_SCHEDULE_EXACT=PASS");
+    println!("E2E_COMPLETE_SCHEDULE_EXACT=PASS");
 
-    // Use native shared openings in the actual audit.
-    let mut schedule = schedule;
-
-    schedule.by_round.retain(
-        |&(chain, _), _| chain != 0x46524d03
-    );
-
-    schedule.by_round.extend(
-        native_shared_schedule.by_round
-    );
-
-
-
-    let completed = audit_native_statement(
-        NativeStatementAuditInputs {
+    let completed = audit_autonomous_inference(
+        AutonomousInferenceInputs {
             leaf: &leaf,
             proof: &proof,
             request: &request,
@@ -270,7 +254,6 @@ fn run() -> Result<(), String> {
             layout: &layout,
             scales: &scales,
             authorized_copy: 0,
-            schedule,
         }
     )?;
 
@@ -290,14 +273,11 @@ fn run() -> Result<(), String> {
         sc: &[u8],
     | -> Result<(), String> {
 
-        let schedule =
-            OpeningSchedule::parse(&schedule_text)
-                .map_err(|e| e.to_string())?;
 
         let result = std::panic::catch_unwind(
             std::panic::AssertUnwindSafe(|| {
-                audit_native_statement(
-                    NativeStatementAuditInputs {
+                audit_autonomous_inference(
+                    AutonomousInferenceInputs {
                         leaf: &leaf,
                         authorized_copy: copy,
                         proof: p,
@@ -306,7 +286,6 @@ fn run() -> Result<(), String> {
                         policy: &policy,
                         layout: &layout,
                         scales: sc,
-                        schedule,
                     }
                 )
             })

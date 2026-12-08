@@ -4462,3 +4462,86 @@ pub fn audit_native_statement(
         }
     )
 }
+
+/// Authenticated inference without externally supplied
+/// transcript parameters, statements or opening schedules.
+///
+/// Configuration, leaf and copy authorization remain
+/// the responsibility of the caller.
+pub struct AutonomousInferenceInputs<'a> {
+    pub leaf: &'a crate::native_link_public::AuthenticatedLeaf,
+    pub authorized_copy: u32,
+    pub proof: &'a [u8],
+    pub request: &'a [u8],
+    pub reply: &'a [u8],
+    pub policy: &'a [u8],
+    pub layout: &'a [u8],
+    pub scales: &'a [u8],
+}
+
+pub fn audit_autonomous_inference(
+    input: AutonomousInferenceInputs<'_>,
+) -> Result<RequestAuditCompleted, String> {
+
+    let token = u32::from_le_bytes(
+        input.reply.try_into()
+            .map_err(|_| "native request: invalid reply length")?
+    );
+
+    let configuration =
+        crate::native_model_identity::configuration(
+            input.policy,
+            input.layout,
+            input.scales,
+        )?;
+
+    if configuration != input.leaf.configuration() {
+        return Err(
+            "native request: configuration mismatch".into()
+        );
+    }
+
+    let statement =
+        crate::native_statement::derive_first(
+            input.leaf,
+            input.authorized_copy,
+            input.proof,
+            input.policy,
+            input.scales,
+            input.request,
+        )?;
+
+    let native =
+        crate::native_first_parameters::generate_all(
+            input.policy,
+            input.layout,
+            input.scales,
+            token,
+        )?;
+
+    let schedule =
+        crate::native_request_schedule::derive_all(
+            &native
+        )?;
+
+    audit_authenticated_request(
+        AuthenticatedRequestAuditInputs {
+            leaf: input.leaf,
+            request: NativeLinkedRequestAuditInputs {
+                proof: input.proof,
+                request: input.request,
+                reply: input.reply,
+                policy: input.policy,
+                layout: input.layout,
+                scales: input.scales,
+                first: FirstQueryBytes {
+                    parameters: &native.first,
+                    statement: &statement,
+                },
+                shared_parameters: &native.shared,
+                second_parameters: &native.second,
+                schedule,
+            },
+        }
+    )
+}

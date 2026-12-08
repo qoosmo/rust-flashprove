@@ -348,3 +348,345 @@ fn expanded_position_rounds(
 
     Ok(result)
 }
+
+/// Construct the complete inference opening schedule.
+///
+/// All round indices are obtained from independently
+/// generated transcript parameters. Tree dimensions
+/// and leaf parts come from canonical oracle shapes.
+pub fn derive_all(
+    native: &NativeInferenceParameters,
+) -> Result<OpeningSchedule, String> {
+
+    use flashprove_iop::{
+        book::{TreeBook, OracleNotice},
+        relation::Statement,
+        req_bound::BoundRequest,
+        shapes::OracleShape,
+    };
+
+    use crate::native_req_plan::{
+        initial_notices,
+        transition_notices,
+    };
+
+    let p1 = parse_parameters(&native.first)
+        .map_err(|e| e.to_string())?;
+
+    let p3 = parse_parameters(&native.second)
+        .map_err(|e| e.to_string())?;
+
+    let codes = Codes::parse(item(&p1, "codes")?)
+        .map_err(|e| e.to_string())?;
+
+    let lin = LinShape::parse(
+        item(&p1, "the test on the table")?
+    ).map_err(|e| e.to_string())?;
+
+    let request = BoundRequest::parse(
+        item(&p1, "request's shape")?
+    ).map_err(|e| e.to_string())?;
+
+    request.validate_codes(&codes)
+        .map_err(|e| e.to_string())?;
+
+    let a = expanded_position_rounds(&p1)?;
+    let c = expanded_position_rounds(&p3)?;
+
+    if request.request.links.len() != 5
+        || request.last.len() != 5
+        || a.len() != 10
+        || c.len() != 3
+        || p1.samples != 1
+        || !request.masks_ride
+    {
+        return Err(format!(
+            "unsupported REQ opening topology: \
+             first={a:?} second={c:?}"
+        ));
+    }
+
+    let main_n = |id: u32| {
+        codes.base.get(id as usize)
+            .map(|x| x.log_n)
+            .ok_or("missing main code".to_string())
+    };
+
+    let mask_n = |id: u32| {
+        codes.mask.get(id as usize)
+            .map(|x| x.log_n)
+            .ok_or("missing mask code".to_string())
+    };
+
+    let rows = |k: u32| -> Result<usize, String> {
+        1usize.checked_shl(k)
+            .ok_or("row dimension overflow".into())
+    };
+
+    let mut schedule = derive_shared(native)?;
+
+    let mut statement = Statement::new(codes.clone());
+    let mut book = TreeBook::new(0);
+
+    // Allocate REQ trees in their original SEND order.
+    // A rider may be committed here but opened only
+    // later in the second LIN chain.
+
+    let initial = initial_notices(
+        &codes, &request
+    )?;
+
+    let ids = book.enter(
+        &mut statement, &initial
+    ).map_err(|e| format!("{e:?}"))?;
+
+    let rider = *ids.last()
+        .ok_or("missing index rider")?;
+
+    let rider_tree = book.place(rider)
+        .ok_or("missing rider placement")?
+        .tree;
+
+    let from_book = |book: &TreeBook, number: u32|
+        -> Result<Tree, String>
+    {
+        let t = book.tree(number);
+
+        let convert = |v: &[u64]|
+            -> Result<Vec<usize>, String>
+        {
+            v.iter()
+                .map(|&x| {
+                    usize::try_from(x)
+                        .map_err(|_| "symbol count overflow".into())
+                })
+                .collect()
+        };
+
+        Ok(tree(
+            FIRST,
+            number as usize,
+            number,
+            t.log_n,
+            t.log_n_zk,
+            convert(&t.main_symbols)?,
+            convert(&t.mask_symbols)?,
+        ))
+    };
+
+    let mut first_tree = 0usize;
+
+    for group in 0..request.request.links.len() {
+
+        if group != 0 {
+            let notices = transition_notices(
+                &codes, &request, group
+            )?;
+
+            book.enter(
+                &mut statement, &notices
+            ).map_err(|e| format!("{e:?}"))?;
+        }
+
+        let link = &request.request.links[group];
+
+        let last_moment = link.messages.iter()
+            .map(|m| m.moment)
+            .max()
+            .ok_or("empty REQ link")?;
+
+        for moment in 1..=last_moment {
+
+            let notices: Vec<_> = link.messages.iter()
+                .filter(|m| m.moment == moment)
+                .map(|m| OracleNotice {
+                    shape: m.shape,
+                    leaf_class: m.leaf_class,
+                })
+                .collect();
+
+            book.enter(
+                &mut statement, &notices
+            ).map_err(|e| format!("{e:?}"))?;
+        }
+
+        let mut trees = Vec::new();
+
+        for number in first_tree..book.trees() {
+            if number as u32 != rider_tree {
+                trees.push(
+                    from_book(&book, number as u32)?
+                );
+            }
+        }
+
+        let refs: Vec<_> = trees.iter().collect();
+
+        add(
+            &mut schedule,
+            FIRST,
+            a[group],
+            &refs,
+        )?;
+
+        first_tree = book.trees();
+    }
+
+    // Terminal REQ IOPP initial commitment.
+
+    let notices = transition_notices(
+        &codes,
+        &request,
+        request.request.links.len(),
+    )?;
+
+    book.enter(
+        &mut statement, &notices
+    ).map_err(|e| format!("{e:?}"))?;
+
+    if book.trees() != first_tree + 1 {
+        return Err(
+            "terminal REQ initial tree count".into()
+        );
+    }
+
+    let initial_terminal =
+        from_book(&book, first_tree as u32)?;
+
+    add(
+        &mut schedule,
+        FIRST,
+        a[5],
+        &[&initial_terminal],
+    )?;
+
+    // Subsequent terminal IOPP stages.
+    let mut number = book.trees() as u32;
+
+    for (i, stage) in request.last.iter()
+        .enumerate().skip(1)
+    {
+        let base = i + 1 == request.last.len();
+
+        let (main, mask) = if base {
+            (vec![3,3], vec![3,3])
+        } else {
+            (
+                vec![3 * rows(stage.k)?, 0],
+                vec![
+                    3 * rows(stage.h)?,
+                    3 * rows(stage.h)?,
+                ],
+            )
+        };
+
+        let t = tree(
+            FIRST,
+            number as usize,
+            number,
+            main_n(stage.code)?,
+            mask_n(stage.mask_code)?,
+            main,
+            mask,
+        );
+
+        add(
+            &mut schedule,
+            FIRST,
+            a[5+i],
+            &[&t],
+        )?;
+
+        number += 1;
+    }
+
+    // Second LIN chain opens the inherited
+    // index rider, W commitment and shared Omega.
+    let index = from_book(&book, rider_tree)?;
+
+    let w0 = lin.test_own[0];
+
+    let w = tree(
+        FIRST,
+        number as usize,
+        number,
+        main_n(w0.code)?,
+        mask_n(w0.mask_code)?,
+        vec![3 * lin.w.main_rows as usize, 0],
+        vec![
+            3 * lin.w.mask_rows as usize,
+            3 * rows(w0.h)?,
+        ],
+    );
+
+    let o0 = lin.test_omega[0];
+
+    let omega = tree(
+        SHARED, 1, 1,
+        main_n(o0.code)?,
+        0,
+        vec![3 * lin.omega.main_rows as usize],
+        vec![0],
+    );
+
+    add(
+        &mut schedule,
+        SECOND,
+        c[0],
+        &[&index, &w, &omega],
+    )?;
+
+    // One intermediate mask-only tree is allocated
+    // by the first-chain LIN suffix.
+    number += 2;
+
+    for (i, stage) in lin.test_own.iter()
+        .enumerate().skip(1)
+    {
+        let base = i + 1 == lin.test_own.len();
+
+        let (main, mask) = if base {
+            (vec![3,3], vec![3,3])
+        } else {
+            (
+                vec![3 * rows(stage.k)?, 0],
+                vec![
+                    3 * rows(stage.h)?,
+                    3 * rows(stage.h)?,
+                ],
+            )
+        };
+
+        let t = tree(
+            SECOND,
+            i-1,
+            number,
+            main_n(stage.code)?,
+            mask_n(stage.mask_code)?,
+            main,
+            mask,
+        );
+
+        add(
+            &mut schedule,
+            SECOND,
+            c[i],
+            &[&t],
+        )?;
+
+        number += 1;
+    }
+
+    if schedule.len() != 35
+        || schedule.by_round.len() != 20
+    {
+        return Err(format!(
+            "complete opening inventory: \
+             openings={} rounds={}",
+            schedule.len(),
+            schedule.by_round.len()
+        ));
+    }
+
+    Ok(schedule)
+}
