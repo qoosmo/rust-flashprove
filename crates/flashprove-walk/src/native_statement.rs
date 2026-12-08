@@ -467,9 +467,20 @@ pub fn derive_first(
         return Err("stored copy mismatch".into());
     }
 
-    let header = model_header(
-        policy, scales, request
-    )?;
+    // The context is part of the configuration-bound policy, not a proof hint.
+    let text = std::str::from_utf8(policy).map_err(|e| e.to_string())?;
+    let mut contexts = text.lines().filter_map(|line| {
+        let mut words = line.split('#').next().unwrap_or("").split_whitespace();
+        if words.next() == Some("lt") {
+            Some(words.collect::<Vec<_>>())
+        } else { None }
+    });
+    let context = contexts.next().ok_or("missing context policy")?;
+    if context.len()!=1 || contexts.next().is_some() {
+        return Err("invalid context policy".into());
+    }
+    let log_t=context[0].parse::<u32>().map_err(|e|e.to_string())?;
+    let header = model_header_for_context(policy, scales, request, log_t)?;
 
     let mut encoded_header = Vec::new();
     sized(&mut encoded_header, &header)?;

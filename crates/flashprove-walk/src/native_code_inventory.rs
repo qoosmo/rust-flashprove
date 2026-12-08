@@ -340,7 +340,7 @@ pub fn construct(
     // Independently constructed weight layout.
     let weights=
         crate::model_weight_factors
-            ::reference_layout(policy)?;
+            ::policy_layout(policy)?;
 
     let geometry=derive_lin_geometry(
         policy,weights.rows as u64

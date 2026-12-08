@@ -926,110 +926,18 @@ pub struct TerminalStagePolicy {
     pub mask_log_n:u32,
 }
 
-/// Parse the supported terminal REQ stage policy.
-///
-/// First stage: h, main_log_n, mask_log_n.
-/// Subsequent stages: k, h, main_log_n, mask_log_n.
-///
-/// The first k is supplied by the reduction
-/// geometry of the initial terminal stage.
+/// Parse the terminal REQ stages using the same policy format as LINK.
 pub fn terminal_stage_policy(
-    policy:&[u8],
-)->Result<Vec<TerminalStagePolicy>,String> {
-    let text=std::str::from_utf8(policy)
-        .map_err(|e|e.to_string())?;
-
-    let lines:Vec<Vec<&str>>=text.lines()
-        .map(|line| {
-            line.split('#')
-                .next().unwrap_or("")
-                .split_whitespace()
-                .collect()
-        })
-        .filter(|w: &Vec<&str>| {
-            w.len()>=2
-                && w[0]=="stages"
-                && w[1]=="link"
-        })
-        .collect();
-
-    if lines.len()!=1 {
-        return Err(
-            "missing or duplicate link stages".into()
-        );
-    }
-
-    let w=&lines[0];
-
-    if w.len()<3 {
-        return Err(
-            "missing link stage count".into()
-        );
-    }
-
-    let n=w[2].parse::<usize>()
-        .map_err(|e|e.to_string())?;
-
-    if n==0 || n>16
-        || w.len()!=3+3+4*(n-1)
-    {
-        return Err(
-            "invalid link stage policy length".into()
-        );
-    }
-
-    let number=|i:usize|->Result<u32,String> {
-        w[i].parse::<u32>()
-            .map_err(|e|e.to_string())
-    };
-
-    let first_h=number(3)?;
-
-    // Supported REQ terminal reduction convention:
-    // first extension-variable count plus one
-    // retained main variable.
-    //
-    // This is a profile restriction, not yet a
-    // general stage-geometry derivation.
-    let first_k=first_h.checked_add(1)
-        .ok_or("terminal geometry overflow")?;
-
-    let mut result=vec![
-        TerminalStagePolicy {
-            k:first_k,
-            h:first_h,
-            main_log_n:number(4)?,
-            mask_log_n:number(5)?,
-        },
-    ];
-
-    let mut at=6;
-
-    for _ in 1..n {
-        result.push(TerminalStagePolicy {
-            k:number(at)?,
-            h:number(at+1)?,
-            main_log_n:number(at+2)?,
-            mask_log_n:number(at+3)?,
-        });
-
-        at+=4;
-    }
-
-    for (i,s) in result.iter().enumerate() {
-        if s.h>s.k
-            || s.k>=32
-            || s.main_log_n>=48
-            || s.mask_log_n>s.main_log_n
-            || (s.k==0)!=(i+1==result.len())
-        {
-            return Err(
-                "invalid terminal stage geometry".into()
-            );
-        }
-    }
-
-    Ok(result)
+    policy: &[u8],
+) -> Result<Vec<TerminalStagePolicy>, String> {
+    let text = std::str::from_utf8(policy).map_err(|e| e.to_string())?;
+    let choices = crate::native_code_inventory::stage_choices(text, "link")?;
+    Ok(choices.into_iter().map(|choice| TerminalStagePolicy {
+        k: choice.stage.k,
+        h: choice.stage.h,
+        main_log_n: choice.main_log_n,
+        mask_log_n: choice.mask_log_n,
+    }).collect())
 }
 
 /// Construct the complete bound request.
@@ -1131,4 +1039,28 @@ pub fn native_bound_request(
         .map_err(|e|e.to_string())?;
 
     Ok(result)
+}
+
+#[cfg(test)]
+mod terminal_stage_tests {
+    use super::terminal_stage_policy;
+
+    #[test]
+    fn first_stage_dimension_is_policy_data_for_both_profiles() {
+        for (policy, expected) in [
+            (
+                &b"stages link 4 3 17 17 3 3 16 16 3 3 15 15 0 0 15 15"[..],
+                4,
+            ),
+            (
+                &b"stages link 4 3 22 17 3 3 19 16 3 3 16 15 4 4 13 13 0 0 15 15"[..],
+                5,
+            ),
+        ] {
+            let stages = terminal_stage_policy(policy).unwrap();
+            assert_eq!(stages.len(), expected);
+            assert_eq!((stages[0].k, stages[0].h), (4, 3));
+            assert_eq!(stages.last().unwrap().k, 0);
+        }
+    }
 }

@@ -144,9 +144,10 @@ pub fn derive_shared(
     if !lin.masks_ride
         || lin.own_split_needed()
         || !lin.shared_split_needed()
-        || lin.test_u.len() != 3
-        || lin.test_omega.len() != 3
-        || lin.test_own.len() != 3
+        || !lin.masks_ahead
+        || !(2..=9).contains(&lin.test_u.len())
+        || !(2..=9).contains(&lin.test_omega.len())
+        || !(2..=9).contains(&lin.test_own.len())
         || p1.samples != 1
     {
         return Err(
@@ -165,7 +166,8 @@ pub fn derive_shared(
 
     let b = expanded_position_rounds(&p2)?;
 
-    if b.len() != 7 {
+    let (nu,no)=(lin.test_u.len(),lin.test_omega.len());
+    if b.len() != 1+nu+no {
         return Err(format!(
             "shared position-round inventory: {b:?}"
         ));
@@ -242,69 +244,38 @@ pub fn derive_shared(
 
     add(&mut schedule,SHARED,b[1],&[&u,&split])?;
 
-    let u1=lin.test_u[1];
+    let fresh=|chain:u64,root:usize,number:u32,stage:flashprove_iop::shapes::IoppStage,terminal:bool| -> Result<Tree,String> {
+        let (main,mask)=if terminal {
+            if stage.k!=0 || stage.h!=0 { return Err("invalid terminal tree".into()); }
+            (vec![3,3],vec![3,3])
+        } else {
+            (vec![3*rows(stage.k)?,0],vec![3*rows(stage.h)?,3*rows(stage.h)?])
+        };
+        Ok(tree(chain,root,number,main_n(stage.code)?,mask_n(stage.mask_code)?,main,mask))
+    };
 
-    let ut=tree(
-        SHARED,3,3,
-        main_n(u1.code)?,
-        mask_n(u1.mask_code)?,
-        vec![3*rows(u1.k)?,0],
-        vec![3*rows(u1.h)?,3*rows(u1.h)?],
-    );
-
-    add(&mut schedule,SHARED,b[2],&[&ut])?;
-
-    let u2=lin.test_u[2];
-
-    let ub=tree(
-        SHARED,4,4,
-        main_n(u2.code)?,
-        mask_n(u2.mask_code)?,
-        vec![3,3],vec![3,3],
-    );
-
-    add(&mut schedule,SHARED,b[3],&[&ub])?;
+    for i in 1..nu {
+        let number=i+2;
+        let t=fresh(SHARED,number,number as u32,lin.test_u[i],i+1==nu)?;
+        add(&mut schedule,SHARED,b[1+i],&[&t])?;
+    }
 
     let rider_n=mask_n(o0.mask_code)?;
-
+    let rider_number=nu+2;
     let omega_rider=tree(
-        SHARED,5,5,
-        rider_n,rider_n,
-        vec![0],
-        vec![3*rows(o0.h)?],
+        SHARED,rider_number,rider_number as u32,
+        rider_n,rider_n,vec![0],vec![3*rows(o0.h)?],
     );
+    add(&mut schedule,SHARED,b[1+nu],&[&omega,&split,&omega_rider])?;
 
-    add(
-        &mut schedule,SHARED,b[4],
-        &[&omega,&split,&omega_rider],
-    )?;
+    for i in 1..no {
+        let number=rider_number+i;
+        let t=fresh(SHARED,number,number as u32,lin.test_omega[i],i+1==no)?;
+        add(&mut schedule,SHARED,b[1+nu+i],&[&t])?;
+    }
 
-    let o1=lin.test_omega[1];
-
-    let ot=tree(
-        SHARED,6,6,
-        main_n(o1.code)?,
-        mask_n(o1.mask_code)?,
-        vec![3*rows(o1.k)?,0],
-        vec![3*rows(o1.h)?,3*rows(o1.h)?],
-    );
-
-    add(&mut schedule,SHARED,b[5],&[&ot])?;
-
-    let o2=lin.test_omega[2];
-
-    let ob=tree(
-        SHARED,7,7,
-        main_n(o2.code)?,
-        mask_n(o2.mask_code)?,
-        vec![3,3],vec![3,3],
-    );
-
-    add(&mut schedule,SHARED,b[6],&[&ob])?;
-
-
-    if schedule.len() != 10
-        || schedule.by_round.len() != 7
+    if schedule.len() != 1+nu+no+3
+        || schedule.by_round.len() != 1+nu+no
     {
         return Err(
             "incorrect shared opening inventory".into()
@@ -393,10 +364,14 @@ pub fn derive_all(
     let a = expanded_position_rounds(&p1)?;
     let c = expanded_position_rounds(&p3)?;
 
-    if request.request.links.len() != 5
-        || request.last.len() != 5
-        || a.len() != 10
-        || c.len() != 3
+    let groups=request.request.links.len();
+    let stages=request.last.len();
+    let own=lin.test_own.len();
+    if !(1..=64).contains(&groups)
+        || !(2..=9).contains(&stages)
+        || !(2..=9).contains(&own)
+        || a.len() != groups+stages
+        || c.len() != own
         || p1.samples != 1
         || !request.masks_ride
     {
@@ -556,7 +531,7 @@ pub fn derive_all(
     add(
         &mut schedule,
         FIRST,
-        a[5],
+        a[groups],
         &[&initial_terminal],
     )?;
 
@@ -593,7 +568,7 @@ pub fn derive_all(
         add(
             &mut schedule,
             FIRST,
-            a[5+i],
+            a[groups+i],
             &[&t],
         )?;
 
@@ -677,8 +652,14 @@ pub fn derive_all(
         number += 1;
     }
 
-    if schedule.len() != 35
-        || schedule.by_round.len() != 20
+    // The first-chain group trees exclude the index rider, which is opened
+    // only on SECOND. Terminal REQ contributes one opening per stage.
+    // SHARED contributes three additional openings and SECOND two.
+    let expected_rounds=groups+stages+1+lin.test_u.len()+lin.test_omega.len()+own;
+    let expected_openings=first_tree.checked_sub(1).ok_or("missing index rider tree")?
+        +stages+1+lin.test_u.len()+lin.test_omega.len()+3+own+2;
+    if schedule.len() != expected_openings
+        || schedule.by_round.len() != expected_rounds
     {
         return Err(format!(
             "complete opening inventory: \
