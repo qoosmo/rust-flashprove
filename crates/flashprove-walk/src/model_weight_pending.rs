@@ -1579,7 +1579,7 @@ pub fn admit_lin_second(
     let opening = second_chain.openings.iter()
         .filter(|o|
             !o.stored
-            && o.after_round == 7
+            && o.after_round == 4+u64::from(first.shape.test_own[0].k)
             && o.tree == origin.tree
             && o.root == origin.root
             && o.run == origin.run
@@ -1681,15 +1681,10 @@ pub fn admit_lin_second(
     // physical Omega functional. Padded entries
     // remain zero. This uses the canonical layout,
     // not an assumed consecutive vector ordering.
+    let mut physical=vec![E::ZERO;1_usize<<ol.bits()];
     for (y,&v) in first.claim.weights.iter().enumerate() {
-        if v != E::ZERO {
-            dot.add_unit(
-                omega,
-                Part::Main,
-                ol.index(y as u64),
-                v,
-            );
-        }
+        let index=ol.index(y as u64) as usize;
+        *physical.get_mut(index).ok_or("LIN SECOND: physical index outside Omega")? += v;
     }
 
     dot.add(
@@ -1712,20 +1707,6 @@ pub fn admit_lin_second(
     // Independently audit every physical entry.
     // Materialize the sparse units once: avoid
     // scanning 58,120 units for each coefficient.
-    let mut physical =
-        vec![E::ZERO;1_usize<<ol.bits()];
-
-    for u in &dot.units {
-        if u.oracle != omega
-            || u.part != Part::Main
-        {
-            return Err(
-                "LIN SECOND: invalid Omega coefficient".into()
-            );
-        }
-
-        physical[u.index as usize] += u.coeff;
-    }
 
     for (j,&actual) in physical.iter().enumerate() {
         let y = ol.entry_at(j as u64);
@@ -1933,11 +1914,9 @@ pub fn verify_lin_final_iopp(
 
     let stages = &first.shape.test_own;
 
-    if stages.len()!=3
-        || stages[0].k!=3
-        || stages[1].k!=4
-        || stages[2].k!=0
-        || stages[2].h!=0
+    if !(2..=9).contains(&stages.len())
+        || stages[..stages.len()-1].iter().any(|s|s.k==0 || s.h>s.k)
+        || stages.last().map(|s|(s.k,s.h))!=Some((0,0))
         || !first.shape.masks_ride
         || first.shape.own_split_needed()
     {
@@ -1952,9 +1931,10 @@ pub fn verify_lin_final_iopp(
         | (0x46524d02,0x4c494e02)
     );
 
+    let expected_rounds=3+stages[..stages.len()-1].iter().map(|s|s.k as usize+3).sum::<usize>();
     if !valid_labels
-        || chain.rounds.len()!=16
-        || chain.roots.len()!=2
+        || chain.rounds.len()!=expected_rounds
+        || chain.roots.len()!=stages.len()-1
     {
         return Err(
             "LIN FINAL: incorrect chain boundary".into()
@@ -2716,17 +2696,13 @@ pub fn verify_lin_final_iopp(
             stage_index,
         );
 
-        let expected_draws =
+        // Position count comes from the replay of the canonical bound plan.
+        // Preserve the existing reference inference regression counts.
+        let expected_draws = if key_context {
+            opening(full_tree,cs_round as u64)?.draws
+        } else if stage_index==0 {59} else {75};
 
-            if key_context {
-                49
-            } else if stage_index==0 {
-                59
-            } else {
-                75
-            };
-
-        if draws.len()!=expected_draws {
+        if expected_draws==0 || draws.len()!=expected_draws {
             return Err(
                 "LIN FINAL: incorrect draw count".into()
             );
@@ -2942,13 +2918,13 @@ pub fn verify_lin_final_iopp(
         next_round = cs_round+1;
     }
 
-    println!("LIN_FINAL_FOLD_STAGES=2/2");
-    println!("LIN_FINAL_CS_STAGES=2/2");
+    println!("LIN_FINAL_FOLD_STAGES={}/{}",stages.len()-1,stages.len()-1);
+    println!("LIN_FINAL_CS_STAGES={}/{}",stages.len()-1,stages.len()-1);
 
     // Terminal BASE.
     let stage = stages[stages.len()-1];
 
-    if next_round!=15
+    if next_round+1!=chain.rounds.len()
         || layout.k!=1
         || layout.h!=0
         || layout.members.len()!=1
@@ -2976,7 +2952,7 @@ pub fn verify_lin_final_iopp(
 
     let target_star = match claims::elements(
         message(
-            15,
+            next_round,
             "BASE lambda",
             RoundKind::Algebraic,
         )?
@@ -2988,14 +2964,14 @@ pub fn verify_lin_final_iopp(
     };
 
     let lambda = ext(
-        chain.draw(15)
+        chain.draw(next_round as u64)
             .ok_or("LIN FINAL: missing lambda")?
             .extension()
     )?;
 
     let payload = claims::elements(
         message(
-            16,
+            next_round+1,
             "BASE",
             RoundKind::Positions,
         )?
@@ -3109,13 +3085,14 @@ pub fn verify_lin_final_iopp(
         );
     }
 
-    let rec = opening(p.tree,16)?;
+    let base_round=(next_round+1) as u64;
+    let rec = opening(p.tree,base_round)?;
 
 
     let expected_base_queries =
-        if key_context {39} else {73};
+        if key_context {rec.draws} else {73};
 
-    if rec.draw_list.len()!=expected_base_queries {
+    if expected_base_queries==0 || rec.draw_list.len()!=expected_base_queries {
 
         return Err(
             "LIN FINAL: BASE position count".into()
@@ -3130,11 +3107,11 @@ pub fn verify_lin_final_iopp(
         rec.draw_list.iter().enumerate()
     {
         let (gm,gz) = rows_at(
-            st,book,16,j,position,carrying,
+            st,book,base_round,j,position,carrying,
         )?;
 
         let (sm,sz) = rows_at(
-            st,book,16,j,position,fresh,
+            st,book,base_round,j,position,fresh,
         )?;
 
         if gm.len()!=1
@@ -3244,11 +3221,11 @@ pub fn verify_lin_final_iopp(
         groups += 1;
     }
 
-    if consumed.len()!=3
+    if consumed.len()!=stages.len()
         || consumed.iter()
             .copied()
             .collect::<std::collections::BTreeSet<_>>()
-            .len()!=3
+            .len()!=stages.len()
         || checked!=2*expected_base_queries
         || book.trees()!=initial_trees+stages.len()-1
         || oracles!=initial_oracles+2*(stages.len()-1)
@@ -3286,7 +3263,7 @@ pub fn verify_lin_final_iopp(
     );
 
     println!(
-        "LIN_FINAL_MASK_CONSUMPTION=3/3"
+        "LIN_FINAL_MASK_CONSUMPTION={}/{}",consumed.len(),stages.len()
     );
 
     println!(

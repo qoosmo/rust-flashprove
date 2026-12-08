@@ -218,15 +218,21 @@ pub(crate) fn verify_shared_chain_context(
     let bat_claims = group_u.begin_run()?;
     // Omega's group: SPLIT's first share; the samples of Omega and of the split mask
     // (round 6, as sent). Its test's BAT is round 27.
-    if shared.rounds[26].name != "BAT" {
-        return Err(format!("round 27 is {}, not BAT", shared.rounds[26].name));
+    let bat_rounds:Vec<_>=shared.rounds.iter().filter(|r|r.name=="BAT").map(|r|r.round).collect();
+    if bat_rounds.len()!=2 || bat_rounds[0]!=9 || shape.test_u.len()<3 || shape.test_omega.len()<3 {
+        return Err("LIN SHARED: unsupported BAT/stage topology".into());
     }
+    let bat_o=bat_rounds[1];
+    let eps_o=bat_o+1;
+    let note_o=8*(shape.test_u.len()-3);
+    let expected_omega_bat=9+1+shape.test_u[..shape.test_u.len()-1].iter().map(|s|u64::from(s.k)+3).sum::<u64>()+2;
+    if bat_o!=expected_omega_bat {return Err("LIN SHARED: unexpected Omega BAT boundary".into());}
     let mut group_omega = claims::GroupClaims::default();
     group_omega.add(claims::Kind::Plain, "LIN: (Fold), first share", omega_share)?;
     group_omega.add_member_samples("Omega", &omega_split_answers[..a_omega])?;
     group_omega.add_member_samples("shared split mask", &omega_split_answers[a_omega..])?;
     let omega_claims = group_omega.begin_run()?;
-    let mut d27 = shared.draw(27).ok_or("no round 27")?;
+    let mut d27 = shared.draw(bat_o).ok_or("no Omega BAT draw")?;
     let bat_omega =
         claims::batch_target(&omega_claims, d27.extension().map_err(|e| e.to_string())?);
     let mut d9 = shared.draw(9).ok_or("no round 9")?;
@@ -253,7 +259,7 @@ pub(crate) fn verify_shared_chain_context(
         .enumerate()
         .map(|(i, (w, v))| (i, *w, *v))
         .collect();
-    all.push((26, "BAT:_target", bat_omega));
+    all.push((26+note_o, "BAT:_target", bat_omega));
     // FOLD (fold_start_verify, fold_rounds_verify): the FOLD epsilon round's message ends with
     // the hiding sum (after the fresh mask's root when the mask was not sent ahead), its draw is
     // eps; then k FOLD rounds, each (c0, c2) then g. The running claim starts at sum + eps * t.
@@ -304,9 +310,9 @@ pub(crate) fn verify_shared_chain_context(
     let ku = shape.test_u.first().ok_or("test_u has no stage")?.k;
     let ko = shape.test_omega.first().ok_or("test_omega has no stage")?.k;
     let (fold_u, gamma_u) = fold_target(10, ku, bat_u)?;
-    let (fold_o, gamma_o) = fold_target(28, ko, bat_omega)?;
+    let (fold_o, gamma_o) = fold_target(eps_o as usize, ko, bat_omega)?;
     all.push((8, "FOLD:_target", fold_u));
-    all.push((27, "FOLD:_target", fold_o));
+    all.push((27+note_o, "FOLD:_target", fold_o));
     // The opening of `tree` that follows round `after`.
     let opened = |after: u64, tree: u32| {
         shared
@@ -740,16 +746,17 @@ pub(crate) fn verify_shared_chain_context(
         let to_ = Test {
             group: g_o,
             stages: &shape.test_omega,
-            bat: 27,
-            eps: 28,
+            bat: bat_o,
+            eps: eps_o,
             gamma: gamma_o.clone(),
             fold_target: fold_o,
             bat_target: bat_omega,
             fresh: mask_o,
-            note: 31,
+            note: 31+note_o,
         };
         let no = run_test(&mut st, &mut book, to_)?;
         st.require_all_tested()?;
+        if book.trees()!=shared.roots.len() {return Err("LIN SHARED: tree inventory mismatch".into());}
         for n in nu.into_iter().chain(no) {
             if !all.iter().any(|a| a.0 == n.0) {
                 all.push(n);

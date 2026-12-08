@@ -167,7 +167,7 @@ pub fn verify_key(
         expected_identity: [u8;32],
     ) -> Result<(),String> {
 
-        verify_key_in_memory_impl(proof,policy,layout,scales,p1_bytes,p2_bytes,p3_bytes,schedule,expected_identity, false, false)
+        verify_key_in_memory_impl(proof,policy,layout,scales,p1_bytes,p2_bytes,p3_bytes,schedule,expected_identity, false, false, false)
     }
 
     fn verify_key_in_memory_impl(
@@ -182,11 +182,13 @@ pub fn verify_key(
         expected_identity: [u8;32],
         wf_only: bool,
         wf_tamper: bool,
+        lin_tamper: bool,
     ) -> Result<(),String> {
 
         // Partial execution is never available to the production authentication API.
-        if (wf_only || wf_tamper) && !cfg!(test) {return Err("partial KEY execution is test-only".into());}
+        if (wf_only || wf_tamper || lin_tamper) && !cfg!(test) {return Err("partial KEY execution is test-only".into());}
         if wf_tamper && !wf_only {return Err("WF fault injection requires isolated test".into());}
+        if lin_tamper && (wf_only || wf_tamper) {return Err("LIN fault injection requires full algebraic execution".into());}
         let configuration=configuration_digest(
             &[&policy,&layout,&scales]
         ).unwrap();
@@ -341,10 +343,9 @@ pub fn verify_key(
             ::derive(&policy).unwrap();
 
         assert_eq!(model.lookups.len(),2);
-        // The full production KEY path still has a fixed-size BATT/LIN suffix.
-        // Fail closed until that suffix is generalized and tested.
-        if !wf_only && (model.k_col!=11 || model.pending!=8 || model.rows!=59392) {
-            return Err("KEY: full-size BATT/LIN authentication not implemented".into());
+        // Both pinned model geometries use the same unsplit LIN contract.
+        if !wf_only && !matches!((model.k_col,model.pending,model.rows),(11,8,59392)|(18,24,3076096)) {
+            return Err("KEY: unsupported BATT/LIN model geometry".into());
         }
         let samples=shape.answers;
         assert_eq!(samples,1);
@@ -496,7 +497,7 @@ pub fn verify_key(
 
         let mut batt_targets=Vec::new();
 
-        let mut batt_row_weights:Vec<Vec<flashprove_field::Ext3>>=
+        let mut batt_row_weights:Vec<Vec<(usize,flashprove_field::Ext3)>>=
             Vec::new();
 
 
@@ -1350,7 +1351,7 @@ pub fn verify_key(
                     model.rows as usize
                 ).next_power_of_two();
 
-                let mut weights=if wf_only {Vec::new()} else {vec![E::ZERO;rows]};
+                let mut weights=Vec::new();
 
                 let mut covered=E::ZERO;
 
@@ -1396,7 +1397,7 @@ pub fn verify_key(
                                 ].concat()
                             ).unwrap();
 
-                            if !wf_only {weights[row]+=digit*w;}
+                            if !wf_only {weights.push((row,digit*w));}
                         }
                     }
                 }
@@ -2253,12 +2254,14 @@ batt_inherited_masks.push(inherited);
 
                 let k_col=model.k_col as usize;
 
-                assert_eq!(k_col,11);
-
-                assert_eq!(batt_targets.len(),8);
-                assert_eq!(batt_points.len(),8);
-
-                let sigma_round=3663_usize;
+                let nclaims=usize::try_from(model.pending).map_err(|_|"KEY: claim count")?;
+                let ninherited=2*nclaims;
+                let nfresh=1+2*k_col;
+                let total_masks=ninherited+nfresh;
+                assert_eq!(total_masks as u64,model.index_masks);
+                assert_eq!(batt_targets.len(),nclaims);
+                assert_eq!(batt_points.len(),nclaims);
+                let sigma_round=c1.rounds.len().checked_sub(k_col+4).ok_or("KEY: BATT suffix length")?;
 
                 assert_eq!(
                     c1.rounds[sigma_round-1].name,
@@ -2386,14 +2389,14 @@ batt_inherited_masks.push(inherited);
 
                 }
 
-                assert_eq!(gamma.len(),11);
+                assert_eq!(gamma.len(),k_col);
 
                 // No PSC Y or values round:
                 // all eight maps are kept.
 
                 let next=epsilon_round+1+k_col;
 
-                assert_eq!(next,3676);
+                assert_eq!(next+2,c1.rounds.len());
 
                 assert_eq!(
                     c1.rounds[next-1].name,
@@ -2454,14 +2457,14 @@ batt_inherited_masks.push(inherited);
                     settled_session;
 
                 let fresh=settled_session
-                    .take_masks(0,23)
+                    .take_masks(0,nfresh)
                     .unwrap();
 
-                assert_eq!(fresh.len(),23);
+                assert_eq!(fresh.len(),nfresh);
 
                 assert_eq!(
                     settled_session.left(0).unwrap(),
-                    index_capacity-39
+                    index_capacity-total_masks as u32
                 );
 
                 let export=|name:&str,v:&[E]| {
@@ -2521,7 +2524,7 @@ batt_inherited_masks.push(inherited);
                     &gamma,
                 ).unwrap();
 
-                assert_eq!(hp.len(),23);
+                assert_eq!(hp.len(),nfresh);
 
 
 
@@ -2541,23 +2544,12 @@ batt_inherited_masks.push(inherited);
                 // Aggregate all eight matrix
                 // weight vectors.
 
-                assert_eq!(batt_row_weights.len(),8);
-
-                let rows=batt_row_weights[0].len();
-
-                let mut aggregated=
-                    vec![E::ZERO;rows];
-
-                for (j,weights) in
-                    batt_row_weights.iter().enumerate()
-                {
-                    assert_eq!(weights.len(),rows);
-
-                    for (a,&w) in
-                        aggregated.iter_mut()
-                            .zip(weights)
-                    {
-                        *a+=coefficients[j]*w;
+                assert_eq!(batt_row_weights.len(),nclaims);
+                let rows=(model.rows as usize).next_power_of_two();
+                let mut aggregated=vec![E::ZERO;rows];
+                for (j,weights) in batt_row_weights.into_iter().enumerate() {
+                    for (row,w) in weights {
+                        aggregated[row]+=coefficients[j]*w;
                     }
                 }
 
@@ -2601,7 +2593,7 @@ batt_inherited_masks.push(inherited);
 
                 let mut mask_form=hp.clone();
 
-                for j in 0..8 {
+                for j in 0..nclaims {
                     for &m in &batt_inherited_masks[j] {
 
 
@@ -2609,7 +2601,7 @@ batt_inherited_masks.push(inherited);
                     }
                 }
 
-                assert_eq!(mask_form.len(),39);
+                assert_eq!(mask_form.len(),total_masks);
 
                 let mut inherited_raw=Vec::new();
 
@@ -2638,18 +2630,16 @@ batt_inherited_masks.push(inherited);
                 // Export in physical index-address
                 // order as well.
 
-                let mut physical=
-                    vec![E::ZERO;256];
-
-                physical[..16]
-                    .copy_from_slice(
-                        &mask_form[23..39]
-                    );
-
-                physical[16..39]
-                    .copy_from_slice(
-                        &mask_form[..23]
-                    );
+                let bits=settled_session.statement().table_bits(0,flashprove_iop::relation::Part::Mask);
+                let mut physical=vec![E::ZERO;1_usize.checked_shl(bits).ok_or("KEY: mask cube overflow")?];
+                for (j,id) in fresh.iter().enumerate() {
+                    assert_eq!(id.oracle,0);
+                    *physical.get_mut(id.index as usize).ok_or("KEY: fresh mask outside cube")?=mask_form[j];
+                }
+                for (j,&(oracle,address)) in batt_inherited_addresses.iter().enumerate() {
+                    assert_eq!(oracle,0);
+                    *physical.get_mut(address as usize).ok_or("KEY: inherited mask outside cube")?=mask_form[nfresh+j];
+                }
 
                 export(
                     "FP_KEY_BATT_PHYSICAL_MASK",
@@ -2732,7 +2722,7 @@ batt_inherited_masks.push(inherited);
 
                 for (j,&id) in fresh.iter().enumerate() {
                     assert_eq!(id.oracle,0);
-                    assert_eq!(id.index as usize,16+j);
+                    assert_eq!(id.index as usize,ninherited+j);
 
                     masks.push(MaskTerm {
                         id,
@@ -2748,11 +2738,11 @@ batt_inherited_masks.push(inherited);
                 // initial index-ledger prefix.
 
 
-                assert_eq!(wf_index_ids.len(),16);
+                assert_eq!(wf_index_ids.len(),ninherited);
 
                 assert_eq!(
                     batt_inherited_addresses.len(),
-                    16
+                    ninherited
                 );
 
                 let mut inherited_seen=
@@ -2786,26 +2776,26 @@ batt_inherited_masks.push(inherited);
 
                     masks.push(MaskTerm {
                         id,
-                        coeff:mask_form[23+j],
+                        coeff:mask_form[nfresh+j],
                     });
                 }
 
-                assert_eq!(inherited_seen.len(),16);
+                assert_eq!(inherited_seen.len(),ninherited);
 
                 println!(
-                    "KEY_WF_ALLOCATED_MASK_IDS_PRESERVED=16/16"
+                    "KEY_WF_ALLOCATED_MASK_IDS_PRESERVED={}/{}",ninherited,ninherited
                 );
 
                 println!(
-                    "KEY_BATT_FRESH_MASK_IDS_PRESERVED=23/23"
+                    "KEY_BATT_FRESH_MASK_IDS_PRESERVED={}/{}",nfresh,nfresh
                 );
 
                 println!(
-                    "KEY_LIN_MASK_PROVENANCE=39/39"
+                    "KEY_LIN_MASK_PROVENANCE={}/{}",total_masks,total_masks
                 );
 
 
-                assert_eq!(masks.len(),39);
+                assert_eq!(masks.len(),total_masks);
 
                 for m in &masks {
                     assert_eq!(m.id.oracle,0);
@@ -2820,9 +2810,11 @@ batt_inherited_masks.push(inherited);
 
                 assert_eq!(
                     settled_session.left(0).unwrap(),
-                    216
+                    index_capacity-total_masks as u32
                 );
 
+                #[cfg(test)]
+                if lin_tamper {running+=E::ONE;println!("KEY_BATT_TARGET_TAMPER=PASS");}
                 let claim=BattPending {
                     point:gamma.clone(),
                     weights,
@@ -2842,11 +2834,12 @@ batt_inherited_masks.push(inherited);
                     &mut settled_session,
                     &mut settled_book,
                     claim,
-                ).unwrap();
+                )?;
+                println!("KEY_BATT_LIN_FIRST=PASS claims={nclaims} fresh_masks={nfresh} total_masks={total_masks}");
 
                 assert_eq!(
                     settled_session.left(0).unwrap(),
-                    216
+                    index_capacity-total_masks as u32
                 );
 
                 assert_eq!(
@@ -2856,7 +2849,7 @@ batt_inherited_masks.push(inherited);
 
                 assert_eq!(
                     lin.claim.masks.len(),
-                    39
+                    total_masks
                 );
 
                 assert_eq!(
@@ -2999,9 +2992,9 @@ batt_inherited_masks.push(inherited);
             &mut session,
         ).map_err(|e|format!("KEY shared replay: {e:?}"))?;
 
-        assert_eq!(c2.rounds.len(),42);
-        assert_eq!(c2.roots.len(),8);
-        assert_eq!(c2.openings.len(),10);
+        assert_eq!(c2.rounds.len() as u64,p2.rounds.iter().map(|r|r.count as u64).sum::<u64>());
+        assert_eq!(c2.roots.len() as u64,p2.rounds.iter().map(|r|r.roots as u64*r.count as u64).sum::<u64>());
+        assert_eq!(c2.openings.len(),schedule.for_chain(SHARED).map(|(_,v)|v.len()).sum::<usize>());
 
 
 
@@ -3019,14 +3012,12 @@ batt_inherited_masks.push(inherited);
             .expect("missing native KEY LIN first state");
 
         assert_eq!(c2.label,SHARED);
-        assert_eq!(c2.rounds.len(),42);
-        assert_eq!(c2.roots.len(),8);
-        assert_eq!(c2.openings.len(),10);
+        assert_eq!(c2.rounds.len() as u64,p2.rounds.iter().map(|r|r.count as u64).sum::<u64>());
+        assert_eq!(c2.roots.len() as u64,p2.rounds.iter().map(|r|r.roots as u64*r.count as u64).sum::<u64>());
+        assert_eq!(c2.openings.len(),schedule.for_chain(SHARED).map(|(_,v)|v.len()).sum::<usize>());
 
-        assert_eq!(
-            key_lin_session.left(0).unwrap(),
-            216
-        );
+        let remaining_before_shared=key_lin_session.left(0)?;
+        assert_eq!(key_lin_first.claim.masks.len() as u64,model.index_masks);
 
         assert_eq!(
             key_lin_book.trees(),
@@ -3044,7 +3035,9 @@ batt_inherited_masks.push(inherited);
                     root,
                     &key_shared_parameters,
                     &statement2,
-                ).expect("native KEY shared authentication");
+                )?;
+        assert_eq!(key_lin_session.left(0)?,remaining_before_shared);
+        println!("KEY_LIN_SHARED=PASS");
 
         assert_eq!(
             key_shared_ctx.shape.to_bytes(),
@@ -3078,7 +3071,7 @@ batt_inherited_masks.push(inherited);
 
             notes.sort_by_key(|n|n.0);
 
-            assert_eq!(notes.len(),45);
+            assert_eq!(notes.len(),45+8*(wf_lin.test_u.len()+wf_lin.test_omega.len()-6));
 
             let mut bytes=Vec::new();
             let mut labels=String::new();
@@ -3130,9 +3123,9 @@ batt_inherited_masks.push(inherited);
             &mut session,
         ).map_err(|e|format!("KEY second replay: {e:?}"))?;
 
-        assert_eq!(c3.rounds.len(),16);
-        assert_eq!(c3.roots.len(),2);
-        assert_eq!(c3.openings.len(),5);
+        assert_eq!(c3.rounds.len() as u64,p3.rounds.iter().map(|r|r.count as u64).sum::<u64>());
+        assert_eq!(c3.roots.len() as u64,p3.rounds.iter().map(|r|r.roots as u64*r.count as u64).sum::<u64>());
+        assert_eq!(c3.openings.len(),schedule.for_chain(SECOND).map(|(_,v)|v.len()).sum::<usize>());
 
 if c3.end != proof.len() {
     return Err(format!(
@@ -3151,8 +3144,8 @@ if c3.end != proof.len() {
         // Complete native LIN authentication.
 
         assert_eq!(c3.label,SECOND);
-        assert_eq!(c3.rounds.len(),16);
-        assert_eq!(c3.roots.len(),2);
+        assert_eq!(c3.rounds.len() as u64,p3.rounds.iter().map(|r|r.count as u64).sum::<u64>());
+        assert_eq!(c3.roots.len() as u64,p3.rounds.iter().map(|r|r.roots as u64*r.count as u64).sum::<u64>());
 
         let key_lin_second =
             crate::model_weight_pending
@@ -3164,9 +3157,7 @@ if c3.end != proof.len() {
                     &c1,
                     &c2,
                     &c3,
-                ).expect(
-                    "native KEY LIN second admission"
-                );
+                )?;
 
 
 
@@ -3181,12 +3172,12 @@ if c3.end != proof.len() {
                 &key_lin_second,
                 &c1,
                 &c3,
-            ).expect(
-                "native KEY LIN final authentication"
-            );
+            )?;
+        println!("KEY_LIN_SECOND=PASS");
 
 
         key_lin_session.require_all_tested()?;
+        println!("KEY_COMPLETE_ALGEBRA=PASS");
 
         if c3.end != proof.len() {
             return Err(
@@ -3261,14 +3252,53 @@ mod mig01_wf_corpus {
             let mut expected=[0u8;32];for(i,x)in expected.iter_mut().enumerate(){*x=u8::from_str_radix(&id[2*i..2*i+2],16).unwrap();}
             let native=crate::native_key_inputs::derive(&policy,&layout,&scales).unwrap();
             let schedule=crate::native_key_schedule::derive(&policy,&native).unwrap();
-            verify_key_in_memory_impl(key.clone(),policy.clone(),layout.clone(),scales.clone(),native.once.clone(),native.shared.clone(),native.second.clone(),schedule.clone(),expected,true,false)
+            verify_key_in_memory_impl(key.clone(),policy.clone(),layout.clone(),scales.clone(),native.once.clone(),native.shared.clone(),native.second.clone(),schedule.clone(),expected,true,false,false)
                 .unwrap_or_else(|e|panic!("{name}: isolated WF algebra: {e}"));
             println!("MIG01_WF_ALGEBRA_PASS={name}");
             if name=="full-size" || name=="accepted-proof" {
-                let bad=verify_key_in_memory_impl(key,policy,layout,scales,native.once,native.shared,native.second,schedule,expected,true,true)
+                let bad=verify_key_in_memory_impl(key,policy,layout,scales,native.once,native.shared,native.second,schedule,expected,true,true,false)
                     .expect_err("perturbed WF BAT target accepted");
                 assert_eq!(bad,"BASE: masked linear relation mismatch","unexpected failure of perturbed WF relation");
                 println!("MIG01_WF_ALGEBRA_NEGATIVE_PASS={name} reason={bad}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod mig01_complete_key_corpus {
+    use super::*;
+    #[test]
+    #[ignore="requires pinned upstream proof corpus"]
+    fn complete_key_all_profiles() {
+        let base=std::path::PathBuf::from(std::env::var_os("FP_KEY_FIXTURES").expect("fixture directory"));
+        for name in ["full-size","full-size-clipped-gap","accepted-proof","accepted-proof-clipped-gap"] {
+            println!("MIG01_COMPLETE_KEY_START={name}");
+            let f=base.join(name);
+            let read=|p:&str|std::fs::read(f.join(p)).unwrap_or_else(|e|panic!("{name}: {p}: {e}"));
+            let (policy,layout,scales,key)=(read("config/policy.txt"),read("config/layout.txt"),read("config/KL.bin"),read("ivk/key.bin"));
+            let id=read("ID.txt");let id=std::str::from_utf8(&id).unwrap().trim();assert_eq!(id.len(),64);
+            let mut expected=[0u8;32];for(i,x)in expected.iter_mut().enumerate(){*x=u8::from_str_radix(&id[2*i..2*i+2],16).unwrap();}
+            let anchor=verify_key(&key,&policy,&layout,&scales,expected).unwrap_or_else(|e|panic!("{name}: complete KEY: {e:?}"));
+            assert_eq!(anchor.identity(),expected);
+            let link=read("ivk/leaf/0.bin");
+            let leaf=crate::native_link_public::verify_leaf(&anchor,&link,&policy,&layout,&scales).unwrap_or_else(|e|panic!("{name}: authenticated LINK: {e}"));
+            assert_eq!(leaf.configuration(),anchor.configuration());
+            assert_eq!(leaf.anchor_identity(),expected);
+            println!("MIG01_KEY_AND_LINK_AUTHENTICATED={name}");
+            if name=="full-size" {
+                let native=crate::native_key_inputs::derive(&policy,&layout,&scales).unwrap();
+                let schedule=crate::native_key_schedule::derive(&policy,&native).unwrap();
+                let err=verify_key_in_memory_impl(key.clone(),policy.clone(),layout.clone(),scales.clone(),native.once,native.shared,native.second,schedule,expected,false,false,true)
+                    .expect_err("perturbed BATT residual accepted");
+                assert_eq!(err,"LIN FINAL: BASE linear authentication failed");
+                println!("MIG01_KEY_BATT_ALGEBRA_NEGATIVE={name} reason={err}");
+            }
+            let mut bad=key.clone();*bad.last_mut().unwrap()^=1;
+            match verify_key(&bad,&policy,&layout,&scales,expected) {
+                Err(KeyVerificationError::Rejected(e))=>println!("MIG01_COMPLETE_KEY_NEGATIVE={name} reason={e}"),
+                Err(e)=>panic!("{name}: unexpected rejection class {e:?}"),
+                Ok(_)=>panic!("{name}: mutated KEY accepted"),
             }
         }
     }
