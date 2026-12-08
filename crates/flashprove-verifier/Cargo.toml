@@ -8,3 +8,4 @@ publish = false
 
 [dependencies]
 flashprove-format = { path = "../flashprove-format" }
+flashprove-walk = { path = "../flashprove-walk" }

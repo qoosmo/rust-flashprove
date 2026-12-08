@@ -78,6 +78,7 @@ name = "flashprove-verifier"
 version = "0.1.0"
 dependencies = [
  "flashprove-format",
+ "flashprove-walk",
 ]
 
 [[package]]

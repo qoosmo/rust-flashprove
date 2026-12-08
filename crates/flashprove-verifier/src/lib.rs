@@ -1,4 +1,4 @@
-//! Fail-closed verifier API. No cryptographic verification is implemented yet.
+//! Public research verifier API. The legacy unbound API remains fail-closed.
 
 use flashprove_format::{FormatError, Request};
 
@@ -51,3 +51,6 @@ mod tests {
         );
     }
 }
+
+mod authorized;
+pub use authorized::{verify_authorized, require_exact_h821_profile, PublicVerificationError, GlobalInputs, GlobalError, TrustedAuthorization, AuthorizedInference};

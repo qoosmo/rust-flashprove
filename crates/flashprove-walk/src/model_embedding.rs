@@ -72,29 +72,25 @@ pub struct RequestTokens {
 
 impl RequestTokens {
     pub fn decode(bytes: &[u8], vocabulary: usize) -> Result<Self, String> {
-        if bytes.len() != 264 || vocabulary == 0 {
+        Self::decode_for_context(bytes, vocabulary, 6)
+    }
+
+    /// Context-aware request parsing, reusing the format crate's canonical parser.
+    /// This does not establish verification of the corresponding model proof.
+    pub fn decode_for_context(bytes: &[u8], vocabulary: usize, log_t: u32) -> Result<Self, String> {
+        if !(3..=20).contains(&log_t) || vocabulary == 0 {
+            return Err("EMBEDDING: request context or vocabulary".into());
+        }
+        let t = 1usize.checked_shl(log_t).ok_or("EMBEDDING: context overflow")?;
+        if bytes.len() != (t + 2) * 4 {
             return Err("EMBEDDING: request length or vocabulary".into());
         }
-
-        let w = words(bytes)?;
-
-        let start = w[64];
-        let end = w[65];
-
-        if start >= end || end > 64 {
-            return Err("EMBEDDING: invalid request interval".into());
+        let req = flashprove_format::Request::parse(bytes, t).map_err(|e| e.to_string())?;
+        req.validate_window().map_err(|e| e.to_string())?;
+        if req.tokens.len() != t || req.tokens.iter().any(|&v| v as usize >= vocabulary) {
+            return Err("EMBEDDING: token outside vocabulary or context mismatch".into());
         }
-
-        if w[..64].iter().any(|&t| t as usize >= vocabulary) {
-            return Err("EMBEDDING: token outside vocabulary".into());
-        }
-
-        Ok(Self {
-            tokens: w[..64].to_vec(),
-            start,
-            end,
-            digest: tree_hash(&w)?,
-        })
+        Ok(Self { tokens: req.tokens, start: req.r, end: req.e, digest: tree_hash(&words(bytes)?)? })
     }
 
     pub fn bind_statement(
@@ -291,6 +287,20 @@ mod tests {
         assert_eq!(r.tokens[63], 63);
         assert_eq!(r.start, 60);
         assert_eq!(r.end, 64);
+    }
+
+    #[test]
+    fn context_1024_decoding() {
+        let mut w: Vec<u32> = (0..1024).collect();
+        w.extend([23, 1024]);
+        let b: Vec<u8> = w.iter().flat_map(|x| x.to_le_bytes()).collect();
+        let r = RequestTokens::decode_for_context(&b, 202048, 10).unwrap();
+        assert_eq!(r.tokens.len(), 1024);
+        assert_eq!((r.start, r.end), (23, 1024));
+        assert_eq!(r.digest, tree_hash(&w).unwrap());
+        assert!(RequestTokens::decode(&b, 202048).is_err());
+        assert!(RequestTokens::decode_for_context(&b, 1023, 10).is_err());
+        assert!(RequestTokens::decode_for_context(&b, 202048, 31).is_err());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Minimal parsing-only CLI. Never prints YES / ACCEPT.
+//! Research CLI: inspection and explicitly authorized exact-match verification.
 use flashprove_format::{check_policy_version, parse_next_token, parse_proof, Request};
 use std::{env, fs, path::Path};
 
@@ -13,8 +13,19 @@ fn load(path: &str) -> Result<Vec<u8>, String> {
     }
     fs::read(Path::new(path)).map_err(|e| format!("{path}: {e}"))
 }
+fn hex_digest(s: &str) -> Result<[u8; 32], String> {
+    if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("expected 64 hexadecimal digits".into());
+    }
+    let mut out = [0u8; 32];
+    for (i, x) in out.iter_mut().enumerate() {
+        *x = u8::from_str_radix(&s[2*i..2*i+2], 16).map_err(|e| e.to_string())?;
+    }
+    Ok(out)
+}
+
 fn usage() -> &'static str {
-    "Usage:\n  flashprove inspect-proof PROOF_FILE\n  flashprove inspect-request REQUEST_FILE TOKEN_FILE\n  flashprove inspect-bundle POLICY_FILE REQUEST_FILE TOKEN_FILE PROOF_FILE\n  flashprove verify REQUEST_FILE TOKEN_FILE PROOF_FILE\n\nInspection is NOT cryptographic verification.\n"
+    "Usage:\n  flashprove inspect-proof PROOF_FILE\n  flashprove inspect-request REQUEST_FILE TOKEN_FILE\n  flashprove inspect-bundle POLICY_FILE REQUEST_FILE TOKEN_FILE PROOF_FILE\n  flashprove verify KEY LINK PROOF REQUEST REPLY POLICY LAYOUT SCALES MODEL_ID CONFIG_DIGEST LEAF_ROOT COPY\n  flashprove verify REQUEST_FILE TOKEN_FILE PROOF_FILE (legacy: no acceptance)\n\nInspection is NOT cryptographic verification.\n"
 }
 fn execute(args: &[String]) -> Result<(), String> {
     match args {
@@ -42,6 +53,24 @@ fn execute(args: &[String]) -> Result<(), String> {
             );
             print_request(request, token)?;
             println!("NOT VERIFIED: no transcript, commitment, key, or proof checks performed");
+            Ok(())
+        }
+        [cmd, key, link, proof, request, reply, policy, layout, scales, id, config, root, copy] if cmd == "verify" => {
+            use flashprove_verifier::{GlobalInputs, TrustedAuthorization, verify_authorized};
+            let authorization = TrustedAuthorization {
+                model_identity: hex_digest(id)?,
+                configuration: hex_digest(config)?,
+                leaf_root: hex_digest(root)?,
+                copy: copy.parse::<u32>().map_err(|_| "invalid authorized copy")?,
+            };
+            let policy = load(policy)?;
+            let result = verify_authorized(GlobalInputs {
+                authorization: &authorization, key: &load(key)?, link: &load(link)?,
+                proof: &load(proof)?, request: &load(request)?, reply: &load(reply)?,
+                policy: &policy, layout: &load(layout)?, scales: &load(scales)?,
+            }).map_err(|e| e.to_string())?;
+            println!("RESEARCH_H821_AUTHORIZED_ACCEPTANCE token={} copy={}", result.token(), result.copy());
+            println!("YES");
             Ok(())
         }
         [cmd, request, token, proof] if cmd == "verify" => {
@@ -74,7 +103,11 @@ fn print_request(request: &str, token: &str) -> Result<(), String> {
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if let Err(e) = execute(&args) {
-        eprintln!("{e}");
+        if args.first().is_some_and(|s| s == "verify") {
+            eprintln!("NOT CHECKED: {e}");
+        } else {
+            eprintln!("{e}");
+        }
         std::process::exit(if args.first().is_some_and(|s| s == "verify") {
             5
         } else {

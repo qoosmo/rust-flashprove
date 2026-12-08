@@ -212,6 +212,18 @@ pub fn model_header(
     scales: &[u8],
     request: &[u8],
 ) -> Result<Vec<u8>, String> {
+    model_header_for_context(policy, scales, request, 6)
+}
+
+/// Research construction for the 64- and 1024-token upstream contexts.
+/// Full-size byte equivalence must be established against C++ separately.
+pub fn model_header_for_context(
+    policy: &[u8], scales: &[u8], request: &[u8], log_t: u32,
+) -> Result<Vec<u8>, String> {
+    if !matches!(log_t, 6 | 10) {
+        return Err("unsupported header context".into());
+    }
+
     use flashprove_transcript::earlier_hash::digest;
 
     let text = std::str::from_utf8(policy)
@@ -287,7 +299,7 @@ pub fn model_header(
     };
 
     if fields("version")?.as_slice() != ["H821"]
-        || word("lt")? != 6
+        || word("lt")? != log_t
         || word("toksrc")? != 1
     {
         return Err("unsupported model statement profile".into());
@@ -296,8 +308,8 @@ pub fn model_header(
     let vocab = word("V")? as usize;
 
     let decoded =
-        crate::model_embedding::RequestTokens::decode(
-            request, vocab
+        crate::model_embedding::RequestTokens::decode_for_context(
+            request, vocab, log_t
         )?;
 
     if scales.len() % 4 != 0 {

@@ -6,9 +6,7 @@ This project studies the gap between Anthropic's formally specified protocol / L
 and its optimized C++ verifier. It begins with strict, auditable parsing and reference
 arithmetic, then proceeds to transcript and commitment checks and differential validation.
 
-> **Current safety status:** The Rust executable is **not a verifier yet**. It can inspect
-> some files but cannot validate proofs. `flashprove verify` always fails closed with exit code 5.
-> It does not print YES or ACCEPT. It must not be used for security decisions.
+> **Current safety status:** Autonomous research verification is available for the tested H821 exact-match geometry through `flashprove verify KEY LINK PROOF REQUEST REPLY POLICY LAYOUT SCALES MODEL_ID CONFIG_DIGEST LEAF_ROOT COPY`. Authorization values must come from a trusted application. Unsupported profiles and errors return no verdict. The old three-file verify call remains fail closed. This is not a production security claim. See [global migration inventory](docs/migration/GLOBAL-INVENTORY.md). The implementation descriptions below document the historical bootstrap baseline, not current coverage.
 
 Upstream: [anthropics/FlashProve](https://github.com/anthropics/FlashProve)
 (pinned at `9e2bdd8ff5bf9c62f18263d7dac189b0400b260c`, FlashProve 0.16.0).
