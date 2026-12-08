@@ -69,10 +69,6 @@ fn number(p: &BTreeMap<&str, u64>, k: &str) -> Result<u64, String> {
 
 impl ModelPlan {
     pub fn reference(policy: &[u8], group: usize) -> Result<Self, String> {
-        if group >= 2 {
-            return Err("PLAN: invalid group".into());
-        }
-
         let text = std::str::from_utf8(policy).map_err(|_| "PLAN: policy encoding")?;
 
         let mut p = BTreeMap::new();
@@ -89,20 +85,25 @@ impl ModelPlan {
             }
         }
 
+        let full = match (number(&p,"lt")?,number(&p,"L")?,number(&p,"d")?) {
+            (6,8,512)=>false,
+            (10,48,5120)=>true,
+            _=>return Err("PLAN: unsupported model geometry".into()),
+        };
         for (k, v) in [
-            ("lt", 6),
+            ("lt", if full { 10 } else { 6 }),
             ("ll", 2),
-            ("L", 8),
-            ("d", 512),
-            ("f", 1024),
-            ("fe", 512),
-            ("H", 4),
-            ("G", 2),
+            ("L", if full { 48 } else { 8 }),
+            ("d", if full { 5120 } else { 512 }),
+            ("f", if full { 16384 } else { 1024 }),
+            ("fe", if full { 8192 } else { 512 }),
+            ("H", if full { 40 } else { 4 }),
+            ("G", if full { 8 } else { 2 }),
             ("dh", 128),
-            ("NE", 4),
+            ("NE", if full { 128 } else { 4 }),
             ("xl", 5),
-            ("la", 8),
-            ("lmb", 13),
+            ("la", if full { 16 } else { 8 }),
+            ("lmb", if full { 16 } else { 13 }),
             ("gcl", 1),
             ("rcl", 1),
             ("hq", 2),
@@ -120,6 +121,7 @@ impl ModelPlan {
 
         let tokens = 1_u64 << number(&p, "lt")?;
         let lam = 1_u64 << number(&p, "ll")?;
+        if group as u64 >= number(&p,"L")?/lam { return Err("PLAN: invalid group".into()); }
         let lamm = lam / 2;
         let s2 = 1_u64 << (number(&p, "la")? - number(&p, "lt")?);
 

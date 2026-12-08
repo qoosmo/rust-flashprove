@@ -24,7 +24,7 @@ use crate::{
         LayoutLines,
         RequestCodeAllocation,
         native_bound_request,
-        native_array_inventory,
+        native_array_inventory_with_scales,
         pack_messages,
         pack_arrays,
     },
@@ -106,8 +106,8 @@ pub fn generate(
         native.geometry.table.samples,
     )?;
 
-    let declarations=native_array_inventory(
-        policy
+    let declarations=native_array_inventory_with_scales(
+        policy,scales,token
     )?;
 
     let physical=pack_arrays(&packed,&lines,&declarations)?;

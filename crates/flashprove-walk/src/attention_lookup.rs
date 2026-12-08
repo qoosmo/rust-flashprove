@@ -297,23 +297,28 @@ pub fn reconstruct(policy: &[u8], scales: &[u8], group: usize) -> Result<PublicA
     // Deliberately restricted to the known H821
     // policy family until general policy validation
     // is independently implemented.
+    let full = match (get("lt")?,get("L")?,get("H")?) {
+        (6,8,4)=>false,
+        (10,48,40)=>true,
+        _=>return Err("A0: unsupported model geometry".into()),
+    };
     for (key, expected) in [
-        ("lt", 6),
-        ("L", 8),
-        ("NE", 4),
+        ("lt", if full { 10 } else { 6 }),
+        ("L", if full { 48 } else { 8 }),
+        ("NE", if full { 128 } else { 4 }),
         ("ll", 2),
-        ("H", 4),
-        ("G", 2),
+        ("H", if full { 40 } else { 4 }),
+        ("G", if full { 8 } else { 2 }),
         ("dh", 128),
-        ("lB", 4),
+        ("lB", if full { 6 } else { 4 }),
         ("S", 12),
         ("rx", 8),
         ("sh", 8),
         ("kFD", 16),
         ("nmin", 20),
-        ("lidb", 24),
-        ("lmbA", 13),
-        ("lmS", 11),
+        ("lidb", if full { 28 } else { 24 }),
+        ("lmbA", if full { 14 } else { 13 }),
+        ("lmS", if full { 16 } else { 11 }),
     ] {
         if get(key)? != expected {
             return Err(format!("A0: unsupported policy parameter {key}"));
@@ -383,8 +388,11 @@ pub fn reconstruct(policy: &[u8], scales: &[u8], group: usize) -> Result<PublicA
 
     let real: u64 = calls.iter().map(|c| c.total).sum();
 
-    if calls.len() != 4
-        || forest.nt != 4
+    if calls.len()!=4 || get("iotaA_0")? != 32+u64::from(forest.dt) {
+        return Err("A0: call or iota inventory mismatch".into());
+    }
+    forest.plane_columns(lmb)?;
+    if !full && (forest.nt != 4
         || forest.dt != 20
         || forest.rk != 2
         || forest.key_variables() != 22
@@ -392,7 +400,7 @@ pub fn reconstruct(policy: &[u8], scales: &[u8], group: usize) -> Result<PublicA
         || forest.plane_columns(lmb)? != 1024
         || forest.empty_keys() != 0
         || real != 492544
-        || forest.padding_count()? != 3701760
+        || forest.padding_count()? != 3701760)
     {
         return Err("A0: reference forest mismatch".into());
     }

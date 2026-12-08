@@ -47,13 +47,14 @@ pub fn compose_first_chain(
     pending_rows: u64,
 ) -> Result<FirstComposition, String> {
 
-    if request.request.links.len() != 5 {
+    let topology=crate::native_first_metadata::SegmentTopology::from_policy(policy)?;
+    if request.request.links.len() != topology.segments.len() {
         return Err(
             "unsupported model link topology".into()
         );
     }
 
-    if samples != 1 || pending_rows != 3 {
+    if samples != 1 || pending_rows != topology.pending_rows {
         return Err(
             "unsupported terminal configuration".into()
         );
@@ -85,7 +86,7 @@ pub fn compose_first_chain(
 
     let mut rounds = Vec::new();
 
-    let mut visited = [[false;3];5];
+    let mut visited = vec![[false;3];model.len()];
 
     let mut model_records = 0_usize;
     let mut frame_records = 0_usize;

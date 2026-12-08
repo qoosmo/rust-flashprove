@@ -62,24 +62,29 @@ pub fn reconstruct_placed(policy: &[u8]) -> Result<(Forest, Vec<PlacedCall>), St
 
     // Restrict this first port to the exact reference
     // model family. General policy validation is separate.
+    let full = match (get("lt")?,get("L")?,get("d")?) {
+        (6,8,512)=>false,
+        (10,48,5120)=>true,
+        _=>return Err("LOOKUP PUBLIC: unsupported model geometry".into()),
+    };
     for (key, expected) in [
-        ("lt", 6),
+        ("lt", if full { 10 } else { 6 }),
         ("ll", 2),
-        ("L", 8),
-        ("d", 512),
-        ("H", 4),
-        ("G", 2),
+        ("L", if full { 48 } else { 8 }),
+        ("d", if full { 5120 } else { 512 }),
+        ("H", if full { 40 } else { 4 }),
+        ("G", if full { 8 } else { 2 }),
         ("dh", 128),
-        ("f", 1024),
-        ("fe", 512),
-        ("NE", 4),
+        ("f", if full { 16384 } else { 1024 }),
+        ("fe", if full { 8192 } else { 512 }),
+        ("NE", if full { 128 } else { 4 }),
         ("xl", 5),
         ("rcl", 1),
         ("gcl", 1),
         ("ut", 1),
         ("nmin", 20),
-        ("lidb", 24),
-        ("lmb", 13),
+        ("lidb", if full { 28 } else { 24 }),
+        ("lmb", if full { 16 } else { 13 }),
         ("hq", 2),
         ("hv", 1),
         ("ho", 1),
@@ -310,15 +315,16 @@ pub fn reconstruct_placed(policy: &[u8]) -> Result<(Forest, Vec<PlacedCall>), St
         );
     }
 
-    if forest.dt != 20
+    if !full && (forest.dt != 20
         || forest.nt != 9
         || forest.rk != 4
         || forest.table_variables() != 19
-        || forest.plane_columns(13)? != 2048
+        || forest.plane_columns(13)? != 2048)
     {
         return Err("LOOKUP PUBLIC: reference geometry mismatch".into());
     }
 
+    forest.plane_columns(get("lmb")? as u32)?;
     println!(
         "LKP_PUBLIC_GEOMETRY dt={} nt={} rk={} v={} d={} empty_keys={} total_padding={}",
         forest.dt,

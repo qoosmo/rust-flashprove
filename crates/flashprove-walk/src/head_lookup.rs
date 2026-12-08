@@ -154,20 +154,25 @@ pub fn reconstruct(policy: &[u8], token: u32, vocabulary: u32) -> Result<PublicH
 
     // The first implementation deliberately supports
     // the validated H821 reference policy only.
+    let full = match (get("lt")?,get("d")?,get("V")?) {
+        (6,512,512)=>false,
+        (10,5120,202048)=>true,
+        _=>return Err("H: unsupported model geometry".into()),
+    };
     for (key, expected) in [
-        ("lt", 6),
-        ("d", 512),
-        ("V", 512),
-        ("lB", 4),
+        ("lt", if full { 10 } else { 6 }),
+        ("d", if full { 5120 } else { 512 }),
+        ("V", if full { 202048 } else { 512 }),
+        ("lB", if full { 6 } else { 4 }),
         ("xl", 5),
-        ("la", 8),
+        ("la", if full { 16 } else { 8 }),
         ("nmin", 20),
-        ("lidb", 24),
-        ("lmhf", 14),
-        ("NHf", 1),
-        ("lmhd", 12),
-        ("lmhr", 12),
-        ("lmbH", 13),
+        ("lidb", if full { 28 } else { 24 }),
+        ("lmhf", if full { 16 } else { 14 }),
+        ("NHf", if full { 4 } else { 1 }),
+        ("lmhd", if full { 14 } else { 12 }),
+        ("lmhr", if full { 13 } else { 12 }),
+        ("lmbH", if full { 15 } else { 13 }),
         ("toksrc", 1),
         ("F", 24),
         ("sT", 4),
@@ -178,9 +183,8 @@ pub fn reconstruct(policy: &[u8], token: u32, vocabulary: u32) -> Result<PublicH
         }
     }
 
-    if words.contains_key("nminH") {
-        return Err("H: unsupported nminH override".into());
-    }
+    let nmin_h=words.get("nminH").copied().unwrap_or(get("nmin")?);
+    if nmin_h != (if full {27} else {20}) {return Err("H: unsupported nminH override".into());}
 
     let lt = get("lt")? as u32;
     let tokens = 1_u64 << lt;
@@ -191,7 +195,7 @@ pub fn reconstruct(policy: &[u8], token: u32, vocabulary: u32) -> Result<PublicH
         return Err("H: invalid client-bound token".into());
     }
 
-    let s2 = 1_u64 << get("lB")?;
+    let s2 = 1_u64 << get("la")?.checked_sub(u64::from(lt)).ok_or("H: feature block")?;
 
     let jv = v.div_ceil(s2) * s2;
     let jva = 1_u64 << (64 - (jv - 1).leading_zeros() - 1);
@@ -236,7 +240,7 @@ pub fn reconstruct(policy: &[u8], token: u32, vocabulary: u32) -> Result<PublicH
     let mut calls = Vec::new();
     let mut tables = Vec::new();
 
-    let floor = get("nmin")? as u32 - lt;
+    let floor = (nmin_h as u32).checked_sub(lt).ok_or("H: call floor")?;
 
     for line in lines {
         let name = line[1];
@@ -334,6 +338,7 @@ pub fn reconstruct(policy: &[u8], token: u32, vocabulary: u32) -> Result<PublicH
             pad,
         );
 
+        if !full {
         for seg in &placed_segments {
             for (index, position) in seg.positions.iter().enumerate() {
                 println!(
@@ -348,6 +353,8 @@ pub fn reconstruct(policy: &[u8], token: u32, vocabulary: u32) -> Result<PublicH
                 "H_PUBLIC_TABLE call={} index={} value={}",
                 name, index, value,
             );
+        }
+
         }
 
         calls.push(PlacedCall {
@@ -396,14 +403,15 @@ pub fn reconstruct(policy: &[u8], token: u32, vocabulary: u32) -> Result<PublicH
 
     forest.validate_padding()?;
 
+    if u64::from(forest.dt)<get("la")? {return Err("H: forest depth".into());}
     let kb = forest.plane_columns(get("lmbH")? as u32)?;
 
-    if forest.dt != 20
+    if !full && (forest.dt != 20
         || forest.nt != 6
         || forest.rk != 3
         || forest.key_variables() != 23
         || forest.table_variables() != 19
-        || kb != 1536
+        || kb != 1536)
     {
         return Err("H: unexpected forest geometry".into());
     }

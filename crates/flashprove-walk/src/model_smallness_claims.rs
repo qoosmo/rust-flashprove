@@ -62,7 +62,7 @@ pub fn functional_read_count(
             } else if name.starts_with("xbI@") || name.starts_with("xbO@") {
                 model.border.columns
             } else if name == "b-bits-0" || name == "b-bits-1" || name == "b-pin" {
-                2048
+                table.len // one full-row functional for each plane
             } else {
                 return Err(format!("SMALLNESS_CLAIMS: unknown table {name}"));
             };

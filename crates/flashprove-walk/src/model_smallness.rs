@@ -62,7 +62,8 @@ pub(crate) fn geometry(
     let tau = policy_number(policy, "tau")?;
     let lmb = policy_number(policy, "lmb")?;
 
-    if tau != 128 || lmb != 13 || b_columns != 2048 {
+    let expected_b=model.table("b-bits-0")?.len;
+    if tau != 128 || !matches!(lmb,13|16) || b_columns as u64 != expected_b {
         return Err("SMALLNESS: unsupported reference geometry".into());
     }
 

@@ -18,21 +18,17 @@ use crate::{
         plan_head_merge,
     },
     native_model_lookup::{
-        initial_model_forest,
         plan_forest,
     },
     native_model_smallness::{
-        model_matrix_plan,
+        model_geometry,
         plan_smallness,
     },
     native_model_sigma::{
         derive_sigma,
         layer_linear,
         attention_linear,
-        attention_reads,
         head_linear,
-        native_layer_reads,
-        native_head_reads,
         SigmaBreakdown,
     },
     native_req_plan::SubproofInventory,
@@ -221,6 +217,7 @@ fn attention_spec(
 
 fn head_spec(
     policy:&str,
+    lkw:u32,
 )->Result<HeadSpec,String> {
 
     Ok(HeadSpec {
@@ -231,7 +228,7 @@ fn head_spec(
             number(policy,"d")?
         )?,
 
-        lkw:11,
+        lkw,
 
         sums:9,
 
@@ -293,7 +290,7 @@ impl CallbackConfiguration {
             ledger:LayerLedger {
                 limbs:5,
                 norms_per_layer:2,
-                weight_column_bits:11,
+                weight_column_bits:crate::native_lin_geometry::TableGeometry::from_policy(policy)?.k_col,
                 with_terms:true,
             },
             ledger_lines:8,
@@ -341,7 +338,10 @@ pub fn plan_model_callback(
     token:u32,
 )->Result<ModelCallbackPlan,String> {
 
-    if group>=5 || token>=cfg.vocabulary {
+    let topology=crate::native_first_metadata::SegmentTopology::from_policy(policy)?;
+    let desc=topology.segments.get(group).ok_or("invalid callback group")?;
+    use crate::native_first_metadata::SegmentKind;
+    if token>=cfg.vocabulary {
         return Err(
             "invalid callback group or token".into()
         );
@@ -350,28 +350,15 @@ pub fn plan_model_callback(
     let text=std::str::from_utf8(policy)
         .map_err(|e|e.to_string())?;
 
-    let forest=initial_model_forest(
-        policy,
-        scales,
-        group,
-        5,
-        token,
-        cfg.vocabulary,
-    )?;
-
+    let geometry=model_geometry(policy,scales,group,token)?;
+    let forest=&geometry.forest;
     let v=forest.key_variables();
     let d=forest.table_variables();
-
-    let mut moment0=plan_forest(
-        &forest,cfg.saved,
-    )?.rounds;
-
-    let matrices=model_matrix_plan(
-        policy,group,
-    )?;
+    let mut moment0=plan_forest(forest,cfg.saved)?.rounds;
+    let matrices=&geometry.plan;
 
     let small=plan_smallness(
-        &matrices,
+        matrices,
         cfg.lid,
         cfg.target,
         cfg.work,
@@ -383,29 +370,22 @@ pub fn plan_model_callback(
 
     let mut moment2=small.digits;
 
-    let (own_linear,reads)=match group {
-        0|2=>{
+    let own_linear=match desc.kind {
+        SegmentKind::Layer=>{
             let spec=layer_spec_from_policy(
-                policy,group/2,cfg.ledger,
+                policy,desc.group,cfg.ledger,
             )?;
 
             moment0.extend(
                 plan_layer(&spec,cfg.saved)?
             );
 
-            (
-                layer_linear(
-                    &spec,v,d,cfg.ledger_lines,
-                )?,
-                native_layer_reads(
-                    policy,group/2,
-                )?,
-            )
+            layer_linear(&spec,v,d,cfg.ledger_lines)?
         }
 
-        1|3=>{
+        SegmentKind::Attention=>{
             let spec=attention_spec(
-                policy,scales,group/2,
+                policy,scales,desc.group,
             )?;
 
             moment0.extend(
@@ -414,48 +394,10 @@ pub fn plan_model_callback(
                 )?
             );
 
-            if matrices.matrices.len()!=5 {
-                return Err(
-                    "invalid attention matrix inventory".into()
-                );
-            }
-
-            let t=1_u64.checked_shl(spec.lt)
-                .ok_or("attention token overflow")?;
-
-            let block=1_u64.checked_shl(
-                number(text,"la")?
-            ).ok_or("attention block overflow")?;
-
-            let ah=matrices.matrices[1].rows as u64;
-            let ao=matrices.matrices[2].rows as u64;
-            let qa=matrices.matrices[4].rows as u64;
-
-            if ah%t!=0 || ao%block!=0 || qa%block!=0 {
-                return Err(
-                    "invalid attention functional runs".into()
-                );
-            }
-
-            let reads=attention_reads(
-                u64::from(number(text,"NAs")?),
-                spec.score.len() as u64,
-                ah/t,
-                ao/block,
-                qa/block,
-            )?;
-
-            (
-                attention_linear(&spec,v,d)?,
-                usize::try_from(reads)
-                    .map_err(
-                        |_|"attention read overflow"
-                    )?,
-            )
+            attention_linear(&spec,v,d)?
         }
-
-        4=>{
-            let spec=head_spec(text)?;
+        SegmentKind::Head=>{
+            let spec=head_spec(text,cfg.ledger.weight_column_bits)?;
 
             moment0.extend(
                 plan_head(&spec,cfg.saved)?
@@ -467,25 +409,15 @@ pub fn plan_model_callback(
                 )?
             );
 
-            (
-                head_linear(
-                    v,d,
-                    spec.row_values,
-                    spec.sums,
-                    cfg.ledger_lines,
-                )?,
-                native_head_reads(&matrices)?,
-            )
+            head_linear(v,d,spec.row_values,spec.sums,cfg.ledger_lines)?
         }
-
-        _=>unreachable!(),
     };
 
     let sigma=derive_sigma(
-        &matrices,
+        matrices,
         cfg.lid,
         own_linear,
-        reads,
+        geometry.reads,
     )?;
 
     let inventory=sigma.inventory();
@@ -506,7 +438,8 @@ pub fn plan_model_callbacks(
     cfg:&CallbackConfiguration,
     token:u32,
 )->Result<Vec<ModelCallbackPlan>,String> {
-    (0..5)
+    let topology=crate::native_first_metadata::SegmentTopology::from_policy(policy)?;
+    (0..topology.segments.len())
         .map(|group| {
             plan_model_callback(
                 policy,scales,cfg,group,token,

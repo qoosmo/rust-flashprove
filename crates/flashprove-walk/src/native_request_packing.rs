@@ -738,6 +738,46 @@ pub fn native_array_inventory(
     Ok(inventory)
 }
 
+pub fn native_array_inventory_with_scales(policy:&[u8],scales:&[u8],token:u32)->Result<ArrayInventory,String> {
+    let topology=SegmentTopology::from_policy(policy)?;
+    declare_inventory(&topology,|group| {
+        let g=crate::native_model_smallness::model_geometry(policy,scales,group,token)?;
+        Ok((g.plan,g.u3))
+    })
+}
+
+/// vf_segments.inc: local matrices (PK), then retained matrices (PX), U3, ZZ and BZ.
+/// The inherited matrices remain in the smallness plan but are not committed twice.
+fn declare_inventory(
+    topology:&SegmentTopology,
+    mut geometry:impl FnMut(usize)->Result<(flashprove_iop::smallness::Plan,usize),String>,
+)->Result<ArrayInventory,String> {
+    let mut inventory=Vec::new();
+    for desc in &topology.segments {
+        let (plan,u3)=geometry(desc.index)?;
+        let nm=plan.matrices.len();
+        if nm<3 || u3==0 {return Err("invalid semantic matrix inventory".into());}
+        let mut local=Vec::new();
+        let mut retained=Vec::new();
+        for (mu,m) in plan.matrices.iter().enumerate() {
+            let (inherited,life)=match desc.kind {
+                SegmentKind::Layer=>(mu+1==nm && desc.group!=0,
+                    if mu+3==nm {1} else if mu+2==nm {2} else {0}),
+                SegmentKind::Attention|SegmentKind::Head=>(mu+1==nm,0),
+            };
+            if inherited {continue;}
+            let a=declaration(&format!("M{mu}"),m.rows.div_ceil(3),m.columns,false,life);
+            if life==0 {local.push(a);} else {retained.push(a);}
+        }
+        local.extend(retained);
+        inventory.push(vec![local,vec![declaration("U3",1,u3,true,0)],vec![
+            declaration("ZZ",plan.tau,plan.zz_columns(),false,0),
+            declaration("BZ",32,2048,false,0),
+        ]]);
+    }
+    Ok(inventory)
+}
+
 /// Join independently declared arrays with their
 /// public physical blocks.
 ///

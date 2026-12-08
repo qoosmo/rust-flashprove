@@ -386,6 +386,83 @@ pub fn model_matrix_plan(
     }
 }
 
+/// Policy-derived model geometry shared by physical packing and callback construction.
+/// The public layout is NOT an input. Existing mathematical forest/matrix constructors
+/// are reused; only the previously fixture-specific dimensions are generalized.
+pub struct ModelGeometry {
+    pub plan: Plan,
+    pub forest: flashprove_iop::lookup_forest::Forest,
+    pub u3: usize,
+    pub reads: usize,
+}
+
+pub fn model_geometry(policy:&[u8], scales:&[u8], group:usize, token:u32)
+    ->Result<ModelGeometry,String> {
+    let topology=crate::native_first_metadata::SegmentTopology::from_policy(policy)?;
+    let desc=topology.segments.get(group).ok_or("model geometry group")?;
+    let n=|key|policy_number(policy,key);
+    let t=1_usize.checked_shl(n("lt")? as u32).ok_or("model tokens")?;
+    let block=1_usize.checked_shl(n("la")? as u32).ok_or("model block")?;
+    if block<t || block%t!=0 || n("tau")?!=128 {return Err("unsupported model geometry".into());}
+    let s2=block/t;
+    use crate::native_first_metadata::SegmentKind;
+    match desc.kind {
+        SegmentKind::Layer=>{
+            let model=ModelPlan::reference(policy,desc.group)?;
+            model.validate_coverage()?;
+            let forest=crate::lookup_public::reconstruct(policy)?;
+            let b=forest.plane_columns(n("lmb")? as u32)? as usize;
+            let (plan,_)=crate::model_smallness::geometry(&model,policy,b)?;
+            let u3=usize::try_from(model.total).map_err(|_|"layer U3 overflow")?;
+            let reads=crate::model_smallness_claims::functional_read_count(&model)?;
+            Ok(ModelGeometry{plan,forest,u3,reads})
+        },
+        SegmentKind::Attention=>{
+            let model=ModelPlan::reference(policy,desc.group)?;
+            let qa=model.matrices[3];
+            let a=crate::attention_lookup::reconstruct(policy,scales,desc.group)?;
+            let b=a.forest.plane_columns(n("lmbA")? as u32)? as usize;
+            let (plan,_)=crate::attention_smallness::geometry(policy,qa.rows as usize,qa.columns as usize,b)?;
+            let nas=n("NAs")?;
+            if nas!=1 || plan.matrices.len()!=nas+4 {return Err("unsupported attention parts".into());}
+            use flashprove_iop::attention_forest::{Kind,Segment};
+            let nkf=a.calls.iter().filter(|c|c.kind==Kind::KFD).map(|c| {
+                [Segment::FM,Segment::FD].iter().filter(|&&s| c.pieces.iter().any(|p|p.segment==s)).count()
+            }).sum::<usize>();
+            let m=&plan.matrices;
+            // AFork::tableWords() / WPE; every feature vector lives in E.
+            if m[nas].rows%t!=0 || m[nas+1].rows%block!=0 || m[nas+3].rows%block!=0 {
+                return Err("attention functional run geometry".into());
+            }
+            let u3=3*m[0].columns*nas+(nkf+6)*m[nas].columns*(m[nas].rows/t)
+                +m[nas+1].columns*(m[nas+1].rows/block)
+                +(2*nkf+5)*m[nas+3].columns*(m[nas+3].rows/block)+3*b;
+            let reads=usize::try_from(crate::native_model_sigma::attention_reads(nas as u64,nkf as u64,
+                (m[nas].rows/t) as u64,(m[nas+1].rows/block) as u64,(m[nas+3].rows/block) as u64)?)
+                .map_err(|_|"attention read overflow")?;
+            Ok(ModelGeometry{plan,forest:a.forest,u3,reads})
+        },
+        SegmentKind::Head=>{
+            let model=ModelPlan::reference(policy,topology.layer_groups-1)?;
+            let h=crate::head_lookup::reconstruct(policy,token,n("V")? as u32)?;
+            let g=&h.geometry;
+            let parts=n("NHf")?;
+            let mat=|rows:u64,columns:u64|Matrix{rows:rows as usize,columns:columns as usize};
+            let mut matrices=vec![mat(g.m,g.k);parts];
+            matrices.extend([mat(g.md,g.kd),mat(g.mr,g.kr),mat(1_u64<<n("lmbH")?,g.kb),mat(model.border.rows,model.border.columns)]);
+            let plan=Plan::new(matrices,n("tau")?)?;
+            if g.m as usize%block!=0 || model.border.rows as usize%block!=0 || g.md as usize%t!=0 || g.mr as usize%t!=0 {
+                return Err("head functional run geometry".into());
+            }
+            // vf_output_head_plan.inc: nU[2] and readsH.
+            let u3=2*(g.filled as usize/s2)+2*(model.border.filled as usize/s2)
+                +2*g.fill_d as usize+6*g.fill_r as usize+3*g.kb as usize;
+            let reads=2*parts*(g.m as usize/block)+2*(g.md as usize/t)+6*(g.mr as usize/t)+3+2*(model.border.rows as usize/block);
+            Ok(ModelGeometry{plan,forest:h.forest,u3,reads})
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
 

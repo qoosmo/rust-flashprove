@@ -72,20 +72,25 @@ pub fn geometry(
             .ok_or_else(|| format!("A0 SMALL: missing {key}"))
     };
 
+    let full = match (get("lt")?,get("H")?,get("G")?) {
+        (6,4,2)=>false,
+        (10,40,8)=>true,
+        _=>return Err("A0 SMALL: unsupported model geometry".into()),
+    };
     for (key, expected) in [
-        ("lt", 6),
+        ("lt", if full { 10 } else { 6 }),
         ("ll", 2),
-        ("H", 4),
-        ("G", 2),
+        ("H", if full { 40 } else { 4 }),
+        ("G", if full { 8 } else { 2 }),
         ("dh", 128),
-        ("lB", 4),
-        ("la", 8),
-        ("lmS", 11),
+        ("lB", if full { 6 } else { 4 }),
+        ("la", if full { 16 } else { 8 }),
+        ("lmS", if full { 16 } else { 11 }),
         ("NAs", 1),
-        ("lmh", 12),
-        ("lmo", 13),
-        ("lmbA", 13),
-        ("lmq", 13),
+        ("lmh", if full { 13 } else { 12 }),
+        ("lmo", if full { 16 } else { 13 }),
+        ("lmbA", if full { 14 } else { 13 }),
+        ("lmq", if full { 16 } else { 13 }),
         ("tau", 128),
     ] {
         if get(key)? != expected {
@@ -93,7 +98,7 @@ pub fn geometry(
         }
     }
 
-    if (qa_rows, qa_columns, b_columns) != (8192, 96, 1024) {
+    if (qa_rows, qa_columns, b_columns) != (if full {(65536,1536,512)} else {(8192,96,1024)}) {
         return Err("A0 SMALL: inherited geometry".into());
     }
 
