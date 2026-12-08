@@ -140,6 +140,14 @@ pub enum RootSource {
     Received { chain: u64, index: usize },
     /// The committed table named in this chain's first query (a stored tree, R7.4).
     Table,
+
+    /// Stored table with a separate slice
+    /// of the original transcript draws.
+    TableSlice {
+        root: [u8;32],
+        first: usize,
+        count: usize,
+    },
 }
 
 /// One tree to open after a positions round. Plan data (stage D7 stand-in).
@@ -631,6 +639,18 @@ pub fn walk_chain(
                 error,
             };
             let (root, tree_run, stored, salt) = match s.root {
+                RootSource::TableSlice {
+                    root,first:_,count:_
+                } => {
+                    let salt=s.salt.ok_or_else(|| {
+                        WalkError::Schedule(
+                            "LINK: missing stored salt".into()
+                        )
+                    })?;
+
+                    (root,run,true,salt)
+                },
+
                 RootSource::Table => (
                     inputs.table_root.ok_or(WalkError::NoRoot {
                         chain: label,
@@ -681,7 +701,18 @@ pub fn walk_chain(
                     "tree deeper than its list's range",
                 )));
             }
-            let own = list.for_tree(s.log_n).map_err(err)?;
+
+let own = match s.root {
+    RootSource::TableSlice {
+        first,count,..
+    } => {
+        list.part(first,count)
+            .and_then(|p|p.for_tree(s.log_n))
+            .map_err(err)?
+    }
+    _ => list.for_tree(s.log_n).map_err(err)?,
+};
+
             let need = opening_bytes(&shape, &own).map_err(err)?;
             let (opened, used) =
                 receive_opening(&proof[at..], &root, &shape, &own, session).map_err(err)?;
@@ -1549,3 +1580,7 @@ pub mod native_key_inputs;
 pub mod native_key_schedule;
 
 pub mod native_key_verify;
+
+pub mod native_link_sizing;
+
+pub mod native_link_public;
