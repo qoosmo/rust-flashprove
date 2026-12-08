@@ -4053,3 +4053,193 @@ pub fn audit_native_linked_request(
         }
     )
 }
+
+/// An inference audit bound to a cryptographically authenticated
+/// LINK leaf. The remaining request plan and schedule must still
+/// be independently authorized.
+pub struct AuthenticatedRequestAuditInputs<'a> {
+    pub leaf: &'a crate::native_link_public::AuthenticatedLeaf,
+    pub request: NativeLinkedRequestAuditInputs<'a>,
+}
+
+fn check_authenticated_table(
+    statement: &[u8],
+    expected_table: &[u8],
+) -> Result<(), String> {
+    let items = crate::parse_items(statement)
+        .map_err(|e| e.to_string())?;
+
+    let mut tables = items.iter()
+        .filter(|item| item.name == "table");
+
+    let table = tables.next()
+        .ok_or("authenticated request: missing table")?;
+
+    if tables.next().is_some() {
+        return Err(
+            "authenticated request: duplicate table".into()
+        );
+    }
+
+    if table.value.as_slice() != expected_table {
+        return Err(
+            "authenticated request: table mismatch".into()
+        );
+    }
+
+    Ok(())
+}
+
+/// Executes the request audit only after checking that its initial
+/// table statement matches the complete authenticated LINK table.
+///
+/// This is not yet autonomous production acceptance: request
+/// parameters and opening schedules remain external inputs.
+pub fn audit_authenticated_request(
+    input: AuthenticatedRequestAuditInputs<'_>,
+) -> Result<RequestAuditCompleted, String> {
+    let req = input.request;
+    let leaf = input.leaf;
+
+    let configuration =
+        crate::native_model_identity::configuration(
+            req.policy,
+            req.layout,
+            req.scales,
+        )?;
+
+    if configuration != leaf.configuration() {
+        return Err(
+            "authenticated request: configuration mismatch".into()
+        );
+    }
+
+    check_authenticated_table(
+        req.first.statement,
+        leaf.table_item(),
+    )?;
+
+    let root = crate::table_root(leaf.table_item())
+        .map_err(|e| e.to_string())?;
+
+    if root != leaf.root() {
+        return Err(
+            "authenticated request: root mismatch".into()
+        );
+    }
+
+    audit_native_linked_request(req)
+}
+
+#[cfg(test)]
+mod authenticated_request_binding_tests {
+    use super::*;
+
+    fn encode_item(name: &str, value: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+
+        bytes.extend_from_slice(
+            &(name.len() as u64).to_le_bytes()
+        );
+        bytes.extend_from_slice(name.as_bytes());
+
+        bytes.extend_from_slice(
+            &(value.len() as u64).to_le_bytes()
+        );
+        bytes.extend_from_slice(value);
+
+        bytes
+    }
+
+    #[test]
+    fn exact_table_accepted() {
+        let table = [7u8; 80];
+        let statement = encode_item("table", &table);
+
+        assert!(
+            check_authenticated_table(
+                &statement, &table
+            ).is_ok()
+        );
+    }
+
+    #[test]
+    fn changed_root_rejected() {
+        let table = [7u8; 80];
+        let mut changed = table;
+        changed[8] ^= 1;
+
+        assert!(
+            check_authenticated_table(
+                &encode_item("table", &changed),
+                &table
+            ).is_err()
+        );
+    }
+
+    #[test]
+    fn changed_record_rejected() {
+        let table = [7u8; 80];
+        let mut changed = table;
+        changed[40] ^= 1;
+
+        assert!(
+            check_authenticated_table(
+                &encode_item("table", &changed),
+                &table
+            ).is_err()
+        );
+    }
+
+    #[test]
+    fn duplicate_table_rejected() {
+        let table = [7u8; 80];
+        let mut statement = encode_item("table", &table);
+
+        statement.extend(
+            encode_item("table", &table)
+        );
+
+        assert!(
+            check_authenticated_table(
+                &statement, &table
+            ).is_err()
+        );
+    }
+
+    #[test]
+    fn missing_table_rejected() {
+        assert!(
+            check_authenticated_table(
+                &encode_item("other", &[7u8; 80]),
+                &[7u8; 80]
+            ).is_err()
+        );
+    }
+
+    #[test]
+    fn truncated_statement_rejected() {
+        let table = [7u8; 80];
+        let mut statement = encode_item("table", &table);
+        statement.pop();
+
+        assert!(
+            check_authenticated_table(
+                &statement, &table
+            ).is_err()
+        );
+    }
+
+    #[test]
+    fn trailing_statement_rejected() {
+        let table = [7u8; 80];
+        let mut statement = encode_item("table", &table);
+        statement.push(0);
+
+        assert!(
+            check_authenticated_table(
+                &statement, &table
+            ).is_err()
+        );
+    }
+}
