@@ -33,7 +33,8 @@ pub fn run_group(
     group: usize,
 ) -> Result<U3Equation, String> {
     let plan = ModelPlan::reference(policy, group)?;
-    let scales = LayerScales::parse_reference(kl)?;
+    let layer_count = crate::native_model_smallness::policy_number(policy, "L")?;
+    let scales = LayerScales::parse_for_layers(kl, layer_count)?;
 
     plan.validate_coverage()?;
 

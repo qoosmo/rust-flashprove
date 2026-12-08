@@ -230,15 +230,15 @@ pub fn reduce_products(
     let d = forest.table_variables() as usize;
     let rk = forest.rk as usize;
 
-    let plane_bits = v
-        .checked_sub(d)
-        .ok_or("PRODUCT: invalid plane dimensions")?;
-
-    if v != 24 || d != 19 || rk != 4 || plane_bits != 5 {
-        return Err("PRODUCT: unsupported feed-forward geometry".into());
-    }
-
-    let roots = 1_usize << plane_bits;
+    let spec = crate::native_model_lookup::LookupSpec::forest(
+        forest.key_variables(),
+        forest.table_variables(),
+        true,
+    );
+    let (roots, _, _) = spec.validate()?;
+    let roots = roots as usize;
+    let plane_bits = spec.mu as usize;
+    let table_width = d + plane_bits;
     let relations = roots - 1;
 
     if state.plane_roots.len() != roots
@@ -328,11 +328,11 @@ pub fn reduce_products(
         table = level(proof, chain, state, &table, &default_order(mu))?;
     }
 
-    let table_slots: usize = (plane_bits..v).map(|mu| 2 * mu + 5).sum();
+    let table_slots: usize = (plane_bits..table_width).map(|mu| 2 * mu + 5).sum();
 
-    let table_rounds: usize = (plane_bits..v).map(|mu| mu + 4).sum();
+    let table_rounds: usize = (plane_bits..table_width).map(|mu| mu + 4).sum();
 
-    if table.rho.len() != v
+    if table.rho.len() != table_width
         || state.next_slot as usize != start_slot + key_slots + table_slots
         || state.at != start_index + 1 + key_rounds + table_rounds
         || state.equations.len() != start_equations + v + d
@@ -374,12 +374,13 @@ pub fn reduce_products(
 
 /// Public parameters for the terminal lookup
 /// relations of a feed-forward segment.
-pub struct PlaneInput {
+pub struct PlaneInput<'a> {
     pub theta: E,
     pub alpha: E,
     pub u3_length: u64,
     pub padding_keys: u64,
-    pub table_variables: usize,
+    pub forest: &'a flashprove_iop::lookup_forest::Forest,
+    pub log_rows: u32,
 }
 
 /// Outstanding leaf and plane equations.
@@ -401,74 +402,42 @@ pub fn reduce_planes(
     chain: &ChainWalk,
     state: &mut LookupState,
     table: &ProductClaim,
-    input: PlaneInput,
+    input: PlaneInput<'_>,
 ) -> Result<PlaneReduction, String> {
     use flashprove_iop::lookup_planes::{count_weights, real_key_count, PlaneWeights};
 
     let start_at = state.at;
-    let start_slot = state.next_slot;
-    let start_equations = state.equations.len();
+    let forest = input.forest;
+    let d = forest.table_variables() as usize;
+    let columns = forest.plane_columns(input.log_rows)?;
+    let suffix = 3 * columns;
+    let offsets = flashprove_iop::lookup_u3::PlaneOffsets::from_tail(input.u3_length, columns)?;
+    let log_rows = input.log_rows as usize;
+    let kt = forest.kt as usize;
+    let ck = forest.ck as usize;
 
-    if input.table_variables != 19
-        || start_slot != 1486
-        || start_equations != 74
-        || table.rho.len() != 24
-        || input.u3_length < 6144
-    {
-        return Err("FF PLANES: invalid initial geometry".into());
-    }
-
-    let leaves =
-        crate::lookup_leaves::run_generic(proof, chain, state, table, input.table_variables)?;
-
-    if state.at != start_at + 53
-        || state.next_slot != start_slot + 96
-        || state.equations.len() != start_equations + 1
-        || leaves.bit_slot != 1581
-    {
-        return Err("FF PLANES: leaf accounting".into());
-    }
-
-    let w0 = PlaneWeights::new(&leaves.pending_leaf.point, 16, 3, 13)?;
-
-    let w1 = PlaneWeights::new(&leaves.bit_point, 16, 3, 13)?;
-
+    let leaves = crate::lookup_leaves::run_generic(proof, chain, state, table, d)?;
+    let w0 = PlaneWeights::new(&leaves.pending_leaf.point, kt, ck, log_rows)?;
+    let w1 = PlaneWeights::new(&leaves.bit_point, kt, ck, log_rows)?;
     let rows0 = w0.row_weights();
     let rows1 = w1.row_weights();
+    let calls = forest.iota.len();
+    let cols0 = w0.column_weights(calls, ck)?;
+    let cols1 = w1.column_weights(calls, ck)?;
+    let counts = count_weights(log_rows)?;
 
-    let cols0 = w0.column_weights(8, 3)?;
-    let cols1 = w1.column_weights(8, 3)?;
-
-    let counts = count_weights(13)?;
-
-    if rows0.len() != 8192
-        || rows1.len() != 8192
-        || cols0.len() != 2048
-        || cols1.len() != 2048
-        || counts.len() != 8192
-    {
-        return Err("PLANES: reference geometry mismatch".into());
-    }
-
-    for w in [&rows0, &rows1, &cols0, &cols1] {
-        let sum = w.iter().copied().fold(E::ZERO, |a, b| a + b);
-
-        if sum != E::ONE {
+    for weights in [&rows0, &rows1, &cols0, &cols1] {
+        if weights.iter().copied().fold(E::ZERO, |sum, weight| sum + weight) != E::ONE {
             return Err("PLANES: invalid equality weights".into());
         }
     }
 
-    println!("LKP_PLANE_WEIGHTS_OK rows=8192 columns=2048 tables=3 u3_entries=6144");
-
-    let count_target = real_key_count(24, input.padding_keys)?;
-
-    if count_target != 4_314_240 {
-        return Err("FF PLANES: unexpected real-key count".into());
-    }
-
-    println!("LKP_PLANE_COUNT target={}", count_target);
-
-    println!("LKP_PLANE_SCOPE=PUBLIC_WEIGHTS_ONLY_U3_BINDING_PENDING");
+    println!(
+        "LKP_PLANE_WEIGHTS_OK rows={} columns={columns} tables=3 u3_entries={suffix}",
+        rows0.len(),
+    );
+    let count_target = real_key_count(forest.key_variables(), input.padding_keys)?;
+    println!("LKP_PLANE_COUNT target={count_target}");
 
     let tables = flashprove_iop::lookup_tables::evaluate_reference(
         &leaves.pending_leaf.point,
@@ -494,8 +463,6 @@ pub fn reduce_planes(
 
     println!("LKP_PUBLIC_TABLES_OK calls=8 mle_evaluated=8 u3_binding_pending=1");
 
-    let offsets = flashprove_iop::lookup_u3::PlaneOffsets::from_tail(input.u3_length, 2048)?;
-
     let claims = flashprove_iop::lookup_u3::claims(
         &offsets,
         leaves.pending_leaf.mask_part.clone(),
@@ -520,7 +487,7 @@ pub fn reduce_planes(
     ] {
         let masks = eq.materialize_masks(&state.slots)?;
 
-        if eq.entries.len() != 2048 {
+        if eq.entries.len() as u64 != columns {
             return Err("U3: unexpected reference term count".into());
         }
 
@@ -539,19 +506,19 @@ pub fn reduce_planes(
         );
     }
 
-    if support.len() != 6144 {
+    if support.len() as u64 != suffix {
         return Err("FF PLANES: incomplete support".into());
     }
 
     for (j, actual) in support.into_iter().enumerate() {
-        let expected = input.u3_length - 6144 + j as u64;
+        let expected = offsets.tb0 + j as u64;
 
         if actual != expected {
             return Err("FF PLANES: noncontiguous U3 tail".into());
         }
     }
 
-    println!("LKP_U3_CLAIMS_OK equations=3 array_terms=6144 mask_slots=1582");
+    println!("LKP_U3_CLAIMS_OK equations=3 array_terms={suffix} mask_slots={}", state.next_slot);
 
     println!("LKP_U3_SCOPE=LOGICAL_RELATIONS_RECONSTRUCTED_PHYSICAL_BINDING_PENDING");
 
@@ -562,7 +529,7 @@ pub fn reduce_planes(
         state.next_slot,
         state.equations.len(),
         input.u3_length,
-        6144,
+        suffix,
         leaves.bit_slot,
     );
 
@@ -595,15 +562,11 @@ pub fn run(
         return Err("LEVEL: invalid initial tie state".into());
     }
 
-    let product_forest = crate::lookup_public::reconstruct(policy)?;
+    let (forest, placed) = crate::lookup_public::reconstruct_placed(policy)?;
+    let model_plan = flashprove_iop::model_plan::ModelPlan::reference(policy, 0)?;
 
     let ProductReduction { key, table } =
-        reduce_products(proof, chain, &mut state, &product_forest)?;
-
-    // Retain the original G0 fixture accounting.
-    if state.next_slot != 1486 || state.at != 812 || state.equations.len() != 74 {
-        return Err("LEVEL: G0 product regression".into());
-    }
+        reduce_products(proof, chain, &mut state, &forest)?;
 
     let theta = draw_point(chain, 2, "LKP shift", 1)?[0];
 
@@ -623,19 +586,15 @@ pub fn run(
         PlaneInput {
             theta,
             alpha,
-            u3_length: 167328,
-            padding_keys: 12_462_976,
-            table_variables: 19,
+            u3_length: model_plan.total,
+            padding_keys: forest.padding_count()?,
+            forest: &forest,
+            log_rows: crate::native_model_smallness::policy_number(policy, "lmb")? as u32,
         },
     )?;
 
-    if state.at != 865 || state.next_slot != 1582 || state.equations.len() != 75 {
-        return Err("FF PLANES: G0 regression".into());
-    }
-
-    let (forest, placed) = crate::lookup_public::reconstruct_placed(policy)?;
-
-    let join = flashprove_iop::lookup_join::JoinGeometry::new(&forest, &key.rho, 2, 6)?;
+    let context = crate::native_model_smallness::policy_number(policy, "lt")?;
+    let join = flashprove_iop::lookup_join::JoinGeometry::new(&forest, &key.rho, 2, context)?;
 
     let mut total_columns = 0_usize;
 
@@ -707,7 +666,7 @@ pub fn run(
 
     println!("MODEL_JOIN_SCOPE=ALL_LINES_RECONSTRUCTED_TOKEN_AND_STACK_PENDING");
 
-    let tokens = crate::model_token::run(proof, chain, &mut state, &key.rho)?;
+    let tokens = crate::model_token::run(proof, chain, &mut state, &key.rho, forest.dt as usize, policy, 0)?;
 
     // JF also subtracts the starting claim
     // of TSC(zt).
@@ -747,8 +706,6 @@ pub fn run(
         stack_masks.coefficients.len(),
         stack_masks.constant
     );
-
-    let model_plan = flashprove_iop::model_plan::ModelPlan::reference(policy, 0)?;
 
     let bindings =
         crate::model_panel_bindings::run(&model_plan, &placed, &join, &tokens, &stack, &panels)?;

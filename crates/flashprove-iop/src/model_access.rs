@@ -27,7 +27,17 @@ impl LayerScales {
     /// Reference policy:
     /// hq=2, hv=ho=hgD=huD=hdD=hr=1.
     pub fn parse_reference(bytes: &[u8]) -> Result<Self, &'static str> {
-        if bytes.len() != 464 {
+        Self::parse_for_layers(bytes, 8)
+    }
+
+    /// Read the H821 scale layout with one MoE record per odd layer.
+    pub fn parse_for_layers(bytes: &[u8], layer_count: usize) -> Result<Self, &'static str> {
+        let layer_words = layer_count.checked_mul(13).ok_or("KL: layer count overflow")?;
+        let moe_words = (layer_count / 2).checked_mul(3).ok_or("KL: MoE count overflow")?;
+        let byte_count = layer_words.checked_add(moe_words)
+            .and_then(|words| words.checked_mul(4))
+            .ok_or("KL: scale length overflow")?;
+        if layer_count == 0 || bytes.len() != byte_count {
             return Err("KL: invalid byte length");
         }
 
@@ -36,12 +46,12 @@ impl LayerScales {
             .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
             .collect();
 
-        let layers = words[..104]
+        let layers = words[..layer_words]
             .chunks_exact(13)
             .map(|w| w.try_into().unwrap())
             .collect();
 
-        let moe = words[104..]
+        let moe = words[layer_words..]
             .chunks_exact(3)
             .map(|w| w.try_into().unwrap())
             .collect();
@@ -381,6 +391,21 @@ mod tests {
         assert!(kl.kl_moe(6, 0).is_err());
         assert!(kl.kl(8, 0).is_err());
         assert!(kl.kl(0, 13).is_err());
+    }
+
+    #[test]
+    fn full_size_kl_layer_and_moe_sections() {
+        let data = kl_fixture();
+        let (layers, moe) = data.split_at(8 * 13 * 4);
+        let mut full = layers.repeat(6);
+        full.extend(moe.repeat(6));
+
+        let kl = LayerScales::parse_for_layers(&full, 48).unwrap();
+        assert_eq!(kl.layers(), 48);
+        assert_eq!(kl.moe_layers(), 24);
+        assert_eq!(kl.kl(47, 12).unwrap(), 1);
+        assert_eq!(kl.kl_moe(47, 2).unwrap(), 20);
+        assert!(LayerScales::parse_for_layers(&full[..full.len() - 4], 48).is_err());
     }
 
     #[test]

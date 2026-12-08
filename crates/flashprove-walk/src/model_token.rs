@@ -16,6 +16,8 @@ use flashprove_iop::psc::{self, Weight};
 use flashprove_iop::psc_weights::inverse;
 
 use crate::lookup_levels::LookupState;
+use crate::native_model_callbacks::CallbackConfiguration;
+use crate::native_model_own::{layer_spec_from_policy, LayerSpec};
 use crate::psc_channel::PscChannel;
 use crate::ChainWalk;
 
@@ -142,18 +144,20 @@ fn norm_product(
     chain: &ChainWalk,
     state: &mut LookupState,
     pv: &[E],
+    spec: &LayerSpec,
 ) -> Result<NormProduct, String> {
     // claimsIn(W) followed by the
     // convolution batching challenge.
-    let first = prefix(proof, chain, state, 72, 0)?;
-
-    let gamma = point(chain, state.at, "BAT-sigma", 1, 72 * 24)?[0];
+    let convolutions = (spec.ns * spec.ni) as usize;
+    let products = (spec.np * spec.ni) as usize;
+    let first = prefix(proof, chain, state, convolutions, 0)?;
+    let gamma = point(chain, state.at, "BAT-sigma", 1, convolutions * 24)?[0];
 
     state.at += 1;
 
-    let gp = powers(gamma, 9);
+    let gp = powers(gamma, spec.ns as usize);
 
-    let rhoi = point(chain, state.at, "JOIN", 3, 0)?;
+    let rhoi = point(chain, state.at, "JOIN", spec.lni as usize, 0)?;
 
     state.at += 1;
 
@@ -161,23 +165,21 @@ fn norm_product(
 
     let half = inverse(e(2)).ok_or("TOKEN: inverse of two")?;
 
-    let scale = inverse(e(512)).ok_or("TOKEN: inverse of 512")?;
+    let scale = inverse(e(1_u64 << spec.lpd)).ok_or("TOKEN: inverse of feature width")?;
 
     let mut start = Affine::default();
 
     for (i, &w) in ei.iter().enumerate() {
         for (s, &g) in gp.iter().enumerate() {
-            start.add_scaled(&Affine::slot(first + (9 * i + s) as u32), scale * w * g);
+            start.add_scaled(&Affine::slot(first + (gp.len() * i + s) as u32), scale * w * g);
         }
     }
 
     let mut rho = rhoi;
-    rho.extend([half; 9]);
+    rho.extend(std::iter::repeat_n(half, spec.lpd as usize));
     rho.extend_from_slice(pv);
-
-    if rho.len() != 18 {
-        return Err("TOKEN: norm product dimension".into());
-    }
+    let variables = rho.len();
+    let fresh = 2 * variables + 3;
 
     let weights = rho
         .iter()
@@ -192,11 +194,11 @@ fn norm_product(
         Ok(vec![v[0] * v[1]])
     })?;
 
-    if reduction.fresh_hp.len() != 39 || reduction.ends.len() != 2 || reduction.point.len() != 18 {
+    if reduction.fresh_hp.len() != fresh || reduction.ends.len() != 2 || reduction.point.len() != variables {
         return Err("TOKEN: norm PSC geometry".into());
     }
 
-    let left = state.next_slot + 39;
+    let left = state.next_slot + fresh as u32;
     let right = left + 1;
 
     let (row, next) = reduce_mask_only(&mut state.slots, state.next_slot, &start, &reduction)?;
@@ -213,7 +215,7 @@ fn norm_product(
     state.at += 1;
 
     println!(
-        "MODEL_NORM_PRODUCT_OK vars=18 left={} right={} next_slot={} next_round={}",
+        "MODEL_NORM_PRODUCT_OK vars={variables} left={} right={} next_slot={} next_round={}",
         left,
         right,
         state.next_slot,
@@ -222,9 +224,9 @@ fn norm_product(
 
     // Hidden norm products, followed by
     // their batching challenge.
-    let products_first = prefix(proof, chain, state, 56, 0)?;
+    let products_first = prefix(proof, chain, state, products, 0)?;
 
-    let omega = point(chain, state.at, "BAT-sigma", 1, 56 * 24)?[0];
+    let omega = point(chain, state.at, "BAT-sigma", 1, products * 24)?[0];
 
     state.at += 1;
 
@@ -235,7 +237,7 @@ fn norm_product(
         gamma,
         convolution_first: first,
         products_first,
-        product_weights: powers(omega, 56),
+        product_weights: powers(omega, products),
     })
 }
 
@@ -248,10 +250,6 @@ fn token(
     degree: usize,
     product_weights: &[E],
 ) -> Result<TokenClaim, String> {
-    if p.len() != 6 {
-        return Err("TOKEN: point shape".into());
-    }
-
     let claim_slot = prefix(proof, chain, state, 1, 24)?;
 
     let start = Affine::slot(claim_slot);
@@ -274,18 +272,15 @@ fn token(
     let epsilon = draw.extension().map_err(|e| e.to_string())?;
 
     let reduction = psc::reduce(&mut ch, &weights, target, shown, degree, 0, |_, v| {
-        if shown == 32 {
-            if product_weights.len() != 56 {
+        if !product_weights.is_empty() {
+            if v.len() % 4 != 0 || product_weights.len() != (v.len() / 4) * 7 {
                 return Err("TOKEN: norm weight count");
             }
 
             let mut out = E::ZERO;
 
-            for i in 0..8 {
-                let a = v[4 * i];
-                let b = v[4 * i + 1];
-                let lo = v[4 * i + 2];
-                let hi = v[4 * i + 3];
+            for (i, values) in v.chunks_exact(4).enumerate() {
+                let [a, b, lo, hi] = [values[0], values[1], values[2], values[3]];
 
                 let products = [a * a, a * b, b * b, lo * a, lo * b, hi * a, hi * b];
 
@@ -295,18 +290,15 @@ fn token(
             }
 
             Ok(vec![out])
-        } else if shown == 18 {
-            // TSC(zt): the retained summand
-            // KT is solved for later.
-            Ok(vec![E::ZERO])
         } else {
-            Err("TOKEN: unsupported shape")
+            // TSC(zt): the retained summand KT is solved for later.
+            Ok(vec![E::ZERO])
         }
     })?;
 
-    let expected_hp = 13 + degree;
+    let expected_hp = 1 + 2 * p.len() + degree;
 
-    if reduction.point.len() != 6
+    if reduction.point.len() != p.len()
         || reduction.fresh_hp.len() != expected_hp
         || reduction.ends.len() != shown
     {
@@ -337,39 +329,25 @@ fn token(
     })
 }
 
+/// Reconstruct the norm and token reductions using the same layer geometry as the planner.
 pub fn run(
     proof: &[u8],
     chain: &ChainWalk,
     state: &mut LookupState,
     key_point: &[E],
-) -> Result<TokenState, String> {
-    if state.at != 865 {
-        return Err("TOKEN: G0 transcript boundary".into());
-    }
-
-    run_at(proof, chain, state, key_point, 0)
-}
-
-/// Shared feed-forward token and norm reduction.
-///
-/// The incoming transcript cursor is absolute.
-/// Hidden-slot coordinates are local.
-pub fn run_at(
-    proof: &[u8],
-    chain: &ChainWalk,
-    state: &mut LookupState,
-    key_point: &[E],
+    key_tree_bits: usize,
+    policy: &[u8],
     model_group: usize,
 ) -> Result<TokenState, String> {
-    if state.next_slot != 1582 || state.equations.len() != 75 || key_point.len() != 24 {
-        return Err("TOKEN: initial lookup state".into());
+    let cfg = CallbackConfiguration::from_policy(policy)?;
+    let spec = layer_spec_from_policy(policy, model_group, cfg.ledger)?;
+    if spec.no != 4 || spec.np != 7 || spec.lni == 0 || !spec.with_terms {
+        return Err("TOKEN: unsupported norm ledger".into());
     }
-
-    if model_group >= 2 {
-        return Err("TOKEN: invalid model group".into());
-    }
-
-    let has_embedding = model_group == 0;
+    let lt = spec.lt as usize;
+    let key_start = key_tree_bits.checked_sub(lt).ok_or("TOKEN: key tree width")?;
+    let zt = key_point.get(key_start..key_tree_bits).ok_or("TOKEN: key point width")?;
+    let has_embedding = spec.first_group;
 
     let start_at = state.at;
     let start_slot = state.next_slot;
@@ -377,17 +355,17 @@ pub fn run_at(
 
     state.slots.require_initialized(start_slot as usize)?;
 
-    let pv = point(chain, state.at, "ZERO", 6, 0)?;
+    let pv = point(chain, state.at, "ZERO", lt, 0)?;
 
     state.at += 1;
 
     // Upstream vf_layers_check.inc:58-66:
     // Only the initial layer group proves embedding.
     let (ze, tkh) = if has_embedding {
-        let ze = point(chain, state.at, "ZERO", 8, 0)?;
+        let ze = point(chain, state.at, "ZERO", (spec.ls + spec.lt) as usize, 0)?;
         state.at += 1;
 
-        let tkh = point(chain, state.at, "ZERO", 7, 0)?;
+        let tkh = point(chain, state.at, "ZERO", (spec.lpd - spec.ls) as usize, 0)?;
         state.at += 1;
 
         (ze, tkh)
@@ -401,14 +379,6 @@ pub fn run_at(
         return Err("TOKEN: challenge prefix accounting".into());
     }
 
-    if has_embedding {
-        if ze.len() != 8 || tkh.len() != 7 {
-            return Err("TOKEN: missing embedding points".into());
-        }
-    } else if !ze.is_empty() || !tkh.is_empty() {
-        return Err("TOKEN: unexpected embedding points".into());
-    }
-
     println!(
         "FF_TOKEN_PREFIX model_group={} embedding={} pv_bits={} ze_bits={} tkh_bits={} next_round={}",
         model_group,
@@ -419,15 +389,15 @@ pub fn run_at(
         state.at + 1,
     );
 
-    let norm = norm_product(proof, chain, state, &pv)?;
+    let norm = norm_product(proof, chain, state, &pv, &spec)?;
 
-    let tv = token(proof, chain, state, &pv, 32, 2, &norm.product_weights)?;
+    let norm_values = (spec.no * spec.ni) as usize;
+    let tv = token(proof, chain, state, &pv, norm_values, 2, &norm.product_weights)?;
 
     state.equations.push(tv.row.clone());
 
-    let zt = &key_point[14..20];
-
-    let tt = token(proof, chain, state, zt, 18, 1, &[])?;
+    let term_values = spec.shown_by_terms as usize;
+    let tt = token(proof, chain, state, zt, term_values, 1, &[])?;
 
     // Upstream:
     // KT = pscRow(F, p, 0) * (-1/eps).
@@ -440,8 +410,8 @@ pub fn run_at(
     state.slots.require_initialized(state.next_slot as usize)?;
 
     println!(
-        "MODEL_TOKEN_STATE_OK norms=8 convolution=72 products=56 first_ends=32 second_ends=18 next_slot={} next_round={}",
-        state.next_slot,state.at+1
+        "MODEL_TOKEN_STATE_OK norms={} convolution={} products={} first_ends={norm_values} second_ends={term_values} next_slot={} next_round={}",
+        spec.ni, spec.ns * spec.ni, spec.np * spec.ni, state.next_slot, state.at + 1
     );
 
     println!("MODEL_KT_FORM={kt:?}");

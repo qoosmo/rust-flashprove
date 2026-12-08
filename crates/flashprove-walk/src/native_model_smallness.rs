@@ -40,7 +40,7 @@ pub struct SmallnessRoundPlan {
     pub digits: Vec<Round>,
 }
 
-fn policy_number(
+pub(crate) fn policy_number(
     policy: &[u8],
     key: &str,
 ) -> Result<usize,String> {

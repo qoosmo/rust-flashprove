@@ -735,7 +735,8 @@ fn run_audit_core(
                 alpha: lookup.alpha,
                 u3_length,
                 padding_keys: public_padding,
-                table_variables: lookup.forest.table_variables() as usize,
+                forest: &lookup.forest,
+                log_rows: crate::native_model_smallness::policy_number(&policy, "lmb")? as u32,
             },
         )?;
 
@@ -858,11 +859,13 @@ fn run_audit_core(
 
         // Execute the same token/norm reduction
         // used by G0, with G1's absolute cursor.
-        let tokens = crate::model_token::run_at(
+        let tokens = crate::model_token::run(
             &proof,
             first,
             &mut lookup.state,
             &products.key.rho,
+            lookup.forest.dt as usize,
+            &policy,
             model_group,
         )?;
 
