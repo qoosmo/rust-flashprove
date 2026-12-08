@@ -81,6 +81,52 @@ fn run() -> Result<(), String> {
 
     println!("E2E_LINK=PASS");
 
+    // Fixture: authenticated leaf/0.bin.
+    // Never derive the authorized copy from the proof alone.
+    let native_statement =
+        flashprove_walk::native_statement::derive_first(
+            &leaf, 0, &proof,
+            &policy, &scales, &request
+        )?;
+
+    if native_statement != first_statement {
+        let native_items =
+            flashprove_walk::parse_items(&native_statement)
+                .map_err(|e| e.to_string())?;
+
+        let reference_items =
+            flashprove_walk::parse_items(&first_statement)
+                .map_err(|e| e.to_string())?;
+
+        for (n,r) in native_items.iter()
+            .zip(reference_items.iter())
+        {
+            println!(
+                "STATEMENT_ITEM name={} native={} reference={} equal={}",
+                n.name, n.value.len(), r.value.len(),
+                n.value == r.value
+            );
+
+            if n.value != r.value {
+                for (i,(x,y)) in n.value.chunks(4)
+                    .zip(r.value.chunks(4)).enumerate()
+                {
+                    if x != y {
+                        println!(
+                            "STATEMENT_MISMATCH item={} word={} native={:02x?} reference={:02x?}",
+                            n.name, i, x, y
+                        );
+                    }
+                }
+            }
+        }
+
+        return Err("native first statement mismatch".into());
+    }
+
+    println!("E2E_FIRST_STATEMENT_BYTE_EXACT=PASS");
+
+
     let token = u32::from_le_bytes(
         reply.as_slice().try_into()
             .map_err(|_| "invalid reply length")?
@@ -160,7 +206,7 @@ fn run() -> Result<(), String> {
             policy: &policy,
             layout: &layout,
             scales: &scales,
-            first_statement: &first_statement,
+            first_statement: &native_statement,
             schedule,
         }
     )?;
