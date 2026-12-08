@@ -92,9 +92,10 @@ pub(crate) fn run_generic(
     table: &ProductClaim,
     d: usize,
 ) -> Result<LookupLeaves, String> {
-    let m = d + 5;
+    let m = table.rho.len();
+    let mu = m.checked_sub(d).ok_or("LEAVES: invalid plane dimension")?;
 
-    if d == 0 || table.rho.len() != m {
+    if d == 0 || !(1..=6).contains(&mu) {
         return Err("LEAVES: generic point geometry".into());
     }
 
@@ -123,7 +124,7 @@ pub(crate) fn run_generic(
     })?;
 
     if reduction.point.len() != m
-        || reduction.fresh_hp.len() != 1 + 2 * d + 5
+        || reduction.fresh_hp.len() != 1 + 2 * d + mu
         || reduction.kept_coefficients.len() != 1
         || !reduction.ends.is_empty()
         || reduction.end_mask_factor.is_some()
@@ -143,7 +144,7 @@ pub(crate) fn run_generic(
 
     let (mask_part, next) = reduce_mask_only(&mut state.slots, first, &table.claim, &reduction)?;
 
-    if next != first + (1 + 2 * d + 5) as u32 {
+    if next != first + (1 + 2 * d + mu) as u32 {
         return Err("LEAVES: wrong slot accounting".into());
     }
 
@@ -160,7 +161,7 @@ pub(crate) fn run_generic(
 
     println!(
         "LKP_LEAF_PSC_OK slots={} next_slot={} next_round={} array_pending=1",
-        1 + 2 * d + 5,
+        1 + 2 * d + mu,
         state.next_slot,
         state.at + 1
     );
@@ -208,7 +209,7 @@ pub(crate) fn run_generic(
     state.next_slot = next;
     state.at = channel.next_index();
 
-    if next != first + (1 + 2 * d + 5 + 2 * m + 4) as u32
+    if next != first + (1 + 2 * d + mu + 2 * m + 4) as u32
         || bit_slot + 1 != next
         || state.at != start_at + 2 * m + 5
         || state.equations.len() != start_equations + 1

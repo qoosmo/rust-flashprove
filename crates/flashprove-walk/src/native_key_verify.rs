@@ -167,6 +167,26 @@ pub fn verify_key(
         expected_identity: [u8;32],
     ) -> Result<(),String> {
 
+        verify_key_in_memory_impl(proof,policy,layout,scales,p1_bytes,p2_bytes,p3_bytes,schedule,expected_identity, false, false)
+    }
+
+    fn verify_key_in_memory_impl(
+        proof: Vec<u8>,
+        policy: Vec<u8>,
+        layout: Vec<u8>,
+        scales: Vec<u8>,
+        p1_bytes: Vec<u8>,
+        p2_bytes: Vec<u8>,
+        p3_bytes: Vec<u8>,
+        schedule: OpeningSchedule,
+        expected_identity: [u8;32],
+        wf_only: bool,
+        wf_tamper: bool,
+    ) -> Result<(),String> {
+
+        // Partial execution is never available to the production authentication API.
+        if (wf_only || wf_tamper) && !cfg!(test) {return Err("partial KEY execution is test-only".into());}
+        if wf_tamper && !wf_only {return Err("WF fault injection requires isolated test".into());}
         let configuration=configuration_digest(
             &[&policy,&layout,&scales]
         ).unwrap();
@@ -183,7 +203,7 @@ pub fn verify_key(
                 shape,
             ).unwrap();
 
-        assert_eq!(table.proof_offset(),6184);
+        assert!(table.proof_offset() < proof.len());
 
 
         let actual_identity=
@@ -203,7 +223,8 @@ pub fn verify_key(
         let record_seed=crate::native_model_identity
             ::record_seed_bytes(&table).unwrap();
 
-        assert_eq!(record_seed.len(),480);
+        let record_draws=shape.answers as u64*(u64::from(shape.code.log_ell())+1);
+        assert_eq!(record_seed.len() as u64,24*record_draws);
 
 
 
@@ -212,9 +233,12 @@ pub fn verify_key(
         let p2=parse_parameters(&p2_bytes).unwrap();
         let p3=parse_parameters(&p3_bytes).unwrap();
 
-        assert_eq!(p1.rounds.len(),3679);
-        assert_eq!(p2.rounds.len(),42);
-        assert_eq!(p3.rounds.len(),16);
+        assert!(!p1.rounds.is_empty() && !p2.rounds.is_empty() && !p3.rounds.is_empty());
+        let wf_stages=crate::native_key_schedule::wf_stages(&policy,&p1)?;
+        let wf_first=wf_stages[0];
+        let wf_stage_count=wf_stages.len();
+        let wf_codes=flashprove_iop::code::Codes::parse(item(&p1.items,"codes").unwrap()).unwrap();
+        let wf_lin=flashprove_iop::shapes::LinShape::parse(item(&p1.items,"the test on the table").unwrap()).unwrap();
 
         // Digest the ORIGINAL complete parameters.
         let pd1=parameters_digest(&p1_bytes).unwrap();
@@ -223,7 +247,7 @@ pub fn verify_key(
 
         assert_eq!(p1.rounds[0].name,"RECORD");
         assert_eq!(p1.rounds[0].count,1);
-        assert_eq!(p1.rounds[0].draw_e,20);
+        assert_eq!(p1.rounds[0].draw_e as u64,record_draws);
         assert_eq!(p1.rounds[0].nonzero,1);
 
         // RECORD is not an executable chain round.
@@ -252,7 +276,7 @@ pub fn verify_key(
 
 
 
-        assert_eq!(schedule.by_round.len(),14);
+        assert!(!schedule.by_round.is_empty());
 
         let mut session=Session::default();
 
@@ -285,9 +309,9 @@ pub fn verify_key(
             &mut session,
         ).map_err(|e|format!("KEY one-time replay: {e:?}"))?;
 
-        assert_eq!(c1.rounds.len(),3678);
-        assert_eq!(c1.roots.len(),6);
-        assert_eq!(c1.openings.len(),4);
+        assert_eq!(c1.rounds.len() as u64,p1.rounds.iter().map(|r|r.count as u64).sum::<u64>());
+        assert_eq!(c1.roots.len() as u64,p1.rounds.iter().map(|r|r.roots as u64*r.count as u64).sum::<u64>());
+        assert_eq!(c1.openings.len(),wf_stage_count);
 
 
 
@@ -317,6 +341,26 @@ pub fn verify_key(
             ::derive(&policy).unwrap();
 
         assert_eq!(model.lookups.len(),2);
+        // The full production KEY path still has a fixed-size BATT/LIN suffix.
+        // Fail closed until that suffix is generalized and tested.
+        if !wf_only && (model.k_col!=11 || model.pending!=8 || model.rows!=59392) {
+            return Err("KEY: full-size BATT/LIN authentication not implemented".into());
+        }
+        let samples=shape.answers;
+        assert_eq!(samples,1);
+        let wf_main_row_bits=flashprove_iop::code::ceil_log2(model.main_rows);
+        let wf_mask_row_bits=flashprove_iop::code::ceil_log2(model.own_mask_rows);
+        let wf_main_ell=wf_codes.base[wf_first.code as usize].ell;
+        let wf_mask_ell=wf_codes.mask[wf_first.mask_code as usize].ell;
+        let wf_notice_shape=flashprove_iop::shapes::OracleShape {
+            code:Some(wf_first.code),main_rows:model.main_rows,main_deg:1,
+            mask_rows:model.own_mask_rows,mask_code:Some(wf_first.mask_code),answers:samples,
+        };
+        let wf_cube=flashprove_iop::send::cube(&wf_codes,&wf_notice_shape);
+        let ordinary_rows=usize::try_from(model.batched_rows-u64::from(samples)).map_err(|_|"WF row count")?;
+        let bat_round=c1.rounds.iter().find(|r|r.name=="BAT").ok_or("WF BAT missing")?.round;
+        let mut wf_addresses=Vec::<u64>::new();
+        let mut index_addresses=Vec::<u64>::new();
 
 
 
@@ -440,12 +484,12 @@ pub fn verify_key(
 
         let mut wf_main=vec![
             flashprove_field::Ext3::ZERO;
-            1<<18
+            1_usize<<wf_cube.main_bits
         ];
 
         let mut wf_mask=vec![
             flashprove_field::Ext3::ZERO;
-            1<<13
+            1_usize<<wf_cube.mask_bits
         ];
 
         let mut pending_keys=String::new();
@@ -472,15 +516,15 @@ pub fn verify_key(
 
         let mut coefficient_rows=0_usize;
 
-        let gamma=c1.draw(3641).unwrap()
+        let gamma=c1.draw(bat_round).unwrap()
             .extension().unwrap();
 
         let mut bat_powers=vec![
             flashprove_field::Ext3::ONE;
-            285
+            ordinary_rows+1
         ];
 
-        for j in 1..285 {
+        for j in 1..bat_powers.len() {
             bat_powers[j]=bat_powers[j-1]*gamma;
         }
 
@@ -516,10 +560,10 @@ pub fn verify_key(
                 eq_index,
             };
 
-            let live=l.planes.live as usize;
+            let live=l.planes.count as usize;
             let mu=l.planes.mu as usize;
 
-            assert_eq!(mu,5);
+            assert!((1..=6).contains(&mu));
 
             let at=lookup_rounds[i] as usize;
 
@@ -597,7 +641,7 @@ pub fn verify_key(
                     l.parts.len(),
                 ).unwrap();
 
-            assert_eq!(key_roots.len(),4);
+            assert_eq!(key_roots.len(),l.parts.len());
 
             assert_eq!(
                 state.equations.len(),
@@ -764,7 +808,7 @@ pub fn verify_key(
                 key_ends.push(claim);
             }
 
-            assert_eq!(key_ends.len(),4);
+            assert_eq!(key_ends.len(),l.parts.len());
 
             let mut table_claim=ProductClaim {
                 rho:point,
@@ -945,7 +989,7 @@ pub fn verify_key(
             let expected_next=if i+1<lookup_rounds.len() {
                 lookup_rounds[i+1] as usize
             } else {
-                state.at+1
+                bat_round as usize
             };
 
             assert_eq!(state.at+1,expected_next);
@@ -986,17 +1030,15 @@ pub fn verify_key(
                         let address=physical_index;
 
                         physical_index+=1;
-
+                        index_addresses.push(address);
                         (0_u32,address)
                     } else {
-                        while physical_wf&7==7 {
-                            physical_wf+=1;
-                        }
-
+                        let stride=1_u64<<wf_mask_row_bits;
+                        let row=physical_wf % stride;
+                        if row>=model.own_mask_rows {physical_wf+=stride-row;}
                         let address=physical_wf;
-
                         physical_wf+=1;
-
+                        wf_addresses.push(address);
                         (1_u32,address)
                     };
 
@@ -1081,51 +1123,13 @@ pub fn verify_key(
             // ordered by decreasing block size,
             // with stable order on ties.
 
-            let mut blocks=Vec::new();
-
-            for (lookup,ll) in
-                model.lookups.iter().enumerate()
-            {
-                let mut first=0_usize;
-                let live=ll.planes.live as usize;
-
-                while first<live {
-                    let mut b=0_usize;
-
-                    while first%(1_usize<<(b+1))==0
-                        && first+(1_usize<<(b+1))<=live
-                    {
-                        b+=1;
-                    }
-
-                    blocks.push((
-                        lookup,first,b,
-                        b+ll.d as usize
-                    ));
-
-                    first+=1_usize<<b;
-                }
-            }
-
-            blocks.sort_by(
-                |a,b| b.3.cmp(&a.3)
-            );
-
-            let mut placed=Vec::new();
-            let mut offset=0_usize;
-
-            for &(lookup,first,b,bits) in &blocks {
-                let size=1_usize<<bits;
-
-                assert_eq!(offset%size,0);
-
-                assert!(offset+size<=wf_main.len());
-
-                placed.push((
-                    lookup,first,b,offset
-                ));
-
-                offset+=size;
+            let placed:Vec<_>=model.blocks.iter().map(|b| (
+                b.lookup,b.first_plane as usize,b.plane_bits as usize,b.row as usize,b.first_place as usize
+            )).collect();
+            for &(lookup,first,b,row,off) in &placed {
+                let width=1_usize<<(b+model.lookups[lookup].d as usize);
+                assert!(row<model.main_rows as usize && off%width==0 && off+width<=wf_main_ell as usize);
+                assert!(first+(1_usize<<b)<=model.lookups[lookup].planes.count as usize);
             }
 
             // Add one materialized masked
@@ -1164,7 +1168,7 @@ pub fn verify_key(
                 scale:E,
                 wf_main:&mut Vec<E>
             | {
-                for &(lookup,first,b,off)
+                for &(lookup,first,b,physical_row,off)
                     in &placed
                 {
                     if lookup!=i {
@@ -1182,7 +1186,7 @@ pub fn verify_key(
                                 eq_index(point,full);
 
                             let address=
-                                off+j+(row<<b);
+                                physical_row+((off+j+(row<<b))<<wf_main_row_bits);
 
                             wf_main[address]
                                 +=scale*weight;
@@ -1238,7 +1242,7 @@ pub fn verify_key(
             // Bind the masked Booleanity endpoint
             // to the committed multiplicity map.
 
-            let bit_scale=bat_powers[first_row+140];
+            let bit_scale=bat_powers[first_row+state.equations.len()+1];
 
             add_main(
                 &leaves.bit_point,
@@ -1267,9 +1271,9 @@ pub fn verify_key(
             }
 
             let count_scale=
-                bat_powers[first_row+141];
+                bat_powers[first_row+state.equations.len()+2];
 
-            for &(lookup,first,b,off) in &placed {
+            for &(lookup,first,b,physical_row,off) in &placed {
                 if lookup!=i {
                     continue;
                 }
@@ -1277,7 +1281,7 @@ pub fn verify_key(
                 for row in 0..(1_usize<<d) {
                     for j in 0..(1_usize<<b) {
                         let address=
-                            off+j+(row<<b);
+                            physical_row+((off+j+(row<<b))<<wf_main_row_bits);
 
                         wf_main[address]+=
                             count_scale
@@ -1305,13 +1309,8 @@ pub fn verify_key(
                 // Lookup keys include a public offset.
                 // Remove its contribution before BATT.
 
-                let claim_index=batt_targets.len();
-
-                let lookup_index=claim_index/4;
-                let part_index=claim_index%4;
-
-                let lookup=&model.lookups[lookup_index];
-                let part=&lookup.parts[part_index];
+                let lookup=l;
+                let part=&lookup.parts[j];
 
                 let k_col=model.k_col as usize;
                 let place_bits=part.log_places as usize;
@@ -1351,8 +1350,7 @@ pub fn verify_key(
                     model.rows as usize
                 ).next_power_of_two();
 
-                let mut weights=
-                    vec![E::ZERO;rows];
+                let mut weights=if wf_only {Vec::new()} else {vec![E::ZERO;rows]};
 
                 let mut covered=E::ZERO;
 
@@ -1398,7 +1396,7 @@ pub fn verify_key(
                                 ].concat()
                             ).unwrap();
 
-                            weights[row]+=digit*w;
+                            if !wf_only {weights[row]+=digit*w;}
                         }
                     }
                 }
@@ -1575,7 +1573,7 @@ batt_inherited_masks.push(inherited);
 
             assert_eq!(
                 bat_targets.len()-first_row,
-                142
+                state.equations.len()+3
             );
 
 
@@ -1602,63 +1600,27 @@ batt_inherited_masks.push(inherited);
 
 
 
-        assert_eq!(total_levels,217);
-        assert_eq!(total_equations,276);
-        assert_eq!(total_slots,6465);
-        assert_eq!(key_values.len(),192);
-
-
-
-
-
-
-
-
-
-        assert_eq!(leaf_values.len(),48);
-        assert_eq!(final_slots,6589);
-        assert_eq!(final_equations,278);
-        assert_eq!(pending_leaves,2);
-
-        assert_eq!(
-            final_slots as u64,
-            model.own_masks+16
-        );
-
-
-
-
-
-
-
-
-
-
-
-
-        assert_eq!(endpoint_count,16);
-        assert_eq!(physical_index,16);
-
-        assert_eq!(mapped_equations,278);
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+        let expected_levels:usize=model.lookups.iter().map(|l| l.d as usize+l.parts.iter().map(|p|(p.log_places+model.k_col) as usize).sum::<usize>()).sum();
+        assert_eq!(total_levels,expected_levels);
+        assert_eq!(final_slots as u64,model.own_masks+2*model.pending);
+        assert_eq!(final_equations,total_equations+model.lookups.len());
+        assert_eq!(pending_leaves,model.lookups.len());
+        assert_eq!(leaf_values.len(),24*model.lookups.len());
+        assert_eq!(key_values.len() as u64,24*model.pending);
+        assert_eq!(endpoint_count as u64,2*model.pending);
+        assert_eq!(physical_index,2*model.pending);
+        assert_eq!(mapped_equations,final_equations);
+        assert_eq!(wf_addresses.len() as u64,model.own_masks);
+        assert_eq!(index_addresses.len() as u64,2*model.pending);
+        assert_eq!(batt_targets.len() as u64,model.pending);
+        assert_eq!(batt_points.len(),batt_targets.len());
+        assert_eq!(batt_inherited_addresses.len(),index_addresses.len());
+        println!("KEY_WF_LOOKUP_COUNTS levels={} equations={} masks={} endpoints={} ordinary_rows={}",total_levels,final_equations,model.own_masks,model.pending,ordinary_rows);
 
         {
             use flashprove_field::Ext3 as E;
 
-            assert_eq!(bat_targets.len(),284);
+            assert_eq!(bat_targets.len(),ordinary_rows);
 
             // Locate the two SEND answer rounds
             // that precede the first WF lookup.
@@ -1684,16 +1646,14 @@ batt_inherited_masks.push(inherited);
                 &proof[sample.message_offset..sample_end]
             ).unwrap();
 
-            bat_row_names.push_str(
-                "284\tWF\tSEND-sample\n"
-            );
+            bat_row_names.push_str(&format!("{}\tWF\tSEND-sample\n",ordinary_rows));
 
             bat_targets.push(sample_target);
 
-            assert_eq!(bat_targets.len(),285);
+            assert_eq!(bat_targets.len(),ordinary_rows+1);
 
             let bat=c1.rounds.iter()
-                .find(|r|r.round==3641)
+                .find(|r|r.round==bat_round)
                 .unwrap();
 
             assert_eq!(bat.name,"BAT");
@@ -1724,7 +1684,7 @@ batt_inherited_masks.push(inherited);
 
 
 
-            assert_eq!(coefficient_rows,284);
+            assert_eq!(coefficient_rows,ordinary_rows);
 
             // SEND: exact public sample form.
             //
@@ -1747,7 +1707,7 @@ batt_inherited_masks.push(inherited);
 
             let mut z=Vec::<E>::new();
 
-            for _ in 0..19 {
+            for _ in 0..wf_cube.bits {
                 z.push(draw.extension().unwrap());
             }
 
@@ -1755,13 +1715,11 @@ batt_inherited_masks.push(inherited);
 
             assert_ne!(beta,E::ZERO);
 
-            let main_front=E::ONE-z[18];
-
-            let mut mask_front=z[18];
-
-            for &x in &z[13..18] {
-                mask_front*=E::ONE-x;
-            }
+            let top=wf_cube.bits as usize-1;
+            let mut main_front=E::ONE-z[top];
+            for &x in &z[wf_cube.main_bits as usize..top] {main_front*=E::ONE-x;}
+            let mut mask_front=z[top];
+            for &x in &z[wf_cube.mask_bits as usize..top] {mask_front*=E::ONE-x;}
 
             // Compute equality weights in
             // low-bit-first variable order.
@@ -1788,9 +1746,9 @@ batt_inherited_masks.push(inherited);
                 v
             };
 
-            let mut main_sample=equality(&z[..18]);
+            let mut main_sample=equality(&z[..wf_cube.main_bits as usize]);
 
-            let mut mask_sample=equality(&z[..13]);
+            let mut mask_sample=equality(&z[..wf_cube.mask_bits as usize]);
 
             assert_eq!(
                 main_sample.len(),
@@ -1844,13 +1802,16 @@ batt_inherited_masks.push(inherited);
             // the coefficient is beta, not
             // beta plus its equality weight.
 
-            let pad=8*(1024-1)+6;
-
-            assert_eq!(pad,8190);
+            let pads=flashprove_iop::send::pad(&wf_codes,&wf_notice_shape)?;
+            assert_eq!(pads.len(),1);
+            assert_eq!(pads[0].part,flashprove_iop::relation::Part::Mask);
+            let pad=pads[0].index as usize;
+            assert_eq!(wf_mask[pad],E::ZERO);
+            assert!(wf_addresses.iter().all(|&a|a!=pad as u64));
 
             mask_sample[pad]=beta;
 
-            let power=bat_powers[284];
+            let power=bat_powers[ordinary_rows];
 
             assert_ne!(power,E::ZERO);
 
@@ -1919,7 +1880,7 @@ batt_inherited_masks.push(inherited);
 
             coefficient_rows+=1;
 
-            assert_eq!(coefficient_rows,285);
+            assert_eq!(coefficient_rows,ordinary_rows+1);
 
 
 
@@ -1974,63 +1935,12 @@ batt_inherited_masks.push(inherited);
                     &code_item.value
                 ).unwrap();
 
-                let config=NativeIoppConfig {
-                    last:vec![
-                        NativeIoppStage {
-                            code:5,
-                            mask_code:6,
-                            k:3,h:3,
-                        },
-                        NativeIoppStage {
-                            code:6,
-                            mask_code:7,
-                            k:4,h:3,
-                        },
-                        NativeIoppStage {
-                            code:7,
-                            mask_code:8,
-                            k:3,h:3,
-                        },
-                        NativeIoppStage {
-                            code:8,
-                            mask_code:9,
-                            k:0,h:0,
-                        },
-                    ],
-                    masks_ride:true,
-                    answers:1,
-                };
-
-                let expected=[
-                    (22,262144,49,16,1024,49),
-                    (19,16384,39,17,512,39),
-                    (17,2048,33,17,256,33),
-                    (20,2048,22,20,1024,22),
-                ];
-
-                for (stage,want) in
-                    config.last.iter().zip(expected)
-                {
-                    let c=&codes.base[
-                        stage.code as usize
-                    ];
-
-                    let d=&codes.mask[
-                        stage.mask_code as usize
-                    ];
-
-                    assert_eq!(
-                        (
-                            c.log_n as u64,
-                            c.ell,c.r,
-                            d.log_n as u64,
-                            d.ell,d.r
-                        ),
-                        want
-                    );
+                let config=NativeIoppConfig {last:wf_stages.clone(),masks_ride:true,answers:samples};
+                for stage in &config.last {
+                    let c=&codes.base[stage.code as usize];
+                    let d=&codes.mask[stage.mask_code as usize];
+                    assert!(c.ok() && d.ok() && stage.h<=stage.k);
                 }
-
-
 
                 let mut session=PscSession::new(
                     Statement::new(codes.clone())
@@ -2039,39 +1949,11 @@ batt_inherited_masks.push(inherited);
                 let mut book=TreeBook::new(0);
 
                 let index_notice=OracleNotice {
-                    shape:OracleShape {
-                        code:None,
-                        main_rows:0,
-                        main_deg:1,
-                        mask_rows:1,
-                        mask_code:Some(5),
-                        answers:1,
-                    },
-                    leaf_class:0,
+                    shape:OracleShape {code:None,main_rows:0,main_deg:1,mask_rows:model.index_mask_rows,mask_code:Some(wf_lin.own_mask_code),answers:samples},leaf_class:0,
                 };
-
-                let wf_notice=OracleNotice {
-                    shape:OracleShape {
-                        code:Some(5),
-                        main_rows:1,
-                        main_deg:1,
-                        mask_rows:7,
-                        mask_code:Some(6),
-                        answers:1,
-                    },
-                    leaf_class:0,
-                };
-
+                let wf_notice=OracleNotice {shape:wf_notice_shape,leaf_class:0};
                 let rider_notice=OracleNotice {
-                    shape:OracleShape {
-                        code:None,
-                        main_rows:0,
-                        main_deg:1,
-                        mask_rows:8,
-                        mask_code:Some(6),
-                        answers:0,
-                    },
-                    leaf_class:0,
+                    shape:OracleShape {code:None,main_rows:0,main_deg:1,mask_rows:1_u64<<wf_first.h,mask_code:Some(wf_first.mask_code),answers:0},leaf_class:0,
                 };
 
                 let send_batches=vec![
@@ -2202,45 +2084,23 @@ batt_inherited_masks.push(inherited);
                     session.admit_send_masks(1)
                         .unwrap();
 
-                assert!(index_capacity>=39);
-                assert_eq!(wf_capacity,7167);
-
-                let index_alloc={
-                    let allocated=session.take_masks(
-                    0,16
-                ).unwrap();
-
-                    assert_eq!(allocated.len(),16);
-
-                    wf_index_ids=allocated.clone();
-
-                    allocated
-                };
-
-                let wf_alloc=session.take_masks(
-                    1,6573
-                ).unwrap();
-
-                assert_eq!(index_alloc.len(),16);
-                assert_eq!(wf_alloc.len(),6573);
-
-                assert_eq!(
-                    session.left(0).unwrap(),
-                    index_capacity-16
-                );
-
-                assert_eq!(
-                    session.left(1).unwrap(),
-                    wf_capacity-6573
-                );
-
-
-
-
+                assert!(u64::from(index_capacity)>=model.index_masks);
+                assert_eq!(u64::from(wf_capacity),flashprove_iop::send::free_mask_entries(model.own_mask_rows,wf_mask_ell,samples));
+                let nindex=2*model.pending as usize;
+                let nwf=model.own_masks as usize;
+                let index_alloc=session.take_masks(0,nindex).unwrap();
+                let wf_alloc=session.take_masks(1,nwf).unwrap();
+                assert_eq!(index_alloc.len(),nindex);
+                assert_eq!(wf_alloc.len(),nwf);
+                assert!(index_alloc.iter().zip(&index_addresses).all(|(a,&b)|a.oracle==0 && u64::from(a.index)==b));
+                assert!(wf_alloc.iter().zip(&wf_addresses).all(|(a,&b)|a.oracle==1 && u64::from(a.index)==b));
+                wf_index_ids=index_alloc.clone();
+                assert_eq!(session.left(0).unwrap(),index_capacity-nindex as u32);
+                assert_eq!(session.left(1).unwrap(),wf_capacity-nwf as u32);
 
                 let group=session.new_group(
                     "KEY WF",
-                    5,6,
+                    wf_first.code,wf_first.mask_code,
                 ).unwrap();
 
                 session.join(group,1,false)
@@ -2257,70 +2117,52 @@ batt_inherited_masks.push(inherited);
                 let input=session.begin_run(group)
                     .unwrap();
 
-                assert_eq!(input.layout.k,3);
-                assert_eq!(input.layout.h,3);
-                assert_eq!(input.layout.log_ell,18);
-                assert_eq!(input.layout.log_ell_zk,10);
+                assert_eq!(input.layout.k,wf_first.k);
+                assert_eq!(input.layout.h,wf_first.h);
+                assert_eq!(input.layout.log_ell,wf_main_ell.trailing_zeros());
+                assert_eq!(input.layout.log_ell_zk,wf_mask_ell.trailing_zeros());
                 assert_eq!(input.layout.members,vec![1]);
-
                 assert_eq!(input.layout.main_first,vec![0]);
                 assert_eq!(input.layout.mask_first,vec![0]);
+                assert_eq!(session.left(0).unwrap(),index_capacity-nindex as u32);
 
-                assert_eq!(
-                    session.left(0).unwrap(),
-                    index_capacity-16
-                );
-
-                // Native main-message coefficient vector:
-                // insert three low row-selection bits,
-                // then preserve all 18 dense place bits.
-
-                let mut tensor=Tensor::eq(
-                    &[],E::ONE
-                );
-
-                for _ in 0..3 {
-                    tensor.push(E::ONE,E::ZERO);
-                }
-
-                tensor.push_dense(18);
-
-                tensor.set_values(
-                    std::sync::Arc::new(
-                        wf_main.clone()
-                    ),
-                    0,
-                );
-
+                // Embed real main rows in the group cube, one compact tensor per row.
                 let mut form=Form::default();
-
-                form.add(tensor);
-
-                assert!(form.fits(21));
-
-                // Check the actual native group embedding
-                // against the native BAT coefficients.
-
-                for (j,&value) in
-                    wf_main.iter().enumerate()
-                {
-                    assert_eq!(
-                        form.at((j as u64)<<3),
-                        value
-                    );
+                let stride=1_usize<<wf_main_row_bits;
+                for row in 0..model.main_rows as usize {
+                    let mut tensor=Tensor::eq(&[],E::ONE);
+                    for bit in 0..input.layout.k {
+                        if (row>>bit)&1==0 {tensor.push(E::ONE,E::ZERO);} else {tensor.push(E::ZERO,E::ONE);}
+                    }
+                    tensor.push_dense(input.layout.log_ell);
+                    let values:Vec<E>=(0..wf_main_ell as usize).map(|j|wf_main[row+j*stride]).collect();
+                    tensor.set_values(std::sync::Arc::new(values),0);
+                    form.add(tensor);
+                }
+                assert!(form.fits(input.layout.k+input.layout.log_ell));
+                for j in 0..wf_main.len() {
+                    let address=flashprove_iop::relation::group_index(j as u64,wf_main_row_bits,0,input.layout.k);
+                    assert_eq!(form.at(address),wf_main[j]);
+                }
+                let mut group_mask=vec![E::ZERO;1_usize<<(input.layout.h+input.layout.log_ell_zk)];
+                for (j,&v) in wf_mask.iter().enumerate() {
+                    let address=flashprove_iop::relation::group_index(j as u64,wf_mask_row_bits,0,input.layout.h);
+                    group_mask[address as usize]=v;
                 }
 
                 let fold_shape=FoldShape {
-                    code:5,
-                    mask_code:6,
+                    code:wf_first.code,
+                    mask_code:wf_first.mask_code,
                     layout:input.layout,
                 };
 
+                #[cfg(test)]
+                if wf_tamper {target+=E::ONE;println!("KEY_WF_TAMPER_APPLIED=PASS");}
                 let row=GroupRow {
                     group,
                     c:form,
                     kept:Vec::new(),
-                    d:wf_mask.clone(),
+                    d:group_mask,
                     target,
                 };
 
@@ -2334,7 +2176,7 @@ batt_inherited_masks.push(inherited);
                     stage_index:0,
                     fold_shape,
                     row,
-                    next_round:3642,
+                    next_round:bat_round as usize+1,
                 };
 
 
@@ -2342,11 +2184,11 @@ batt_inherited_masks.push(inherited);
                 let mut fold_notes=Vec::new();
                 let mut cs_notes=Vec::new();
 
-                for j in 0..3 {
+                for j in 0..wf_stage_count-1 {
                     let folded=stage.reduce_iopp_fold(
                         &proof,
                         &c1,
-                    ).unwrap();
+                    )?;
 
                     fold_notes.extend_from_slice(
                         &folded.single.target.to_le_bytes()
@@ -2357,7 +2199,7 @@ batt_inherited_masks.push(inherited);
                     stage=folded.switch_iopp(
                         &proof,
                         &c1,
-                    ).unwrap();
+                    )?;
 
                     cs_notes.extend_from_slice(
                         &stage.row.target.to_le_bytes()
@@ -2366,23 +2208,29 @@ batt_inherited_masks.push(inherited);
 
                 }
 
-                assert_eq!(stage.stage_index,3);
-                assert_eq!(stage.next_round,3661);
+                assert_eq!(stage.stage_index,wf_stage_count-1);
+                let base_round=stage.next_round;
+                assert!(base_round>bat_round as usize && base_round<=c1.rounds.len());
 
                 let (settled_session,settled_book)=
                     stage.verify_iopp_base(
                         &proof,
                         &c1,
-                    ).unwrap();
+                    )?;
 
                 assert_eq!(
-                    settled_book.trees(),5
+                    settled_book.trees(),wf_stage_count+1
                 );
 
                 assert_eq!(
                     settled_session.left(0).unwrap(),
-                    index_capacity-16
+                    index_capacity-nindex as u32
                 );
+                assert_eq!(settled_session.left(1).unwrap(),0);
+                println!("KEY_WF_ALGEBRAIC_DISCHARGE=PASS stages={} pending_matrix_claims={} index_masks_open={}",wf_stage_count,model.pending,settled_session.left(0).unwrap());
+                // This test boundary cannot create a TestedTable. The full KEY path continues below.
+                #[cfg(test)]
+                if wf_only {return Ok(());}
 
                 // The WF test is discharged.
                 // The complete KEY is intentionally
@@ -3392,6 +3240,35 @@ mod mig01_link_corpus {
                     Err(e)=>println!("MIG01_LINK_NEGATIVE_PASS={name} reason={e}"),
                     Ok(())=>panic!("{name}: altered LINK accepted"),
                 },
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod mig01_wf_corpus {
+    use super::*;
+    #[test]
+    #[ignore="requires pinned upstream proof corpus"]
+    fn wf_algebra_all_profiles() {
+        let base=std::path::PathBuf::from(std::env::var_os("FP_KEY_FIXTURES").expect("fixture directory"));
+        for name in ["full-size","full-size-clipped-gap","accepted-proof","accepted-proof-clipped-gap"] {
+            println!("MIG01_WF_START={name}");
+            let f=base.join(name);
+            let read=|p:&str|std::fs::read(f.join(p)).unwrap_or_else(|e|panic!("{name}: {p}: {e}"));
+            let (policy,layout,scales,key)=(read("config/policy.txt"),read("config/layout.txt"),read("config/KL.bin"),read("ivk/key.bin"));
+            let id=read("ID.txt");let id=std::str::from_utf8(&id).unwrap().trim();assert_eq!(id.len(),64);
+            let mut expected=[0u8;32];for(i,x)in expected.iter_mut().enumerate(){*x=u8::from_str_radix(&id[2*i..2*i+2],16).unwrap();}
+            let native=crate::native_key_inputs::derive(&policy,&layout,&scales).unwrap();
+            let schedule=crate::native_key_schedule::derive(&policy,&native).unwrap();
+            verify_key_in_memory_impl(key.clone(),policy.clone(),layout.clone(),scales.clone(),native.once.clone(),native.shared.clone(),native.second.clone(),schedule.clone(),expected,true,false)
+                .unwrap_or_else(|e|panic!("{name}: isolated WF algebra: {e}"));
+            println!("MIG01_WF_ALGEBRA_PASS={name}");
+            if name=="full-size" || name=="accepted-proof" {
+                let bad=verify_key_in_memory_impl(key,policy,layout,scales,native.once,native.shared,native.second,schedule,expected,true,true)
+                    .expect_err("perturbed WF BAT target accepted");
+                assert_eq!(bad,"BASE: masked linear relation mismatch","unexpected failure of perturbed WF relation");
+                println!("MIG01_WF_ALGEBRA_NEGATIVE_PASS={name} reason={bad}");
             }
         }
     }

@@ -120,6 +120,57 @@ fn add(
     Ok(())
 }
 
+/// Canonical stage records at the tail of the native ranges item.
+/// Both KEY schedule construction and algebraic WF verification use this parser.
+pub(crate) fn wf_stages(policy: &[u8], p: &Parameters) -> Result<Vec<crate::request_start::NativeIoppStage>, String> {
+    let nf=crate::native_code_inventory::stage_choices(
+        std::str::from_utf8(policy).map_err(|e|e.to_string())?,"once-ranges"
+    )?.len()+1;
+    if !(2..=9).contains(&nf) {return Err("unsupported WF stage count".into());}
+    // Extract WF stage geometry from canonical
+    // ranges metadata. Its tail contains:
+    // stage count, policy-derived stage records, masks_ride.
+
+    let ranges=item(p,"ranges")?;
+
+    let tail=ranges.get(
+        ranges.len().checked_sub(16+32*nf)
+            .ok_or("truncated WF ranges")?..
+    ).ok_or("missing WF stage tail")?;
+
+    let word=|i:usize|->Result<u64,String> {
+        Ok(u64::from_le_bytes(
+            tail.get(i*8..i*8+8)
+                .ok_or("truncated stage word")?
+                .try_into()
+                .map_err(|_|"invalid stage word")?
+        ))
+    };
+
+    if word(0)?!=nf as u64 ||word(1+4*nf)?!=1 {
+        return Err("unsupported WF stage tail".into());
+    }
+
+    let stage=|i:usize| {
+        Ok::<_,String>((
+            u32::try_from(word(1+4*i)?)
+                .map_err(|_|"code overflow")?,
+            u32::try_from(word(2+4*i)?)
+                .map_err(|_|"mask code overflow")?,
+            u32::try_from(word(3+4*i)?)
+                .map_err(|_|"k overflow")?,
+            u32::try_from(word(4+4*i)?)
+                .map_err(|_|"h overflow")?,
+        ))
+    };
+
+    (0..nf).map(|i| {
+        let (code,mask_code,k,h)=stage(i)?;
+        if h>k || (k==0)!=(i+1==nf) {return Err("invalid WF stage topology".into());}
+        Ok(crate::request_start::NativeIoppStage {code,mask_code,k,h})
+    }).collect()
+}
+
 pub fn derive(
     policy:&[u8],
     native:&NativeKeyParameters,
@@ -181,41 +232,10 @@ pub fn derive(
         ));
     }
 
-    // Extract WF stage geometry from canonical
-    // ranges metadata. Its tail contains:
-    // stage count, policy-derived stage records, masks_ride.
-
-    let ranges=item(&p1,"ranges")?;
-
-    let tail=ranges.get(
-        ranges.len().checked_sub(16+32*nf)
-            .ok_or("truncated WF ranges")?..
-    ).ok_or("missing WF stage tail")?;
-
-    let word=|i:usize|->Result<u64,String> {
-        Ok(u64::from_le_bytes(
-            tail.get(i*8..i*8+8)
-                .ok_or("truncated stage word")?
-                .try_into()
-                .map_err(|_|"invalid stage word")?
-        ))
-    };
-
-    if word(0)?!=nf as u64 ||word(1+4*nf)?!=1 {
-        return Err("unsupported WF stage tail".into());
-    }
-
-    let stage=|i:usize| {
-        Ok::<_,String>((
-            u32::try_from(word(1+4*i)?)
-                .map_err(|_|"code overflow")?,
-            u32::try_from(word(2+4*i)?)
-                .map_err(|_|"mask code overflow")?,
-            u32::try_from(word(3+4*i)?)
-                .map_err(|_|"k overflow")?,
-            u32::try_from(word(4+4*i)?)
-                .map_err(|_|"h overflow")?,
-        ))
+    let stages=wf_stages(policy,&p1)?;
+    let stage=|i:usize| -> Result<(u32,u32,u32,u32),String> {
+        let s=stages.get(i).ok_or("missing WF stage")?;
+        Ok((s.code,s.mask_code,s.k,s.h))
     };
 
     let main_n=|id:u32| {
