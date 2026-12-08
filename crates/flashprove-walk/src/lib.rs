@@ -1584,3 +1584,6 @@ pub mod native_key_verify;
 pub mod native_link_sizing;
 
 pub mod native_link_public;
+
+/// Native inference opening schedule construction.
+pub mod native_request_schedule;
