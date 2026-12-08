@@ -9651,10 +9651,46 @@ impl HeadLocSymbols {
 }
 
 /// Batched relation for one bound IOPP stage.
+
+/// Stage geometry for native proximity tests.
+#[derive(Clone, Copy, Debug)]
+pub struct NativeIoppStage {
+    pub code: u32,
+    pub mask_code: u32,
+    pub k: u32,
+    pub h: u32,
+}
+
+/// Configuration independent of inference requests.
+#[derive(Clone, Debug)]
+pub struct NativeIoppConfig {
+    pub last: Vec<NativeIoppStage>,
+    pub masks_ride: bool,
+    pub answers: u32,
+}
+
+impl NativeIoppConfig {
+    pub fn from_request(r: &BoundRequest) -> Self {
+        Self {
+            last: r.last.iter()
+                .map(|s| NativeIoppStage {
+                    code: s.code,
+                    mask_code: s.mask_code,
+                    k: s.k,
+                    h: s.h,
+                })
+                .collect(),
+
+            masks_ride: r.masks_ride,
+            answers: r.request.answers,
+        }
+    }
+}
+
 pub struct IoppBat {
     pub session: PscSession,
     pub book: TreeBook,
-    pub request: BoundRequest,
+    pub request: NativeIoppConfig,
     pub group: GroupId,
     pub carrying: u32,
     pub fresh_mask: u32,
@@ -9668,7 +9704,7 @@ pub struct IoppBat {
 pub struct IoppFold {
     pub session: PscSession,
     pub book: TreeBook,
-    pub request: BoundRequest,
+    pub request: NativeIoppConfig,
     pub stage_index: usize,
     pub single: flashprove_iop::fold::SingleRows,
     pub next_round: usize,
@@ -9839,7 +9875,7 @@ impl IoppStart {
         Ok(IoppBat {
             session: self.session,
             book: self.book,
-            request: self.request,
+            request: NativeIoppConfig::from_request(&self.request),
             group: self.group,
             carrying: self.carrying,
             fresh_mask: self.fresh_mask,
@@ -10284,7 +10320,7 @@ impl IoppFold {
             stage.mask_code,
             stage.k,
             stage.h,
-            request.request.answers,
+            request.answers,
         );
 
         let st = session.statement();

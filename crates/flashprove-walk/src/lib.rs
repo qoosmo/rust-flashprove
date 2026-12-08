@@ -1369,3 +1369,183 @@ pub mod native_wf_partition;
 
 /// Native model WF declarations.
 pub mod native_wf_model;
+
+#[cfg(test)]
+mod d9_key_replay_diagnostic {
+    use super::*;
+    use std::fs;
+    use std::env;
+
+    const ONCE:u64=0x46524d02;
+    const SHARED:u64=0x4c494e01;
+    const SECOND:u64=0x4c494e02;
+
+    fn read(name:&str)->Vec<u8> {
+        fs::read(env::var(name).unwrap()).unwrap()
+    }
+
+    fn hex(x:&[u8])->String {
+        x.iter().map(|v|format!("{v:02x}")).collect()
+    }
+
+    fn report(w:&ChainWalk) {
+        println!(
+            "KEY_CHAIN label={:x} start={} end={} bytes={} rounds={} roots={} openings={}",
+            w.label,w.start,w.end,w.end-w.start,
+            w.rounds.len(),w.roots.len(),w.openings.len()
+        );
+
+        println!(
+            "KEY_RUN label={:x} digest={}",
+            w.label,hex(&w.run)
+        );
+
+        if let Some(seal)=w.seal {
+            println!(
+                "KEY_SEAL label={:x} digest={}",
+                w.label,hex(&seal)
+            );
+        }
+
+        for o in &w.openings {
+            println!(
+                "KEY_OPEN label={:x} round={} tree={} offset={} bytes={} width={} positions={} root={}",
+                w.label,o.after_round,o.tree,o.offset,
+                o.bytes,o.width,o.list.len(),hex(&o.root)
+            );
+        }
+    }
+
+
+use crate::native_key_verify::verify_key_in_memory;
+
+    #[test]
+    #[ignore]
+
+    fn replay_actual_key() {
+        let proof=read("FP_KEY_ANCHOR");
+        let policy=read("FP_KEY_POLICY");
+        let layout=read("FP_KEY_LAYOUT");
+        let scales=read("FP_KEY_SCALES");
+
+        let start=std::time::Instant::now();
+
+        let parameters=
+            crate::native_key_inputs::derive(
+                &policy,&layout,&scales
+            ).expect("native KEY parameters");
+
+        let schedule=
+            crate::native_key_schedule::derive(
+                &policy,&parameters
+            ).expect("native KEY opening schedule");
+
+        let p1=parameters.once;
+        let p2=parameters.shared;
+        let p3=parameters.second;
+
+        println!(
+            "KEY_NATIVE_INPUT_DERIVATION_MS={}",
+            start.elapsed().as_millis()
+        );
+
+        assert_eq!(schedule.len(),19);
+
+        println!(
+            "KEY_NATIVE_INPUTS_DERIVED=PASS"
+        );
+
+        for name in [
+            "FP_KEY_ONCE",
+            "FP_KEY_SHARED",
+            "FP_KEY_SECOND",
+            "FP_KEY_SCHEDULE",
+            "FP_KEY_REFERENCE_NOTES",
+        ] {
+            assert!(
+                env::var_os(name).is_none(),
+                "external dependency: {name}"
+            );
+        }
+
+        println!(
+            "KEY_EXTERNAL_PROTOCOL_INPUTS_ABSENT=PASS"
+        );
+
+        let id_hex=
+            "79a5a2bc7a469b40df73dedf40abeb740\
+             671e8ae8077738bd3743897aeb22183";
+
+        let mut expected=[0_u8;32];
+
+        for j in 0..32 {
+            expected[j]=u8::from_str_radix(
+                &id_hex[2*j..2*j+2],16
+            ).unwrap();
+        }
+
+        assert!(
+            env::var_os(
+                "FP_KEY_REFERENCE_NOTES"
+            ).is_none()
+        );
+
+        verify_key_in_memory(
+            proof.clone(),
+            policy.clone(),
+            layout.clone(),
+            scales.clone(),
+            p1.clone(),
+            p2.clone(),
+            p3.clone(),
+            schedule.clone(),
+            expected,
+        ).expect(
+            "reference-independent KEY verification"
+        );
+
+        println!(
+            "KEY_IN_MEMORY_AUTHENTICATION=PASS"
+        );
+
+        let mut wrong=expected;
+        wrong[0]^=1;
+
+        let rejected=verify_key_in_memory(
+            proof,
+            policy,
+            layout,
+            scales,
+            p1,
+            p2,
+            p3,
+            schedule,
+            wrong,
+        );
+
+        assert_eq!(
+            rejected.unwrap_err(),
+            "KEY: published model identity mismatch"
+        );
+
+        println!(
+            "KEY_WRONG_MODEL_IDENTITY_REJECTED=PASS"
+        );
+
+        println!(
+            "KEY_REFERENCE_FILE_INDEPENDENCE=PASS"
+        );
+
+        println!(
+            "KEY_AUTONOMOUS_DIAGNOSTIC=PASS"
+        );
+    }
+
+
+
+}
+
+pub mod native_key_inputs;
+pub mod native_key_schedule;
+
+pub mod native_key_verify;

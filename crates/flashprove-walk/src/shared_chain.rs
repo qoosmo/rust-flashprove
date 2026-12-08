@@ -62,6 +62,29 @@ pub fn verify_shared_context(
         .find(|c| c.label == LABEL_PROOF_SHARED_CHAIN)
         .ok_or("no shared chain")?;
 
+    verify_shared_chain_context(
+        proof,
+        shared,
+        w.table_root,
+        shared_parameters,
+        shared_statement,
+    )
+}
+
+/// Shared LIN engine for both request and KEY chains.
+///
+/// The caller supplies a transcript walk whose
+/// first query and openings have already been checked.
+/// This function does not independently authorize
+/// the caller's transcript or table identity.
+pub(crate) fn verify_shared_chain_context(
+    proof: &[u8],
+    shared: &crate::ChainWalk,
+    table_root: [u8;32],
+    shared_parameters: &[u8],
+    shared_statement: &[u8],
+) -> Result<SharedLinContext,String> {
+
     // The bound shapes, parsed canonically from the shared chain's own first query.
     let p3 = parse_parameters(shared_parameters).map_err(|e| e.to_string())?;
     let item = |n: &str| {
@@ -85,7 +108,7 @@ pub fn verify_shared_context(
         .value;
     let (root, record) =
         foldeq::parse_table_item(table, &shape.fold.index).map_err(|e| format!("table: {e}"))?;
-    if root != w.table_root {
+    if root != table_root {
         return Err("the table item's root differs from the walk's".into());
     }
 

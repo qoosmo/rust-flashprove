@@ -815,6 +815,34 @@ pub fn admit_lin_first(
         shape.masks_ahead,
     );
 
+
+    // LIN admission must preserve all incoming
+    // mask ledgers, regardless of oracle numbering.
+
+    let ledger_before = {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut ledgers = std::collections::BTreeMap::new();
+
+        for m in &claim.masks {
+            if !seen.insert((m.id.oracle,m.id.index)) {
+                return Err(
+                    "LIN FIRST: duplicate incoming mask".into()
+                );
+            }
+
+            let oracle = m.id.oracle;
+
+            if !ledgers.contains_key(&oracle) {
+                ledgers.insert(
+                    oracle,
+                    session.left(oracle)?
+                );
+            }
+        }
+
+        ledgers
+    };
+
     // Reproduce lin_message_w(S).
     let mut notices = vec![
         OracleNotice {
@@ -1225,11 +1253,15 @@ pub fn admit_lin_first(
         );
     }
 
-    if session.left(4)? != 229 {
-        return Err(
-            "LIN FIRST: unexpected mask consumption".into()
-        );
+    for (&oracle,&remaining) in &ledger_before {
+        if session.left(oracle)? != remaining {
+            return Err(
+                "LIN FIRST: unexpected mask consumption".into()
+            );
+        }
     }
+
+    println!("LIN_FIRST_INCOMING_LEDGERS_PRESERVED=PASS");
 
     let seal = read_round(
         round+2,
@@ -1326,9 +1358,26 @@ pub fn admit_lin_second(
 
     use flashprove_iop::tensor::Tensor;
 
-    if first_chain.label != 0x46524d01
-        || shared_chain.label != 0x46524d03
-        || second_chain.label != 0x46524d04
+    let labels=(
+        first_chain.label,
+        shared_chain.label,
+        second_chain.label,
+    );
+
+    let request_labels=(
+        0x46524d01,
+        0x46524d03,
+        0x46524d04,
+    );
+
+    let key_labels=(
+        0x46524d02,
+        0x4c494e01,
+        0x4c494e02,
+    );
+
+    if labels != request_labels
+        && labels != key_labels
     {
         return Err(
             "LIN SECOND: incorrect chain labels".into()
@@ -1568,6 +1617,31 @@ pub fn admit_lin_second(
 
     println!("LIN_OMEGA_ROOT_RUN_BINDING=PASS");
 
+
+    // Preserve the precise incoming group inventory.
+    // The index-mask oracle is not a protocol constant.
+
+    let mut expected_members:Vec<u32> =
+        first.claim.masks.iter()
+            .map(|m|m.id.oracle)
+            .collect();
+
+    expected_members.sort_unstable();
+    expected_members.dedup();
+
+    expected_members.push(first.w);
+
+    if session.statement()
+        .checked_group(first.group)?
+        .members != expected_members
+    {
+        return Err(
+            "LIN SECOND: invalid incoming group".into()
+        );
+    }
+
+    expected_members.push(omega);
+
     // No split: join Omega to the original LIN group.
     session.join(first.group,omega,false)?;
 
@@ -1787,7 +1861,7 @@ pub fn admit_lin_second(
         .checked_group(first.group)?;
 
     if g.in_run
-        || g.members != vec![4,first.w,omega]
+        || g.members != expected_members
         || g.rows.len() != 2
     {
         return Err(
@@ -1872,7 +1946,13 @@ pub fn verify_lin_final_iopp(
         );
     }
 
-    if chain.label!=0x46524d04
+    let valid_labels=matches!(
+        (first_chain.label,chain.label),
+        (0x46524d01,0x46524d04)
+        | (0x46524d02,0x4c494e02)
+    );
+
+    if !valid_labels
         || chain.rounds.len()!=16
         || chain.roots.len()!=2
     {
@@ -2153,10 +2233,74 @@ pub fn verify_lin_final_iopp(
         );
     }
 
-    let initial = session.begin_run(second.group)?;
+
+    let key_context = first_chain.label==0x46524d02;
+
+    let mut expected_members:Vec<u32> =
+        first.claim.masks.iter()
+            .map(|m|m.id.oracle)
+            .collect();
+
+    expected_members.sort_unstable();
+    expected_members.dedup();
+
+    expected_members.push(first.w);
+    expected_members.push(second.omega);
+
+    let initial_trees=book.trees();
+
+    let initial_oracles=(0_u32..)
+        .take_while(|&id|
+            session.statement()
+                .checked_oracle(id).is_ok()
+        ).count();
+
+    let initial_sampled=(0_u32..initial_oracles as u32)
+        .filter(|&id|
+            session.statement()
+                .checked_oracle(id).unwrap().sampled
+        ).count();
+
+    let initial_groups=(0_u32..)
+        .take_while(|&id|
+            session.statement()
+                .checked_group(id).is_ok()
+        ).count();
+
+    // Only the LIN group may still be pending.
+
+    for id in 0_u32..initial_groups as u32 {
+        let g=session.statement().checked_group(id)?;
+
+        if g.in_run == (id==second.group) {
+            return Err(
+                "LIN FINAL: incorrect incoming lifecycle"
+                    .into()
+            );
+        }
+    }
+
+    let initial=session.begin_run(second.group)?;
+
+    println!(
+        "LIN_FINAL_INITIAL_GEOMETRY members={:?} rows={} k={} h={}",
+        initial.layout.members,
+        initial.rows.len(),
+        initial.layout.k,
+        initial.layout.h
+    );
+
+    println!(
+        "LIN_FINAL_INITIAL_INVENTORY trees={} oracles={} sampled={} groups={}",
+        initial_trees,
+        initial_oracles,
+        initial_sampled,
+        initial_groups
+    );
+
 
     if initial.rows.len()!=5
-        || initial.layout.members!=vec![4,45,47]
+        || initial.layout.members!=expected_members
         || initial.layout.k!=stages[0].k
         || initial.layout.h!=stages[0].h
         || initial.layout.kept.iter().any(|&v|v)
@@ -2573,7 +2717,14 @@ pub fn verify_lin_final_iopp(
         );
 
         let expected_draws =
-            if stage_index==0 {59} else {75};
+
+            if key_context {
+                49
+            } else if stage_index==0 {
+                59
+            } else {
+                75
+            };
 
         if draws.len()!=expected_draws {
             return Err(
@@ -2778,6 +2929,14 @@ pub fn verify_lin_final_iopp(
             row.d[0],
         );
 
+
+        println!(
+            "LIN_FINAL_CS_DLAST stage={} value={:?}",
+            stage_index,
+            row.d.last()
+                .ok_or("empty CS mask form")?,
+        );
+
         group = next_group;
         fresh = ids[1];
         next_round = cs_round+1;
@@ -2952,7 +3111,12 @@ pub fn verify_lin_final_iopp(
 
     let rec = opening(p.tree,16)?;
 
-    if rec.draw_list.len()!=73 {
+
+    let expected_base_queries =
+        if key_context {39} else {73};
+
+    if rec.draw_list.len()!=expected_base_queries {
+
         return Err(
             "LIN FINAL: BASE position count".into()
         );
@@ -3085,17 +3249,36 @@ pub fn verify_lin_final_iopp(
             .copied()
             .collect::<std::collections::BTreeSet<_>>()
             .len()!=3
-        || checked!=146
-        || book.trees()!=25
-        || oracles!=52
-        || sampled!=39
-        || spent!=13
-        || groups!=13
+        || checked!=2*expected_base_queries
+        || book.trees()!=initial_trees+stages.len()-1
+        || oracles!=initial_oracles+2*(stages.len()-1)
+        || sampled!=initial_sampled+stages.len()-1
+        || spent!=oracles-sampled
+        || groups!=initial_groups+stages.len()-1
     {
         return Err(
             "LIN FINAL: terminal lifecycle inventory".into()
         );
     }
+
+
+    if !key_context
+        && (
+            book.trees()!=25
+            || oracles!=52
+            || sampled!=39
+            || spent!=13
+            || groups!=13
+        )
+    {
+        return Err(
+            "LIN FINAL: inference inventory changed".into()
+        );
+    }
+
+    println!(
+        "LIN_FINAL_DERIVED_LIFECYCLE_INVENTORY=PASS"
+    );
 
     println!(
         "LIN_FINAL_MASK_IDS={:?}",
