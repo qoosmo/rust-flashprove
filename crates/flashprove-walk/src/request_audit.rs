@@ -4243,3 +4243,82 @@ mod authenticated_request_binding_tests {
         );
     }
 }
+
+/// Intermediate authenticated inference interface.
+///
+/// First-chain parameters are generated internally.
+/// The remaining statement, shared parameters, second
+/// parameters and opening schedule are not yet autonomous.
+pub struct NativeFirstAuthenticatedInputs<'a> {
+    pub leaf: &'a crate::native_link_public::AuthenticatedLeaf,
+    pub proof: &'a [u8],
+    pub request: &'a [u8],
+    pub reply: &'a [u8],
+    pub policy: &'a [u8],
+    pub layout: &'a [u8],
+    pub scales: &'a [u8],
+    pub first_statement: &'a [u8],
+    pub shared_parameters: &'a [u8],
+    pub second_parameters: &'a [u8],
+    pub schedule: OpeningSchedule,
+}
+
+/// Construct first-chain parameters without accepting a
+/// serialized parameter file from the proof provider.
+pub fn audit_native_first_authenticated(
+    input: NativeFirstAuthenticatedInputs<'_>,
+) -> Result<RequestAuditCompleted, String> {
+
+    let token_bytes: [u8; 4] = input.reply
+        .try_into()
+        .map_err(|_| "native request: invalid reply length")?;
+
+    let token = u32::from_le_bytes(token_bytes);
+
+    let config =
+        crate::native_model_identity::configuration(
+            input.policy,
+            input.layout,
+            input.scales,
+        )?;
+
+    if config != input.leaf.configuration() {
+        return Err(
+            "native request: configuration mismatch".into()
+        );
+    }
+
+    check_authenticated_table(
+        input.first_statement,
+        input.leaf.table_item(),
+    )?;
+
+    let native =
+        crate::native_first_parameters::generate(
+            input.policy,
+            input.layout,
+            input.scales,
+            token,
+        )?;
+
+    audit_authenticated_request(
+        AuthenticatedRequestAuditInputs {
+            leaf: input.leaf,
+            request: NativeLinkedRequestAuditInputs {
+                proof: input.proof,
+                request: input.request,
+                reply: input.reply,
+                policy: input.policy,
+                layout: input.layout,
+                scales: input.scales,
+                first: FirstQueryBytes {
+                    parameters: &native.bytes,
+                    statement: input.first_statement,
+                },
+                shared_parameters: input.shared_parameters,
+                second_parameters: input.second_parameters,
+                schedule: input.schedule,
+            },
+        }
+    )
+}
