@@ -3348,3 +3348,51 @@ if c3.end != proof.len() {
 
         Ok(())
     }
+
+
+#[cfg(test)]
+mod mig01_link_corpus {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires SHA256-checked pinned upstream corpus"]
+    fn link_all_four_profiles() {
+        use crate::native_model_identity::{configuration, public_shape, read_unproved_table, identify_anchor, TableRole};
+        use crate::native_link_public::{admit_joint_bat, finish_link_iopp};
+        let root=std::path::PathBuf::from(std::env::var_os("FP_LINK_FIXTURES").expect("fixture directory"));
+        for name in ["full-size","full-size-clipped-gap","accepted-proof","accepted-proof-clipped-gap"] {
+            let f=root.join(name);
+            let read=|p:&str|std::fs::read(f.join(p)).unwrap_or_else(|e|panic!("{name}: {p}: {e}"));
+            let policy=read("config/policy.txt");
+            let layout=read("config/layout.txt");
+            let scales=read("config/KL.bin");
+            let key=read("ivk/key.bin");
+            let link=read("ivk/leaf/0.bin");
+            let id=read("ID.txt");
+            let id=std::str::from_utf8(&id).unwrap().trim();
+            assert_eq!(id.len(),64);
+            let mut expected=[0u8;32];
+            for (i,x) in expected.iter_mut().enumerate(){*x=u8::from_str_radix(&id[2*i..2*i+2],16).unwrap();}
+            let config=configuration(&policy,&layout,&scales).unwrap();
+            let table=read_unproved_table(&key,TableRole::Anchor,config,public_shape(&policy).unwrap()).unwrap();
+            let identified=identify_anchor(table,&expected).unwrap();
+            // TEST ONLY: the anchor is identified, not KEY-verified. Never export this
+            // constructor or call global acceptance in this test. Isolates LINK as a
+            // conditional relation on the pinned anchor while full-size KEY is open.
+            let anchor=TestedTable{anchor:identified,configuration:config};
+            println!("MIG01_LINK_START={name}");
+            let live=admit_joint_bat(&anchor,&link,&policy,&layout,&scales)
+                .unwrap_or_else(|e|panic!("{name}: LINK replay/BAT: {e}"));
+            finish_link_iopp(live,&link).unwrap_or_else(|e|panic!("{name}: LINK IOPP: {e}"));
+            println!("MIG01_LINK_CONDITIONAL_PASS={name}");
+            let mut bad=link.clone(); *bad.last_mut().unwrap()^=1;
+            match admit_joint_bat(&anchor,&bad,&policy,&layout,&scales) {
+                Err(e)=>println!("MIG01_LINK_NEGATIVE_PASS={name} reason={e}"),
+                Ok(live)=>match finish_link_iopp(live,&bad) {
+                    Err(e)=>println!("MIG01_LINK_NEGATIVE_PASS={name} reason={e}"),
+                    Ok(())=>panic!("{name}: altered LINK accepted"),
+                },
+            }
+        }
+    }
+}

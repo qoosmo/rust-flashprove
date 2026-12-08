@@ -224,16 +224,18 @@ pub fn replay_link(
     // but is not an executed chain round.
     plan.rounds.remove(0);
 
-    let positions:Vec<u64>=plan.rounds
-        .iter().enumerate()
+    let expanded=crate::expand(&plan.rounds).map_err(|e|format!("{e:?}"))?;
+    let round_count=expanded.len();
+    let positions:Vec<u64>=expanded.iter().enumerate()
         .filter(|(_,r)|r.positions>0)
-        .map(|(i,_)|i as u64+1)
-        .collect();
-
-    if positions!=[4,15,22,24] {
-        return Err(
-            "LINK: unsupported round geometry".into()
-        );
+        .map(|(i,_)|i as u64+1).collect();
+    let stages=sized.stages.len();
+    if stages<2 || positions.len()!=stages+1 || positions[0]!=4
+        || sized.test.queries.len()!=stages
+        || positions[1..].iter().zip(&sized.test.queries)
+            .any(|(&r,&q)| expanded[(r-1) as usize].positions!=q)
+    {
+        return Err("LINK: round geometry does not match sized test".into());
     }
 
     let mut schedule=OpeningSchedule::default();
@@ -252,7 +254,7 @@ pub fn replay_link(
     ).map_err(|_|"LINK: further list overflow")?;
 
     if first.checked_add(further)
-        !=Some(plan.rounds[3].positions as usize)
+        !=Some(expanded[3].positions as usize)
     {
         return Err(
             "LINK: table list count mismatch".into()
@@ -283,23 +285,9 @@ pub fn replay_link(
         ],
     );
 
-    // Fresh oracle trees.
-    //
-    // First tree:
-    //   folded anchor, folded leaf, fold mask.
-    //
-    // Middle tree:
-    //   reduced row, next fold mask.
-    //
-    // Terminal tree:
-    //   two terminal main and mask messages.
-
-    if sized.stages.len()!=3 {
-        return Err(
-            "LINK: unsupported stage topology".into()
-        );
-    }
-
+    // Fresh oracle trees: two folded rows plus the initial mask;
+    // each subsequent code switch carries one row plus the next mask.
+    // The last stage carries two BASE oracle messages.
     for (i,stage) in sized.stages.iter()
         .enumerate()
     {
@@ -308,34 +296,15 @@ pub fn replay_link(
                 .ok_or("LINK: row overflow".into())
         };
 
-        let (main,mask)=match i {
-            0=>{
-                let n=usize::try_from(
-                    sized.folded_rows
-                ).map_err(|_|"LINK: packing overflow")?;
-
-                (
-                    vec![3*n,3*n,0],
-                    vec![0,0,3*rows(stage.h)?],
-                )
-            }
-
-            1=>(
-                vec![3*rows(stage.k)?,0],
-                vec![
-                    3*rows(stage.h)?,
-                    3*rows(stage.h)?,
-                ],
-            ),
-
-            2=>(
-                vec![3,3],
-                vec![3,3],
-            ),
-
-            _=>return Err(
-                "LINK: unsupported tree".into()
-            ),
+        let (main,mask)=if i==0 {
+            let n=usize::try_from(sized.folded_rows).map_err(|_|"LINK: packing overflow")?;
+            let width=3usize.checked_mul(n).ok_or("LINK: packing overflow")?;
+            (vec![width,width,0],vec![0,0,3*rows(stage.h)?])
+        } else if i+1==stages {
+            if stage.k!=0 || stage.h!=0 {return Err("LINK: invalid terminal stage".into());}
+            (vec![3,3],vec![3,3])
+        } else {
+            (vec![3*rows(stage.k)?,0],vec![3*rows(stage.h)?,3*rows(stage.h)?])
         };
 
         let g=&sized.test.stages[i].geometry;
@@ -369,7 +338,7 @@ pub fn replay_link(
         );
     }
 
-    if schedule.len()!=5 {
+    if schedule.len()!=stages+2 {
         return Err(
             "LINK: incomplete opening schedule".into()
         );
@@ -401,9 +370,9 @@ pub fn replay_link(
         ));
     }
 
-    if chain.rounds.len()!=24
-        ||chain.roots.len()!=3
-        ||chain.openings.len()!=5
+    if chain.rounds.len()!=round_count
+        ||chain.roots.len()!=stages
+        ||chain.openings.len()!=stages+2
     {
         return Err(
             "LINK: incomplete transcript inventory".into()
@@ -455,7 +424,7 @@ pub fn foldeq_targets(
 
     let table=public_shape(policy)?;
 
-    if table.v!=8 ||table.answers!=1 {
+    if table.v>16 ||table.answers!=1 {
         return Err(
             "LINK: unsupported FOLDEQ profile".into()
         );
@@ -495,7 +464,7 @@ let fold=flashprove_iop::shapes::FoldeqShape {
 let weights=flashprove_iop::foldeq
     ::weights(&fold,&gamma);
 
-if weights.len()!=256 {
+if weights.len()!=1usize.checked_shl(table.v).ok_or("LINK: weight dimension overflow")? {
         return Err(
             "LINK: incorrect weight geometry".into()
         );
@@ -532,7 +501,8 @@ if first_root!=anchor.root()
     );
 }
 
-let mut targets=Vec::with_capacity(104);
+let expected=usize::try_from(sized.columns.first+sized.columns.further+2).map_err(|_|"LINK: target count overflow")?;
+let mut targets=Vec::with_capacity(expected);
 
 for rec in [&first_record,&further_record] {
     targets.push(
@@ -552,7 +522,7 @@ println!(
     {
         if !opening.stored
             ||opening.width!=weights.len()
-            ||opening.draw_list.len()!=51
+            ||opening.draw_list.len()!=if side==0 {sized.columns.first as usize} else {sized.columns.further as usize}
         {
             return Err(
                 "LINK: invalid stored column geometry".into()
@@ -596,17 +566,17 @@ let column=opening.columns
         );
     }
 
-    if targets.len()!=104 {
+    if targets.len()!=expected {
         return Err(
             "LINK: incomplete FOLDEQ target inventory".into()
         );
     }
 
-    println!("LINK_FOLD_WEIGHTS=256");
+    println!("LINK_FOLD_WEIGHTS={}",weights.len());
     println!("LINK_FOLD_WEIGHT_SUM=PASS");
     println!("LINK_RECORD_TARGETS_DERIVED=2/2");
-    println!("LINK_COLUMN_TARGETS_DERIVED=102/102");
-    println!("LINK_FOLDEQ_TARGETS_DERIVED=104/104");
+    println!("LINK_COLUMN_TARGETS_DERIVED={0}/{0}",expected-2);
+    println!("LINK_FOLDEQ_TARGETS_DERIVED={0}/{0}",expected);
 
     Ok(targets)
 }
@@ -619,26 +589,22 @@ pub fn joint_relations(
     scales:&[u8],
 )->Result<Vec<flashprove_iop::relation::Row>,String> {
 
-    use flashprove_field::Ext3 as E;
+    let chain=replay_link(anchor,leaf_bytes,policy,layout,scales)?;
+    let sized=crate::native_link_sizing::derive_joint(policy)?;
+    joint_relations_from_chain(anchor,leaf_bytes,policy,layout,scales,&chain,&sized)
+}
 
+fn joint_relations_from_chain(
+    anchor:&TestedTable, leaf_bytes:&[u8], policy:&[u8], layout:&[u8], scales:&[u8],
+    chain:&crate::ChainWalk, sized:&crate::native_link_sizing::LinkSized,
+)->Result<Vec<flashprove_iop::relation::Row>,String> {
+    use flashprove_field::Ext3 as E;
     use flashprove_iop::{
-        foldeq,
-        relation::{Row,RowKind,Part,VectorLay},
-        shapes::{FoldeqShape,OracleShape},
-        send::SampleSeed,
+        foldeq, relation::{Row,RowKind,Part,VectorLay},
+        shapes::{FoldeqShape,OracleShape}, send::SampleSeed,
         tensor::{Tensor,tensor_below},
     };
-
-    let public=bind(
-        anchor,leaf_bytes,policy,layout,scales
-    )?;
-
-    let chain=replay_link(
-        anchor,leaf_bytes,policy,layout,scales
-    )?;
-
-    let sized=crate::native_link_sizing
-        ::derive_joint(policy)?;
+    let public=bind(anchor,leaf_bytes,policy,layout,scales)?;
 
     let table=public_shape(policy)?;
 
@@ -810,7 +776,8 @@ pub fn joint_relations(
         }
     }
 
-    if rows.len()!=104 {
+    let expected=usize::try_from(sized.columns.first+sized.columns.further+2).map_err(|_|"LINK: relation count overflow")?;
+    if rows.len()!=expected {
         return Err(
             "LINK: incomplete FOLDEQ relations".into()
         );
@@ -864,16 +831,16 @@ pub fn joint_relations(
 
     rows.push(equality);
 
-    if rows.len()!=105 {
+    if rows.len()!=expected+1 {
         return Err(
             "LINK: incorrect relation count".into()
         );
     }
 
     println!("LINK_RECORD_ROWS=2");
-    println!("LINK_GENERATOR_ROWS=102");
+    println!("LINK_GENERATOR_ROWS={}",expected-2);
     println!("LINK_EQUALITY_ROWS=1");
-    println!("LINK_EXPLICIT_ROWS=105");
+    println!("LINK_EXPLICIT_ROWS={}",expected+1);
 
     // SEND rows are admitted separately through
     // PscSession, in begin_run() order.
@@ -890,6 +857,8 @@ pub struct LinkBatLive {
     pub book:flashprove_iop::book::TreeBook,
     pub chain:crate::ChainWalk,
     pub stages:Vec<flashprove_iop::shapes::IoppStage>,
+    queries:Vec<u64>,
+    samples:u64,
     pub group:u32,
     pub fresh:u32,
     pub row:flashprove_iop::relation::GroupRow,
@@ -918,12 +887,8 @@ pub fn admit_joint_bat(
         anchor,proof,policy,layout,scales
     )?;
 
-    let explicit=joint_relations(
-        anchor,proof,policy,layout,scales
-    )?;
-
-    let sized=crate::native_link_sizing
-        ::derive_joint(policy)?;
+    let sized=crate::native_link_sizing::derive_joint(policy)?;
+    let explicit=joint_relations_from_chain(anchor,proof,policy,layout,scales,&chain,&sized)?;
 
     let initial=sized.stages[0];
 
@@ -980,7 +945,9 @@ pub fn admit_joint_bat(
         &sized.codes,&shapes
     );
 
-    if bits!=20 ||count!=1 {
+    let expected_bits=sized.codes.base[initial.code as usize].log_ell()
+        +crate::native_wf_geometry::ceil_log2(sized.folded_rows)?;
+    if bits!=expected_bits ||u64::from(count)!=sized.columns.samples {
         return Err(
             "LINK: unexpected SEND geometry".into()
         );
@@ -1037,7 +1004,8 @@ pub fn admit_joint_bat(
     st.join(group,ids[0],false)?;
     st.join(group,ids[1],false)?;
 
-    if explicit.len()!=105 {
+    let expected_rows=usize::try_from(sized.columns.batched_rows).map_err(|_|"LINK: row count overflow")?;
+    if explicit.len()+2*count as usize!=expected_rows {
         return Err(
             "LINK: incomplete explicit rows".into()
         );
@@ -1085,11 +1053,8 @@ pub fn admit_joint_bat(
         );
     }
 
-    if input.rows.len()!=107 {
-        return Err(format!(
-            "LINK: expected 107 rows, received {}",
-            input.rows.len()
-        ));
+    if input.rows.len()!=expected_rows {
+        return Err(format!("LINK: expected {expected_rows} rows, received {}",input.rows.len()));
     }
 
     if input.rows[..3].iter()
@@ -1120,7 +1085,7 @@ pub fn admit_joint_bat(
 
     println!("LINK_BAT_PLAIN_ROWS=3");
     println!("LINK_BAT_SAMPLE_ROWS=2");
-    println!("LINK_BAT_GENERATOR_ROWS=102");
+    println!("LINK_BAT_GENERATOR_ROWS={}",expected_rows-5);
 
     let group_layout=input.layout.clone();
 
@@ -1153,7 +1118,7 @@ pub fn admit_joint_bat(
     println!("LINK_JOINT_MEMBERS=2");
     println!("LINK_JOINT_K={}",group_layout.k);
     println!("LINK_JOINT_H={}",group_layout.h);
-    println!("LINK_JOINT_RELATIONS=107/107");
+    println!("LINK_JOINT_RELATIONS={0}/{0}",expected_rows);
     println!("LINK_JOINT_RELATION_ORDER=PASS");
 
     println!(
@@ -1174,6 +1139,8 @@ pub fn admit_joint_bat(
         book,
         chain,
         stages:sized.stages,
+        queries:sized.test.queries,
+        samples:sized.columns.samples,
         group,
         fresh:ids[2],
         row,
@@ -1188,9 +1155,9 @@ pub fn finish_link_iopp(live:LinkBatLive, proof:&[u8])->Result<(),String> {
     use flashprove_iop::book::{TreeBook,OracleNotice};
     use flashprove_iop::relation::Statement;
     use flashprove_iop::shapes::OracleShape;
-    let LinkBatLive{session:mut st,mut book,chain,stages,group:_,mut fresh,mut row,mut layout}=live;
+    let LinkBatLive{session:mut st,mut book,chain,stages,queries,samples,group:_,mut fresh,mut row,mut layout}=live;
     let codes=st.codes().clone();
-    if stages.len()!=3 || chain.rounds.len()!=24 || chain.end!=proof.len() {return Err("LINK IOPP: boundary".into());}
+    if stages.len()<2 || stages.len()!=queries.len() || samples!=1 || chain.end!=proof.len() {return Err("LINK IOPP: boundary".into());}
     let msg=|r:u64,name:&str|->Result<&[u8],String>{
         let m=chain.rounds.get((r-1) as usize).ok_or("missing round")?;
         if m.name!=name {return Err(format!("round {r}: expected {name}, got {}",m.name));}
@@ -1220,7 +1187,7 @@ pub fn finish_link_iopp(live:LinkBatLive, proof:&[u8])->Result<(),String> {
     };
     let mut eps_round=7_u64;
     let mut consumed=Vec::new();
-    for i in 0..2 {
+    for i in 0..stages.len()-1 {
         let si=stages[i]; let next=stages[i+1];
         if layout.k!=si.k || layout.h!=si.h || layout.kept.iter().any(|&v|v) {return Err("FOLD geometry".into());}
         let fs=fold::FoldShape{code:si.code,mask_code:si.mask_code,layout:layout.clone()};
@@ -1242,7 +1209,7 @@ pub fn finish_link_iopp(live:LinkBatLive, proof:&[u8])->Result<(),String> {
         let seed=eps_round+si.k as u64+1; let cr=seed+1;
         let to=st.new_group("LINK switch",next.code,next.mask_code)?;
         let target=cs::switch_target_stage(next.code,next.mask_code,next.k,next.h,1);
-        let rider=if i==1 {OracleShape{code:Some(next.code),main_rows:1,main_deg:3,mask_rows:1,mask_code:Some(next.mask_code),answers:0}} else {OracleShape{code:None,main_rows:0,main_deg:1,mask_rows:1_u64<<next.h,mask_code:Some(next.mask_code),answers:0}};
+        let rider=if i+2==stages.len() {OracleShape{code:Some(next.code),main_rows:1,main_deg:3,mask_rows:1,mask_code:Some(next.mask_code),answers:0}} else {OracleShape{code:None,main_rows:0,main_deg:1,mask_rows:1_u64<<next.h,mask_code:Some(next.mask_code),answers:0}};
         let shapes=[target.shape,rider];
         let notices:Vec<_>=shapes.iter().map(|&shape|OracleNotice{shape,leaf_class:0}).collect();
         let ids=book.enter(&mut st,&notices)?;
@@ -1260,7 +1227,7 @@ pub fn finish_link_iopp(live:LinkBatLive, proof:&[u8])->Result<(),String> {
         let l=&single.layout;
         let tree=book.place(l.members[0]).ok_or("missing old tree")?.tree;
         let draws=opened(cr,tree)?.draw_list.clone();
-        if draws.len()!=[97,66][i] {return Err("CS query inventory".into());}
+        if draws.len() as u64!=queries[i] {return Err("CS query inventory".into());}
         let mut ys=Vec::new();
         for k in 0..draws.len(){
             let mut main=vec![E::ZERO;1<<l.k]; let mut mask=vec![E::ZERO;1<<l.h];
@@ -1276,17 +1243,19 @@ pub fn finish_link_iopp(live:LinkBatLive, proof:&[u8])->Result<(),String> {
         }
         for r in cs::switch_rows(&st,&single,&target,ids[0],&draws,&ys)? {st.add_row(to,r)?;}
         let input=st.begin_run(to)?;
-        if input.rows.len()!=[293,200][i]{return Err(format!("CS row count {}",input.rows.len()));}
+        let expected=1+samples as usize+draws.len()*(1+single.masks as usize);
+        if input.rows.len()!=expected{return Err(format!("CS row count {} expected {expected}",input.rows.len()));}
         layout=input.layout.clone(); row=bat::combine(&st,to,input,draw(cr)?);
         fresh=ids[1]; eps_round=cr+1;
         println!("LINK_CS stage={i} queries={} status=PASS",draws.len());
     }
-    if eps_round!=23 || layout.k!=1 || layout.h!=0 || layout.members.len()!=1 || !row.kept.is_empty(){return Err("BASE geometry".into());}
-    let sl=stages[2]; let code=codes.base[sl.code as usize];let zk=codes.mask[sl.mask_code as usize];
+    if eps_round+1!=chain.rounds.len() as u64 || layout.k!=1 || layout.h!=0 || layout.members.len()!=1 || !row.kept.is_empty(){return Err("BASE geometry".into());}
+    let sl=*stages.last().ok_or("missing BASE stage")?; let code=codes.base[sl.code as usize];let zk=codes.mask[sl.mask_code as usize];
     st.spend_as_mask(fresh)?; consumed.push(fresh);
-    let ts=claims::elements(msg(23,"BASE lambda")?)?; if ts.len()!=1{return Err("BASE target payload".into());}
-    let lambda=draw(23)?;
-    let words=claims::elements(msg(24,"BASE")?)?;
+    let ts=claims::elements(msg(eps_round,"BASE lambda")?)?; if ts.len()!=1{return Err("BASE target payload".into());}
+    let lambda=draw(eps_round)?;
+    let base_round=eps_round+1;
+    let words=claims::elements(msg(base_round,"BASE")?)?;
     let le=code.ell as usize;let lz=zk.ell as usize;let re=code.r as usize;
     if words.len()!=le+lz+re+zk.r as usize || row.d.len()!=lz{return Err("BASE lengths".into());}
     let m0=&words[..le];let m1=&words[le..le+lz];let r0=&words[le+lz..le+lz+re];let r1=&words[le+lz+re..];
@@ -1303,16 +1272,16 @@ pub fn finish_link_iopp(live:LinkBatLive, proof:&[u8])->Result<(),String> {
     };
     let gid=layout.members[0];let tree=book.place(gid).ok_or("BASE missing placement")?.tree;
     if book.place(fresh).map(|p|p.tree)!=Some(tree){return Err("BASE rider provenance".into());}
-    let rec=opened(24,tree)?;if rec.draw_list.len()!=66{return Err("BASE query count".into());}
+    let rec=opened(base_round,tree)?;if rec.draw_list.len() as u64!=*queries.last().ok_or("missing BASE query budget")? {return Err("BASE query count".into());}
     for (k,&x) in rec.draw_list.iter().enumerate(){
-        let (gm,gz)=rows_at(&st,&book,24,k,gid)?;let (sm,sz)=rows_at(&st,&book,24,k,fresh)?;
+        let (gm,gz)=rows_at(&st,&book,base_round,k,gid)?;let (sm,sz)=rows_at(&st,&book,base_round,k,fresh)?;
         if [gm.len(),gz.len(),sm.len(),sz.len()]!=[1,1,1,1]{return Err("BASE symbol geometry".into());}
         if encode(&code,x,m0,r0)!=sm[0]+lambda*gm[0] || encode(&zk,x&((1_u64<<zk.log_n)-1),m1,r1)!=sz[0]+lambda*gz[0]{return Err(format!("BASE encoding mismatch at {k}"));}
     }
-    if consumed!=[2,4,6]{return Err("mask inventory".into());}
+    if consumed.len()!=stages.len() || consumed.iter().copied().ne((0..stages.len()).map(|i|2+2*i as u32)){return Err("mask inventory".into());}
     st.require_all_tested()?;
-    println!("LINK_BASE_ENCODINGS=132/132");
-    println!("LINK_MASKS_SPENT=3/3");
+    println!("LINK_BASE_ENCODINGS={0}/{0}",2*rec.draw_list.len());
+    println!("LINK_MASKS_SPENT={0}/{0}",consumed.len());
     println!("LINK_ALGEBRAIC_DISCHARGE=PASS");
     Ok(())
 }

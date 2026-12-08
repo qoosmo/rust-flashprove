@@ -90,6 +90,7 @@ fn floor_exact(
     Ok(lo)
 }
 
+#[cfg(test)]
 fn ceil_exact(
     x: I,
     what: &str,
@@ -222,6 +223,21 @@ fn johnson_count(
         .add(big_m.div(root)?)
 }
 
+// For fixed nonnegative delta and rate, the count is increasing in m:
+// each term of the numerator and the final M/sqrt(rate) is increasing.
+// The hull is valid for every integer m between these endpoints.
+fn johnson_count_enclosure(
+    word: Word, delta: I, m_lo: u64, m_hi: u64,
+) -> Result<I, String> {
+    if m_lo > m_hi || m_lo < 3 {
+        return Err("invalid Johnson slack enclosure".into());
+    }
+    let lo = johnson_count(word, delta, m_lo)?;
+    if m_lo == m_hi { return Ok(lo); }
+    let hi = johnson_count(word, delta, m_hi)?;
+    I::new(lo.lower(), hi.upper())
+}
+
 pub fn johnson(
     word: Word,
     m: u64,
@@ -336,11 +352,23 @@ pub fn at_distance(
     let eta =
         agree.sub(root)?;
 
-    let m =
-        ceil_exact(
-            root.div(eta)?,
-            "Johnson slack",
-        )?.max(3);
+    // Upstream codes.h::at_distance uses q.hi.ceil(). A binary64
+    // interval can straddle an integer even when the true quotient is
+    // exactly integral. Do not select the lower m or discard the upper
+    // error bound. Enclose both counts instead; downstream decisions
+    // still use the safe end of the resulting interval.
+    let q = root.div(eta)?;
+    let (m_lo, m_hi) = q.ceil_bounds()?;
+    let m_lo = m_lo.max(3);
+    let m_hi = m_hi.max(3);
+    if m_hi - m_lo > 1 {
+        return Err(format!("Johnson slack: unresolved ceil [{m_lo},{m_hi}]"));
+    }
+    if m_lo != m_hi {
+        println!("JOHNSON_SLACK_ENCLOSED n={} k={} m_lo={} m_hi={}",
+            word.n, word.k, m_lo, m_hi);
+    }
+    let count = johnson_count_enclosure(word, delta, m_lo, m_hi)?;
 
     let twice_errors =
         u(2)?.mul(errors)?;
@@ -376,9 +404,7 @@ pub fn at_distance(
         agree,
         delta,
 
-        count: johnson_count(
-            word,delta,m,
-        )?,
+        count,
 
         list,
 
@@ -988,6 +1014,34 @@ mod tests {
             ceil_exact(a,"test").is_err()
         );
 
+    }
+
+    #[test]
+    fn johnson_slack_boundary_count_encloses_both_candidates() {
+        let w = Word { n: 4096, k: 1024 };
+        let a = johnson(w, 348).unwrap();
+        let root = rho(w).unwrap().sqrt().unwrap();
+        let q = root.div(a.agree.sub(root).unwrap()).unwrap();
+        assert_eq!(q.ceil_bounds().unwrap(), (348, 349));
+        let result = at_distance(w, a.agree).unwrap();
+        assert_eq!(result.source, Source::Johnson);
+        let lower = johnson_count(w, result.delta, 348).unwrap();
+        let upper = johnson_count(w, result.delta, 349).unwrap();
+        assert!(result.count.lower() <= lower.lower());
+        assert!(result.count.upper() >= upper.upper());
+        // A target between the two counts cannot become a proved bound.
+        let target = I::exact((lower.upper() + upper.lower()) / 2.0).unwrap();
+        assert_eq!(result.count.le(target), Decision::Undetermined);
+    }
+
+    #[test]
+    fn johnson_count_enclosure_preserves_unambiguous_case() {
+        let w = Word { n: 4096, k: 1024 };
+        let d = I::exact(0.4).unwrap();
+        let a = johnson_count(w, d, 348).unwrap();
+        assert_eq!(johnson_count_enclosure(w, d, 348, 348).unwrap(), a);
+        assert!(johnson_count_enclosure(w, d, 349, 348).is_err());
+        assert!(johnson_count_enclosure(w, d, 2, 3).is_err());
     }
 
     #[test]

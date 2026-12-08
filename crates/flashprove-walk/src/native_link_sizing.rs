@@ -313,63 +313,28 @@ pub fn derive_joint(
             .ok_or("LINK: code size overflow".to_string())
     };
 
-    // This checkpoint is restricted to the
-    // accepted H821 profile.
-    //
-    // General profile packing remains a
-    // separate obligation.
-
-    if logs!=[17,15,13,6]
-        ||table.v!=8
-        ||table.code.ell!=524288
-        ||columns.samples!=1
-        ||columns.answers!=1
+    // The same LINK equations apply to the full-size geometry.
+    // Retain the independently verified one-answer profile and bounded table width.
+    if table.v > 16 || columns.samples != 1 || columns.answers != 1
+        || logs[0] > 32 || logs[2] > 32 || logs[1] >= logs[0] || logs[3] >= logs[2]
     {
-        return Err(
-            "LINK: unsupported table geometry".into()
-        );
+        return Err("LINK: unsupported table geometry".into());
     }
 
     let ell=pow(logs[1])?;
     let ell_zk=pow(logs[3])?;
 
-    // The physical folded-row packing must
-    // be checked against the upstream shape.
-    // For the supported profile: 16 rows.
-
-
-
-// Source: FoldeqShape::tail_first(),
-// FoldeqShape::entries(), lin_rows_of().
-//
-// The equality cut excludes the table pads,
-// but the folded oracle carries the complete
-// message AND the aligned random tail.
-
-let step=table.code.r.max(1)
-    .checked_next_power_of_two()
-    .ok_or("LINK: tail alignment overflow")?;
-
-let tail_first=table.code.ell
-    .checked_add(step-1)
-    .ok_or("LINK: tail offset overflow")?
-    /step*step;
-
-let folded_entries=tail_first
-    .checked_add(table.code.r)
-    .ok_or("LINK: folded entries overflow")?;
-
-let entries=folded_entries
-    .checked_add(columns.samples)
-    .ok_or("LINK: sample pad overflow")?;
+    // Reuse the canonical FOLDEQ alignment calculation.
+    let geometry = crate::native_lin_geometry::TableGeometry::from_policy(policy)?;
+    let folded_entries = geometry.folded_entries()?;
+    let entries = folded_entries.checked_add(columns.samples)
+        .ok_or("LINK: sample pad overflow")?;
 
 let folded_rows=entries
     .checked_add(ell-1)
     .ok_or("LINK: folded packing overflow")?
     /ell;
 
-println!("LINK_TAIL_ALIGNMENT={step}");
-println!("LINK_TAIL_FIRST={tail_first}");
 println!("LINK_FOLDED_ENTRIES={folded_entries}");
 println!("LINK_ENTRIES_WITH_SAMPLE_PAD={entries}");
 println!("LINK_FOLDED_ROWS_DERIVED={folded_rows}");
@@ -561,7 +526,7 @@ let k=1+crate::native_wf_geometry
         &choices,
     )?;
 
-    if test.stages.len()!=3 {
+    if test.stages.len()<2 || test.stages.len()>16 {
         return Err(
             "LINK: unexpected stage count".into()
         );
