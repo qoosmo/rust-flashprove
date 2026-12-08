@@ -1,0 +1,86 @@
+{
+  "upstream": {
+    "repository": "anthropics/FlashProve",
+    "commit": "9e2bdd8ff5bf9c62f18263d7dac189b0400b260c",
+    "tree": "9e2bdd8ff5bf9c62f18263d7dac189b0400b260c",
+    "all_blobs": 30873
+  },
+  "rust": {
+    "repository": "qoosmo/rust-flashprove",
+    "commit": "2d676e84ece4379e23e67a10206bd9df138b9942",
+    "tree": "2d676e84ece4379e23e67a10206bd9df138b9942",
+    "all_blobs": 272
+  },
+  "atlas": {
+    "repository": "qoosmo/proof-atlas",
+    "commit": "5f480d9f0ff514e31f6bb574abb0e9fc67152cd8",
+    "regions": 1609,
+    "edges": 788,
+    "inventory_paths": 997,
+    "blob_mismatches": 0
+  },
+  "ledger": {
+    "selected_paths": 1111,
+    "core_non_test_sources": 427,
+    "core_by_root": {
+      "blocks": 104,
+      "prover": 293,
+      "verifier": 29,
+      "weight_sums": 1
+    },
+    "rust_reuse_paths": 234,
+    "file_candidate_mappings": 91,
+    "dispositions": {
+      "PORT_OR_ADAPT": 90,
+      "KEEP_REFERENCE_OR_ADAPT": 162,
+      "REUSE_REVIEW": 21,
+      "GPU_BACKEND_OPEN": 29,
+      "PORT_TEST_OR_KEEP_ORACLE": 428,
+      "PARTIAL_REUSE": 105,
+      "PRIVATE_GENERATION_OPEN": 12,
+      "GENERATION_OPEN": 222,
+      "PORT_TEST_OR_GENERATOR": 8,
+      "FIXTURE_PATH_VALIDATED_ONLY": 34
+    },
+    "all_root_counts": {
+      ".clang-format": 1,
+      ".gitignore": 1,
+      "AGENTS.md": 1,
+      "LICENSE": 1,
+      "NOTICE": 1,
+      "PUBLISHED-WORKS.md": 1,
+      "README.md": 1,
+      "SECURITY.md": 1,
+      "SUITE.md": 1,
+      "THIRD_PARTY.md": 1,
+      "VERSION": 1,
+      "blocks": 275,
+      "docs": 39,
+      "driver": 5,
+      "examples": 86,
+      "guide": 9,
+      "integrations": 108,
+      "lean": 29654,
+      "licenses": 47,
+      "paper": 2,
+      "prover": 440,
+      "requirements.in": 1,
+      "requirements.txt": 1,
+      "run_suite.py": 1,
+      "run_suite_test.py": 1,
+      "scales": 17,
+      "tests": 21,
+      "tools": 38,
+      "toy": 3,
+      "verifier": 104,
+      "weight_sums": 10
+    }
+  },
+  "validation": {
+    "trees_complete": true,
+    "all_rust_candidate_paths_exist": true,
+    "atlas_inventory_matches_upstream": true,
+    "operation_level_coverage_complete": false,
+    "overall_migration_percentage": null
+  }
+}

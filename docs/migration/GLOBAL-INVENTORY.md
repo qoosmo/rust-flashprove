@@ -1,0 +1,143 @@
+# MIG-00 — Global migration and reuse inventory
+
+## Scope and evidence
+
+Target: replace the original executable functionality of FlashProve 0.16.0 with Rust-controlled implementations of commitment generation, inference proving, verification, CPU/GPU execution and application-facing tooling. Lean is retained as the original mathematical reference rather than rewritten. CUDA/BLAS vendor dependencies must be explicit; strict Rust-only kernels versus Rust-controlled CUDA is an unresolved implementation decision. Python tooling is inventoried for retain/adapt/port rather than silently omitted. New formal proofs and optimization beyond functional parity are separate programs.
+
+- [Pinned upstream](https://github.com/anthropics/FlashProve/tree/9e2bdd8ff5bf9c62f18263d7dac189b0400b260c): `9e2bdd8ff5bf9c62f18263d7dac189b0400b260c`.
+- [Rust baseline](https://github.com/qoosmo/rust-flashprove/tree/2d676e84ece4379e23e67a10206bd9df138b9942): `2d676e84ece4379e23e67a10206bd9df138b9942`; tested implementation 913eb40.
+- [Existing Proof Atlas](https://github.com/qoosmo/proof-atlas/tree/5f480d9f0ff514e31f6bb574abb0e9fc67152cd8/cases/flashprove): `5f480d9f0ff514e31f6bb574abb0e9fc67152cd8`; same upstream revision; 1609 mapped regions, 788 edges. All 997 inventory blob hashes matched upstream. Static map is not proof of exhaustive reachability.
+- Selected upstream ledger: 1111 paths, including all 427 non-test C/C++/CUDA source files in blocks, prover, verifier and weight_sums. Rust reuse ledger: 234 source, script and workflow paths. 91 file-specific candidate mappings; other candidates are group-level search hints, not validated symbol equivalence.
+- Both recursive Git trees returned non-truncated. All referenced Rust paths exist. No new Rust build or test was run for this documentation-only inventory.
+- File coverage is not implementation coverage. No defensible completion percentage yet; previous 30–35% estimate was not measured. A percentage requires operation-level gates and an agreed denominator.
+
+## Recovered work: preserve and reuse
+
+Clean [D9-C6.26 settlement](https://github.com/qoosmo/rust-flashprove/blob/2d676e84ece4379e23e67a10206bd9df138b9942/docs/D9-C6.26-MIGRATION-SETTLEMENT.md): 799 workspace tests, native KEY/LINK/REQ for one H821 fixture, all three native parameter serializations (905,477 bytes), initial statement and 35 opening schedule entries exact, 8 inference and 24 global negative cases, 20.708 s full global verify. These are observations from the recorded clean fixture run, not proof of general equivalence. Preserve that baseline.
+
+| Existing module | Reuse contract |
+|---|---|
+| flashprove-field | Fp/Ext3 and canonical bytes; do not assume GPU transforms. |
+| flashprove-transcript | H821 hashes, first-query records, transcript and public challenges; not private coin generation. |
+| flashprove-merkle | leaf_digest, vertex, position list, opening verification and parsing; tree building and opening writing must be assessed separately. |
+| flashprove-iop | Codes, tensors, MLE, Statement, TreeBook, SEND/BAT/FOLD/CS/FOLDEQ/PSC/LIN, lookup and range relations. Reuse mathematical operators; verifier reductions are not prover message generation. |
+| flashprove-walk | Native sizing, code inventory, shapes, parameter/statement/schedule construction, KEY/LINK/REQ and global authorization. Reuse canonical constructors where generation semantics match. |
+| native_global_verify.rs | Actual global API, validated on reference fixture. |
+| flashprove-verifier and flashprove-cli | Both still fail closed at public verify command. Wire actual global API; do not create another verifier. |
+| scripts and CI | Keep existing differential harnesses, byte comparators, mutation tests, source instrumentation and clean baseline. |
+| Proof Atlas | Reuse canonical map, source inventory, commitment and online prover maps, encoding, coins and GPU maps. Retrieve existing region IDs and exact source before coding; do not redo static atlas. |
+
+## Major gates, in dependency order
+
+| Gate | Implementation | Acceptance requirement |
+|---|---|---|
+| MIG-01 | Finish verifier, CLI and all configurations | Wire actual global API, preserve independent model authorization, test accepted-proof, accepted-proof-clipped-gap, full-size, full-size-clipped-gap, protocol-toy-false-files and rejected-proofs; exact/clipped-gap semantics and matched C++ verdicts. Resolve prior independent H/U3/ZZ mismatch (not shown closed). |
+| MIG-02 | Shared CPU prover engine and private randomness | Reuse field, code geometry, hash, tensor, shapes, TreeBook, native sizing. Implement missing encode/commit/open, sumcheck message generation, private coins/masks and writers. Independent C++ CPU/toy known answers; not copied proof bytes. |
+| MIG-03 | cp_commit native | Reuse configuration/layout/KEY/LINK plans and verifier. Load and check weights, encode/mask tables, create anchor and leaves, emit KEY/LINK proofs and published ID. Both C++ and Rust accept newly generated commitment. |
+| MIG-04 | cp_prove native | Reuse plans, shapes, public relations and CPU engine. Generate forward values/witnesses, masked PSC, lookup/range/IOPP/LIN, weight openings and proof bytes. Both C++ and Rust accept freshly produced proofs across supported requests and model configurations. |
+| MIG-05 | GPU backend and full-size parity | CPU reference differential; device encode/evaluate/fold/tree, field, GEMM, attention, weight streaming, memory/stream/event lifetimes. End-to-end validation on NVIDIA H100-compatible environment. Mac alone cannot validate CUDA. |
+| MIG-06 | Full integration and settlement | Commit/prove/verify CLI, serving, file lifecycle, batching, calibration and weight sums, original suite and full interoperability. No unresolved in-scope operations. |
+
+MIG-01 and MIG-02 can be worked in parallel while keeping the baseline. MIG-03 and MIG-04 depend on shared generation engine. MIG-05 can begin independently but cannot close without hardware. GPU backend choice does not excuse missing protocol logic.
+
+## Source packages
+
+| ID | Source prefix | Role | Provisional disposition |
+|---|---|---|---|
+| B01 | `blocks/field/` | Field and MLE arithmetic | REUSE_REVIEW |
+| B02 | `blocks/code/` | Code geometry, cosets and encoding | PARTIAL_REUSE |
+| B03 | `blocks/hash/` | Domain hashes and work | REUSE_REVIEW |
+| B04 | `blocks/chain/` | Transcript and session | REUSE_REVIEW |
+| B05 | `blocks/tree/` | Merkle trees and openings | PARTIAL_REUSE |
+| B06 | `blocks/coins/` | Private coins and masks | PRIVATE_GENERATION_OPEN |
+| B07 | `blocks/engine/` | CPU proving engine | GENERATION_OPEN |
+| B08 | `blocks/iop/` | Shared protocol algebra | PARTIAL_REUSE |
+| B09 | `blocks/frame/` | Protocol frames and construction | PARTIAL_REUSE |
+| B10 | `blocks/numbers/` | Code allocation and security sizing | REUSE_REVIEW |
+| B11 | `blocks/toy/` | CPU toy proof generation and tests | PORT_TEST_OR_GENERATOR |
+| V01 | `verifier/src/` | Model verifier and acceptance | FIXTURE_PATH_VALIDATED_ONLY |
+| C01 | `prover/weights_commitment/` | GGUF, integer conversion and range checks | GENERATION_OPEN |
+| C02 | `prover/hash_commitment/` | Committer, anchor and leaf, masks and weight opening | GENERATION_OPEN |
+| P01 | `prover/prover/` | Forward pass, witnesses, batching, service | GENERATION_OPEN |
+| P02 | `prover/attn/` | Attention forward and proof emission | GENERATION_OPEN |
+| P03 | `prover/head/` | Head normalization, logits and proof emission | GENERATION_OPEN |
+| P04 | `prover/hiding/` | Private masks, sumcheck and lookup generation | GENERATION_OPEN |
+| P05 | `prover/weights_blocks/` | Quantized storage, decoding and weight evaluation | GENERATION_OPEN |
+| P06 | `prover/common/` | Shared host/GPU utilities and key lifecycle | PARTIAL_REUSE |
+| P07 | `prover/second_writing/` | Independent private random streams | PRIVATE_GENERATION_OPEN |
+| P08 | `prover/longrow/` | Long-row coin reference | PRIVATE_GENERATION_OPEN |
+| G01 | `prover/engine/` | GPU engine, memory, encoding, folds and trees | GPU_BACKEND_OPEN |
+| G02 | `prover/field/` | GPU field and transforms | GPU_BACKEND_OPEN |
+| A01 | `weight_sums/` | Weight statistics | PORT_OR_ADAPT |
+| A02 | `driver/` | Service driver | PORT_OR_ADAPT |
+| A03 | `integrations/` | Middleware and vLLM | PORT_OR_ADAPT |
+| A04 | `scales/` | Calibration and policy tables | PORT_OR_ADAPT |
+| A05 | `tools/` | Auditors, parser and Lean adapters | PORT_OR_ADAPT |
+| A06 | `examples/` | Reference fixtures and end-to-end routes | KEEP_REFERENCE_OR_ADAPT |
+| A07 | `tests/` | Upstream tests and oracles | PORT_TEST_OR_KEEP_ORACLE |
+| A08 | `toy/` | Toy models and masks | PORT_TEST_OR_KEEP_ORACLE |
+
+A00 is ancillary build/suite/support. Every file has one primary package; shared use by multiple executables is expected. FILE_CANDIDATE means a specific module to inspect, not a port-complete claim. GROUP_CANDIDATE is only a reuse search hint. GENERATION_OPEN means no validated generation path demonstrated, not that zero code can be reused.
+
+## No-double-work execution contract
+
+1. Use the atlas region IDs in the upstream ledger and the pinned Atlas source to recover prior mappings, guards, and dependency edges. Resolve missing compile reachability with original build variants.
+2. Inspect candidate Rust functions and tests. At symbol level record REUSE_UNCHANGED, ADAPT, IMPLEMENT_MISSING, RETAIN_DEPENDENCY, NOT_APPLICABLE or UNRESOLVED. One source file can contain both existing verifier logic and missing prover logic.
+3. Preserve existing native constructors; separate public challenge reconstruction from secret randomness and witness generation. Never reimplement a validated operation merely to place it in a new crate.
+4. Implement one consolidated major gate; local tests for changed functions, independent differential tests and global regression at gate closure. Record actual commit, test, supported domain and remaining limitations.
+5. Final migration closure requires all in-scope operations resolved and workflows passing. Do not mark proof soundness, formal equivalence, side-channel safety or performance parity from fixture evidence.
+
+## Interoperability
+
+| Generator | Original C++ verifier | Rust verifier |
+|---|---|---|
+| Original C++/CUDA | Reference | One H821 positive fixture and Rust rejection tests; broader parity open |
+| Rust CPU | Open | Open |
+| Rust GPU | Open | Open |
+
+## Whole upstream tree by root
+
+| Root | Blob count | Treatment |
+|---|---:|---|
+| `.clang-format` | 1 | Repository, build, license or ancillary asset |
+| `.gitignore` | 1 | Repository, build, license or ancillary asset |
+| `AGENTS.md` | 1 | Repository, build, license or ancillary asset |
+| `LICENSE` | 1 | Repository, build, license or ancillary asset |
+| `NOTICE` | 1 | Repository, build, license or ancillary asset |
+| `PUBLISHED-WORKS.md` | 1 | Repository, build, license or ancillary asset |
+| `README.md` | 1 | Repository, build, license or ancillary asset |
+| `SECURITY.md` | 1 | Repository, build, license or ancillary asset |
+| `SUITE.md` | 1 | Repository, build, license or ancillary asset |
+| `THIRD_PARTY.md` | 1 | Repository, build, license or ancillary asset |
+| `VERSION` | 1 | Repository, build, license or ancillary asset |
+| `blocks` | 275 | Ledger tracked |
+| `docs` | 39 | Retain reference |
+| `driver` | 5 | Ledger tracked |
+| `examples` | 86 | Ledger tracked |
+| `guide` | 9 | Retain reference |
+| `integrations` | 108 | Ledger tracked |
+| `lean` | 29654 | Retain pinned Lean formal reference |
+| `licenses` | 47 | Retain reference |
+| `paper` | 2 | Retain reference |
+| `prover` | 440 | Ledger tracked |
+| `requirements.in` | 1 | Repository, build, license or ancillary asset |
+| `requirements.txt` | 1 | Repository, build, license or ancillary asset |
+| `run_suite.py` | 1 | Repository, build, license or ancillary asset |
+| `run_suite_test.py` | 1 | Repository, build, license or ancillary asset |
+| `scales` | 17 | Ledger tracked |
+| `tests` | 21 | Ledger tracked |
+| `tools` | 38 | Ledger tracked |
+| `toy` | 3 | Ledger tracked |
+| `verifier` | 104 | Ledger tracked |
+| `weight_sums` | 10 | Ledger tracked |
+
+Core source counts: blocks=104, prover=293, verifier=29, weight_sums=1. These are file counts, not a completion percentage.
+
+## Artifacts and next operation
+
+- [UPSTREAM-LEDGER.tsv](UPSTREAM-LEDGER.tsv): source hashes, atlas region IDs, work packages, provisional dispositions, candidate Rust paths, evidence requirements.
+- [RUST-REUSE.tsv](RUST-REUSE.tsv): source and test reuse ledger with reverse mappings.
+- [INVENTORY-BASELINE.json](INVENTORY-BASELINE.json): reproducible pins and counts.
+- [Proof Atlas canonical map](https://github.com/qoosmo/proof-atlas/blob/5f480d9f0ff514e31f6bb574abb0e9fc67152cd8/cases/flashprove/map.json), [source inventory](https://github.com/qoosmo/proof-atlas/blob/5f480d9f0ff514e31f6bb574abb0e9fc67152cd8/cases/flashprove/source-inventory.json), [commit map](https://github.com/qoosmo/proof-atlas/blob/5f480d9f0ff514e31f6bb574abb0e9fc67152cd8/cases/flashprove/commit-human-map.md), [online prover map](https://github.com/qoosmo/proof-atlas/blob/5f480d9f0ff514e31f6bb574abb0e9fc67152cd8/cases/flashprove/online-prover-human-map.md), [GPU map](https://github.com/qoosmo/proof-atlas/blob/5f480d9f0ff514e31f6bb574abb0e9fc67152cd8/cases/flashprove/h5-gpu-execution-map.md). Retained in place.
+
+Next executable gate: MIG-01, integrate the existing verifier into the public API and CLI, then run the full upstream fixture matrix. Begin MIG-02 with the exact source-to-existing-function comparison of blocks/engine, blocks/coins and blocks/tree. No additional inventory-only user round trip is necessary. Global path inventory is complete within scope; function-level migration audit is not.
