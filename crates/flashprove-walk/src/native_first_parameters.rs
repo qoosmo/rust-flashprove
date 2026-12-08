@@ -200,3 +200,76 @@ pub fn generate(
         sigma_rows:composition.sigma_rows,
     })
 }
+
+/// Independently generated inference parameters.
+/// No externally serialized transcript parameters enter
+/// this construction.
+#[derive(Debug)]
+pub struct NativeInferenceParameters {
+    pub first: Vec<u8>,
+    pub shared: Vec<u8>,
+    pub second: Vec<u8>,
+}
+
+/// Construct all three inference transcript descriptions
+/// from the configuration and output token.
+pub fn generate_all(
+    policy: &[u8],
+    layout: &[u8],
+    scales: &[u8],
+    token: u32,
+) -> Result<NativeInferenceParameters, String> {
+
+    let first = generate(
+        policy, layout, scales, token
+    )?;
+
+    let native = construct_from_policy(
+        policy, layout
+    )?;
+
+    let shape = native_lin_shape(&native)?;
+
+    let text = std::str::from_utf8(policy)
+        .map_err(|e| e.to_string())?;
+
+    let settings =
+        crate::native_code_inventory::joint_settings(
+            text,
+            &native.geometry,
+            native.table_columns,
+        )?;
+
+    let configuration =
+        crate::native_model_identity::configuration(
+            policy, layout, scales
+        )?;
+
+    let codes_item = native.codes.to_bytes();
+    let shape_item = shape.to_bytes();
+
+    let shared =
+        crate::native_shared_plan::shared_parameter_bytes(
+            configuration,
+            &native.codes,
+            &shape,
+            &settings.shared,
+            &native.folded,
+            &native.omega,
+            &codes_item,
+            &shape_item,
+        )?;
+
+    let second =
+        crate::native_stage_sizing::second_bytes_from_sized_test(
+            configuration,
+            &settings.own,
+            &native.own,
+        )?;
+
+    Ok(NativeInferenceParameters {
+        first: first.bytes,
+        shared,
+        second,
+    })
+}

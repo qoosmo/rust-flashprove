@@ -2,10 +2,10 @@ use flashprove_walk::{
     OpeningSchedule,
     native_key_verify::verify_key,
     native_link_public::verify_leaf,
-    native_first_parameters::generate,
+    native_first_parameters::generate_all,
     request_audit::{
-        NativeFirstAuthenticatedInputs,
-        audit_native_first_authenticated,
+        NativeAllParametersInputs,
+        audit_native_all_parameters,
     },
 };
 
@@ -88,13 +88,13 @@ fn run() -> Result<(), String> {
 
     println!("E2E_REPLY_TOKEN={token}");
 
-    let native = generate(
+    let native = generate_all(
         &policy, &layout, &scales, token
     )?;
 
     println!(
         "E2E_NATIVE_FIRST_BYTES={}",
-        native.bytes.len()
+        native.first.len()
     );
 
     println!(
@@ -102,23 +102,57 @@ fn run() -> Result<(), String> {
         first_reference.len()
     );
 
-    if native.bytes != first_reference {
-        let first = native.bytes.iter()
+    if native.first != first_reference {
+        let first = native.first.iter()
             .zip(&first_reference)
             .position(|(x,y)| x != y);
 
         return Err(format!(
             "first parameter mismatch: offset={first:?}, \
              native={}, reference={}",
-            native.bytes.len(),
+            native.first.len(),
             first_reference.len()
         ));
     }
 
     println!("E2E_FIRST_PARAMETER_BYTE_EXACT=PASS");
 
-    let completed = audit_native_first_authenticated(
-        NativeFirstAuthenticatedInputs {
+    for (name, generated, reference) in [
+        ("SHARED", &native.shared, &shared),
+        ("SECOND", &native.second, &second),
+    ] {
+        println!(
+            "E2E_{name}_NATIVE_BYTES={}",
+            generated.len()
+        );
+
+        println!(
+            "E2E_{name}_REFERENCE_BYTES={}",
+            reference.len()
+        );
+
+        if generated != reference {
+            let offset = generated.iter()
+                .zip(reference.iter())
+                .position(|(x,y)| x != y);
+
+            return Err(format!(
+                "{name} parameter mismatch: offset={offset:?}, native={}, reference={}",
+                generated.len(),
+                reference.len()
+            ));
+        }
+
+        println!(
+            "E2E_{name}_PARAMETER_BYTE_EXACT=PASS"
+        );
+    }
+
+    println!("E2E_ALL_PARAMETERS_BYTE_EXACT=PASS");
+
+
+    let completed = audit_native_all_parameters(
+        NativeAllParametersInputs {
             leaf: &leaf,
             proof: &proof,
             request: &request,
@@ -127,8 +161,6 @@ fn run() -> Result<(), String> {
             layout: &layout,
             scales: &scales,
             first_statement: &first_statement,
-            shared_parameters: &shared,
-            second_parameters: &second,
             schedule,
         }
     )?;

@@ -4322,3 +4322,77 @@ pub fn audit_native_first_authenticated(
         }
     )
 }
+
+/// Authenticated inference with all transcript parameters
+/// independently generated.
+///
+/// The initial statement and opening schedule remain
+/// external until their autonomous constructors are linked.
+pub struct NativeAllParametersInputs<'a> {
+    pub leaf: &'a crate::native_link_public::AuthenticatedLeaf,
+    pub proof: &'a [u8],
+    pub request: &'a [u8],
+    pub reply: &'a [u8],
+    pub policy: &'a [u8],
+    pub layout: &'a [u8],
+    pub scales: &'a [u8],
+    pub first_statement: &'a [u8],
+    pub schedule: OpeningSchedule,
+}
+
+pub fn audit_native_all_parameters(
+    input: NativeAllParametersInputs<'_>,
+) -> Result<RequestAuditCompleted, String> {
+
+    let token = u32::from_le_bytes(
+        input.reply.try_into()
+            .map_err(|_| "native request: invalid reply length")?
+    );
+
+    let configuration =
+        crate::native_model_identity::configuration(
+            input.policy,
+            input.layout,
+            input.scales,
+        )?;
+
+    if configuration != input.leaf.configuration() {
+        return Err(
+            "native request: configuration mismatch".into()
+        );
+    }
+
+    check_authenticated_table(
+        input.first_statement,
+        input.leaf.table_item(),
+    )?;
+
+    let native =
+        crate::native_first_parameters::generate_all(
+            input.policy,
+            input.layout,
+            input.scales,
+            token,
+        )?;
+
+    audit_authenticated_request(
+        AuthenticatedRequestAuditInputs {
+            leaf: input.leaf,
+            request: NativeLinkedRequestAuditInputs {
+                proof: input.proof,
+                request: input.request,
+                reply: input.reply,
+                policy: input.policy,
+                layout: input.layout,
+                scales: input.scales,
+                first: FirstQueryBytes {
+                    parameters: &native.first,
+                    statement: input.first_statement,
+                },
+                shared_parameters: &native.shared,
+                second_parameters: &native.second,
+                schedule: input.schedule,
+            },
+        }
+    )
+}
