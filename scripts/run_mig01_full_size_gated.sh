@@ -43,13 +43,13 @@ ln -s "$(xcrun --find ld)" "$FIX/ld"
 echo "=== 03: EXACT DIFFERENTIAL ==="
 for profile in full-size full-size-clipped-gap; do
   p="$UPSTREAM/examples/$profile"
-  args=()
+  args=(-id "$(cat "$p/ID.txt")" -q)
   if [[ "$profile" == full-size-clipped-gap ]]; then
-    args=(-policy clipped-gap,25856,512,1,15,8)
+    args+=(-policy clipped-gap,25856,512,1,15,8)
   fi
   status=0
   "$OUT/cp_verify_gated" "$p/config" "$p/ivk" "$p/example.req" "$p/example.y" "$p/example.proof" \
-    -id "$(cat "$p/ID.txt")" -q "${args[@]}" > "$OUT/$profile-cpp.log" 2>&1 || status=$?
+    "${args[@]}" > "$OUT/$profile-cpp.log" 2>&1 || status=$?
   if [[ "$status" != 0 ]]; then cat "$OUT/$profile-cpp.log"; exit "$status"; fi
   if [[ "$profile" == full-size ]]; then
     grep -Fx 'YES' "$OUT/$profile-cpp.log"
