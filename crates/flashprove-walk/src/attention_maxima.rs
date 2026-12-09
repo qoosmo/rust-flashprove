@@ -263,18 +263,10 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut values: A0Values) -> Result<A0Ma
 
     let np = layers * ha;
 
-    if (lt, lgk, ldh, layers, ha, np) != (6, 1, 7, 4, 2, 8) {
-        return Err("A0 MAX: unsupported geometry".into());
-    }
-
+    let shape = attention_shape(lt, lgk, np, layers)?;
     let state = &mut values.scores.attention.lookup.state;
-
-    if state.at != context.arithmetic_at(2506)?
-        || state.next_slot != 1686
-        || state.equations.len() != 72
-    {
-        return Err("A0 MAX: invalid entry state".into());
-    }
+    let initial_at = state.at;
+    let initial_equations = state.equations.len();
 
     // ZERO:
     // tg | ti | tk | tbg | tbi.
@@ -298,10 +290,6 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut values: A0Values) -> Result<A0Ma
 
     for (b, &w) in om.iter().enumerate() {
         start_f.add_scaled(&Affine::slot(maxima_first + b as u32), w);
-    }
-
-    if state.next_slot != 1694 || state.at != context.arithmetic_at(2508)? {
-        return Err("A0 MAX: attainment entry".into());
     }
 
     // SC3-F: q*k at the chosen index.
@@ -335,10 +323,6 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut values: A0Values) -> Result<A0Ma
 
     state.at = channel.next_index();
 
-    if state.next_slot != 1755 || state.at != context.arithmetic_at(2525)? {
-        return Err("A0 MAX: attainment boundary".into());
-    }
-
     inspect_sc3(context, state, "F", &attained)?;
 
     let ri = &attained.point[..lt];
@@ -354,17 +338,6 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut values: A0Values) -> Result<A0Ma
 
     for (b, &w) in om4.iter().enumerate() {
         start_d.add_scaled(&attained.b(b)?, w);
-    }
-
-    let shape = attention_shape(lt, lgk, np, layers)?;
-
-    if shape.degrees.len() != 13
-        || shape.degree_y != 7
-        || shape.endpoints != 52
-        || shape.hp_slots()? != 70
-        || shape.slots()? != 122
-    {
-        return Err("A0 MAX: SCD geometry".into());
     }
 
     let mut channel = PscChannel::new(proof, chain, state.at)?;
@@ -395,10 +368,6 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut values: A0Values) -> Result<A0Ma
     state.next_slot = selected.next_slot;
 
     state.at = channel.next_index();
-
-    if state.next_slot != 1877 || state.at != context.arithmetic_at(2542)? {
-        return Err("A0 MAX: SCD boundary".into());
-    }
 
     let drow = state.slots.materialize(&selected.row)?;
 
@@ -455,9 +424,10 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut values: A0Values) -> Result<A0Ma
 
     state.at = channel.next_index();
 
-    if state.next_slot != 1929
-        || state.at != context.arithmetic_at(2557)?
-        || state.equations.len() != 72
+    // Four point and batch rounds, plus three framing rounds per sumcheck.
+    let expected_rounds = attained.point.len() + selected.point.len() + bits.point.len() + 13;
+    if state.at != initial_at + expected_rounds
+        || state.equations.len() != initial_equations
     {
         return Err(format!(
             "A0 MAX: final inventory slots={} equations={} next_round={}",

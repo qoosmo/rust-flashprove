@@ -337,11 +337,11 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut scores: A0Scores) -> Result<A0Va
     let lt = g.lt as usize;
     let ldh = g.ldh as usize;
     let lb = g.lb as usize;
-    let lnt = lt - lb;
+    let lnt = lt.checked_sub(lb).ok_or("A0 VALUES: invalid tile width")?;
 
     let np = g.shifts.len() * g.query_heads() as usize;
 
-    if (lgk, lt, ldh, lb, lnt, np) != (1, 6, 7, 4, 2, 8) {
+    if !(2..=16).contains(&lnt) || np == 0 {
         return Err("A0 VALUES: unsupported geometry".into());
     }
 
@@ -389,12 +389,8 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut scores: A0Scores) -> Result<A0Va
 
     let state = &mut scores.attention.lookup.state;
 
-    if state.at != context.arithmetic_at(2474)?
-        || state.next_slot != 1548
-        || state.equations.len() != 72
-    {
-        return Err("A0 VALUES: invalid entry state".into());
-    }
+    let initial_at = state.at;
+    let initial_equations = state.equations.len();
 
     // Step 5: five WL claims, lt IX claims,
     // two WH claims, followed by SC3 epsilon.
@@ -431,10 +427,6 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut scores: A0Scores) -> Result<A0Va
             Ok(output_weights.clone())
         },
     )?;
-
-    if state.next_slot != 1601 || state.at != context.arithmetic_at(2484)? {
-        return Err("A0 VALUES: output boundary".into());
-    }
 
     // Step 6: numerator and denominator
     // are combined with one public challenge.
@@ -475,7 +467,7 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut scores: A0Scores) -> Result<A0Va
         },
     )?;
 
-    if state.next_slot != 1646 || wjv.len() != 4 {
+    if wjv.len() != 1 << lnt {
         return Err("A0 VALUES: VPM inventory".into());
     }
 
@@ -502,9 +494,9 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut scores: A0Scores) -> Result<A0Va
 
     // The following round belongs to the
     // maximum-attainment / index-bit protocol.
-    if state.next_slot != 1686
-        || state.at != context.arithmetic_at(2506)?
-        || state.equations.len() != 72
+    let expected_rounds = output.point.len() + vpm.point.len() + vpd.point.len() + 10;
+    if state.at != initial_at + expected_rounds
+        || state.equations.len() != initial_equations
     {
         return Err(format!(
             "A0 VALUES: final state slots={} equations={} next_round={}",
