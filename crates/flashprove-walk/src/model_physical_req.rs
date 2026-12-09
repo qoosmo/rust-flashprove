@@ -139,8 +139,17 @@ pub fn digit_term(
     born: usize,
     batching: E,
 ) -> Result<ReqTerm, &'static str> {
+    digit_term_sized(t, born, batching, ZZ_COLS)
+}
+
+fn digit_term_sized(
+    t: &crate::model_smallness_claims::ArrayTerm,
+    born: usize,
+    batching: E,
+    zz_cols: usize,
+) -> Result<ReqTerm, &'static str> {
     let (rows, cols) = match t.array {
-        "ZZ" => (128, 131072),
+        "ZZ" => (128, zz_cols),
         "BZ" => (32, 2048),
         _ => return Err("MODEL PHYSICAL: unknown digit array"),
     };
@@ -160,7 +169,7 @@ pub fn digit_term(
 
     let (row_scale, on_rows) = factor_rows(&t.rows)?;
 
-    let mut columns = vec![E::ZERO; cols];
+    let mut columns = vec![E::ZERO; cols.next_power_of_two()];
 
     columns[t.first_column..end].copy_from_slice(&t.columns);
 
@@ -196,11 +205,12 @@ pub fn append_digit_bindings(
         return Err("MODEL PHYSICAL: digit claim inventory");
     }
 
-    let first = match (born, claims.plan.total) {
-        (0, 1549) => 345,
-        (2, 1516) => 344,
-        _ => return Err("MODEL PHYSICAL: digit segment geometry"),
-    };
+    if !matches!(born,0|2) { return Err("MODEL PHYSICAL: digit segment geometry"); }
+    let first = claims.plan.ordinary.checked_sub(4).ok_or("MODEL PHYSICAL: digit prefix")?
+        + claims.plan.forest;
+    let zz_cols = claims.ties.iter().try_fold(0usize, |n,t| n.checked_add(t.low_weights.len()))
+        .and_then(|n| n.checked_mul(2)).ok_or("MODEL PHYSICAL: ZZ size")?;
+    if zz_cols == 0 {return Err("MODEL PHYSICAL: empty ZZ");}
 
     let mut power = E::ONE;
 
@@ -218,7 +228,7 @@ pub fn append_digit_bindings(
         }
 
         for t in &claim.terms {
-            terms.push(digit_term(t, born, power)?);
+            terms.push(digit_term_sized(t, born, power, zz_cols)?);
         }
 
         power *= claims.chi;
@@ -298,15 +308,10 @@ pub fn append_smallness_zz(
     reads: &flashprove_iop::smallness_reads::Reads,
     born: usize,
 ) -> Result<(), &'static str> {
-    let (expected_reads, expected_entries) = match born {
-        0 => (1187, 167328),
-        2 => (1155, 166688),
-        _ => return Err("MODEL PHYSICAL: invalid ZZ origin"),
-    };
-
+    if !matches!(born,0|2) {return Err("MODEL PHYSICAL: invalid ZZ origin");}
     if ties.len() != 9
-        || reads.rows.len() != expected_reads
-        || reads.covered_entries != expected_entries
+        || reads.rows.is_empty()
+        || reads.covered_entries == 0
         || reads.combination_weights.len() != ZZ_ROWS
     {
         return Err("MODEL PHYSICAL: smallness inventory");
@@ -314,8 +319,12 @@ pub fn append_smallness_zz(
 
     let combination = &reads.combination_weights;
 
-    let mut tie_columns = vec![E::ZERO; ZZ_COLS];
-    let mut read_columns = vec![E::ZERO; ZZ_COLS];
+    let half = ties.iter().try_fold(0usize, |n,t| n.checked_add(t.low_weights.len()))
+        .ok_or("MODEL PHYSICAL: ZZ half overflow")?;
+    let cols = half.checked_mul(2).ok_or("MODEL PHYSICAL: ZZ columns overflow")?;
+    if half == 0 || cols > (1<<24) {return Err("MODEL PHYSICAL: ZZ bounds");}
+    let mut tie_columns = vec![E::ZERO; cols];
+    let mut read_columns = vec![E::ZERO; cols];
 
     let mut next = 0_usize;
 
@@ -326,7 +335,7 @@ pub fn append_smallness_zz(
 
         add_digit_window(
             &mut tie_columns,
-            ZZ_HALF,
+            half,
             tie.zz_first,
             &tie.low_weights,
             &tie.high_weights,
@@ -337,7 +346,7 @@ pub fn append_smallness_zz(
             .ok_or("MODEL PHYSICAL: tie length overflow")?;
     }
 
-    if next != ZZ_HALF {
+    if next != half {
         return Err("MODEL PHYSICAL: incomplete tie coverage");
     }
 
@@ -372,7 +381,7 @@ pub fn append_smallness_zz(
 
         add_digit_window(
             &mut read_columns,
-            ZZ_HALF,
+            half,
             read.zz_first,
             &read.zz_low,
             &read.zz_high,
@@ -384,11 +393,12 @@ pub fn append_smallness_zz(
     }
 
     // Transactional assembly.
-    let tie_term = zz_virtual_row(born, combination, tie_columns)?;
-
-    let read_term = zz_virtual_row(born, combination, read_columns)?;
-
-    equation.terms.extend([tie_term, read_term]);
+    let (scale,on_rows) = factor_rows(combination)?;
+    for mut columns in [tie_columns,read_columns] {
+        columns.resize(cols.next_power_of_two(), E::ZERO);
+        equation.terms.push(ReqTerm { born, array:"ZZ".into(), scale,
+            on_rows:on_rows.clone(), on_columns:IndexWeights::written(columns) });
+    }
 
     Ok(())
 }
@@ -518,6 +528,37 @@ pub fn append_symbol_ties(
 
     equation.terms.extend(terms);
 
+    Ok(())
+}
+
+/// G0 physical symbol terms derived from the same policy matrix plan as the ties.
+pub fn append_symbol_ties_plan(
+    equation: &mut ReqEquation,
+    ties: &[flashprove_iop::smallness_ties::MatrixTie],
+    plan: &flashprove_iop::smallness::Plan,
+    chi:E,
+    born:usize,
+) -> Result<(), &'static str> {
+    if ties.len()!=9 || plan.matrices.len()!=9 || plan.tau!=ZZ_ROWS || chi==E::ZERO || born!=0 {
+        return Err("MODEL PHYSICAL: symbol plan inventory");
+    }
+    let mut terms=Vec::with_capacity(9);
+    for (mu,(tie,m)) in ties.iter().zip(&plan.matrices).enumerate() {
+        let packed=m.rows.div_ceil(3);
+        if tie.matrix!=mu || tie.low_weights.len()!=m.rows || tie.high_weights.len()!=m.rows
+            || tie.symbol_rows.len()!=packed || tie.symbol_columns.len()!=m.columns {
+            return Err("MODEL PHYSICAL: policy symbol shape");
+        }
+        let on_rows=IndexWeights::powers(power(chi,plan.tau),packed.next_power_of_two().trailing_zeros())?;
+        for (j,&v) in tie.symbol_rows.iter().enumerate() {
+            if on_rows.at(j as u64)?!=v {return Err("MODEL PHYSICAL: policy symbol row");}
+        }
+        let mut columns=tie.symbol_columns.clone();
+        columns.resize(m.columns.next_power_of_two(),E::ZERO);
+        terms.push(ReqTerm{born,array:format!("M{mu}"),scale:E::ONE,on_rows,
+            on_columns:IndexWeights::written(columns)});
+    }
+    equation.terms.extend(terms);
     Ok(())
 }
 
