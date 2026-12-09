@@ -354,9 +354,16 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut attention: A0Leaves) -> Result<A
 
     let state = &mut attention.lookup.state;
 
-    if state.at != context.arithmetic_at(2447)?
-        || state.next_slot != 1427
-        || state.equations.len() != 72
+    let v = attention.lookup.public.forest.key_variables() as usize;
+    let d = attention.lookup.public.forest.table_variables() as usize;
+    let initial_slots = 187 + v*(v+4) + d*(d+14) + 4*d + 20;
+    let initial_equations = 32 + v + d;
+    let initial_at = state.at;
+    let mut expected_slots = initial_slots;
+    let mut expected_rounds = 0usize;
+
+    if state.next_slot as usize != initial_slots
+        || state.equations.len() != initial_equations
     {
         return Err("A0 SCORE: invalid entry state".into());
     }
@@ -372,7 +379,7 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut attention: A0Leaves) -> Result<A
 
     let np = g.shifts.len() * g.query_heads() as usize;
 
-    if np != 8 {
+    if np == 0 || np > 1024 {
         return Err("A0 SCORE: pair count".into());
     }
 
@@ -454,7 +461,18 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut attention: A0Leaves) -> Result<A
 
             let variables = shape.variables();
 
-            let expected = if segment == Segment::FM { 11 } else { 10 };
+            let expected = lgk + ldh + if segment == Segment::FM {
+                2*lnt-1
+            } else {
+                lnt
+            };
+
+            expected_slots += 7
+                + flashprove_iop::attention_sc::sc3_slots(variables,np)?;
+            if scores.is_empty() {
+                expected_slots += 6;
+            }
+            expected_rounds += variables + 3;
 
             if variables != expected {
                 return Err("A0 SCORE: variable count".into());
@@ -541,9 +559,9 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut attention: A0Leaves) -> Result<A
 
     if planes.len() != 4
         || scores.len() != 2
-        || state.next_slot != 1548
-        || state.at != context.arithmetic_at(2474)?
-        || state.equations.len() != 72
+        || state.next_slot as usize != expected_slots
+        || state.at != initial_at + expected_rounds
+        || state.equations.len() != initial_equations
     {
         return Err(format!(
             "A0 SCORE: final inventory planes={} scores={} slots={} next_round={} equations={}",

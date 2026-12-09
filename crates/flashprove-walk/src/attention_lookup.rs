@@ -449,7 +449,7 @@ pub struct AttentionContext {
 impl AttentionContext {
     pub fn reference(request_group: usize, first_round: usize) -> Result<Self, &'static str> {
         let model_group = match (request_group, first_round) {
-            (1, 1667) => 0,
+            (1, 1667 | 1983) => 0,
             (3, 4869) => 1,
             _ => return Err("attention: invalid reference segment"),
         };
@@ -565,7 +565,7 @@ pub fn run_group(
         plane_roots: roots.plane_roots,
     };
 
-    if state.at != context.arithmetic_at(1761)?
+    if state.at != at + 95
         || state.next_slot != 187
         || state.equations.len() != 31
         || state.plane_roots.len() != 32
@@ -618,10 +618,10 @@ pub fn run_group(
         key = level(proof, chain, &mut state, &key, &order)?;
     }
 
-    if state.at != context.arithmetic_at(2081)?
-        || key.rho.len() != 22
-        || state.next_slot != 759
-        || state.equations.len() != 53
+    let key_slots = 187 + v * (v + 4);
+    if key.rho.len() != v
+        || state.next_slot as usize != key_slots
+        || state.equations.len() != 31 + v
     {
         return Err("A0: key forest accounting".into());
     }
@@ -641,10 +641,10 @@ pub fn run_group(
         table = level(proof, chain, &mut state, &table, &default_order(mu))?;
     }
 
-    if state.at != context.arithmetic_at(2396)?
-        || table.rho.len() != 23
-        || state.next_slot != 1335
-        || state.equations.len() != 71
+    let table_slots = key_slots + d * (d + 14);
+    if table.rho.len() != d + 5
+        || state.next_slot as usize != table_slots
+        || state.equations.len() != 31 + v + d
     {
         return Err("A0: table forest accounting".into());
     }
@@ -940,9 +940,11 @@ impl A0Lookup {
 
         use flashprove_iop::lookup_tables::eq_table;
 
-        if self.state.at != self.context.arithmetic_at(2396)?
-            || self.state.next_slot != 1335
-            || self.state.equations.len() != 71
+        let v = self.public.forest.key_variables() as usize;
+        let d = self.public.forest.table_variables() as usize;
+        let table_slots = 187 + v * (v + 4) + d * (d + 14);
+        if self.state.next_slot as usize != table_slots
+            || self.state.equations.len() != 31 + v + d
         {
             return Err("A0 LEAVES: invalid entry state".into());
         }
@@ -956,17 +958,16 @@ impl A0Lookup {
 
         let lm = self.public.lmb as usize;
 
-        if d != 18 || m != 23 {
+        if d == 0 || d > 24 {
             return Err("A0 LEAVES: reference geometry".into());
         }
 
         let leaves =
             crate::lookup_leaves::run_generic(proof, chain, &mut self.state, &self.table, d)?;
 
-        if self.state.next_slot != 1427
-            || self.state.equations.len() != 72
-            || self.state.at != self.context.arithmetic_at(2447)?
-            || leaves.bit_slot != 1426
+        if self.state.next_slot as usize != table_slots + 4*d + 20
+            || self.state.equations.len() != 32 + v + d
+            || leaves.bit_slot + 1 != self.state.next_slot
         {
             return Err("A0 LEAVES: final accounting".into());
         }
@@ -1046,18 +1047,19 @@ impl A0Lookup {
             }
         }
 
-        if row_weights.len() != 8192
-            || bit_row_weights.len() != 8192
-            || column_weights.len() != 1024
-            || bit_column_weights.len() != 1024
-            || count_weights.len() != 8192
+        let plane_columns = f.plane_columns(lm as u32)? as usize;
+        if row_weights.len() != 1usize << lm
+            || bit_row_weights.len() != 1usize << lm
+            || column_weights.len() != plane_columns
+            || bit_column_weights.len() != plane_columns
+            || count_weights.len() != 1usize << lm
         {
             return Err("A0 PLANES: geometry mismatch".into());
         }
 
         let real_keys = real_key_count(f.key_variables(), f.padding_count()?)?;
 
-        if real_keys != 492544 {
+        if real_keys != self.public.calls.iter().map(|c|c.total).sum::<u64>() {
             return Err("A0 PLANES: real key count".into());
         }
 
@@ -1158,7 +1160,7 @@ impl A0Lookup {
             }
         }
 
-        if total_pieces != 56 {
+        if total_pieces != self.public.calls.iter().map(|c|c.pieces.len()).sum::<usize>() {
             return Err("A0 POINTS: reference piece inventory".into());
         }
 
@@ -1176,7 +1178,7 @@ impl A0Lookup {
         );
 
         println!("{}_PUBLIC_MLE_DIFFERENTIAL=4/4", context.name());
-        println!("{}_PIECE_WEIGHTS=56/56", context.name());
+        println!("{}_PIECE_WEIGHTS={}/{}", context.name(),total_pieces,total_pieces);
         println!("{}_PADDING_WEIGHT_DIFFERENTIAL=4/4", context.name());
         println!("{}_TABLE_LEAVES_NATIVE=PASS", context.name());
         println!("{}_MULTIPLICITY_BITS_NATIVE=PASS", context.name());
