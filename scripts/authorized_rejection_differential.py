@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Compare end-to-end C++ and Rust outcomes on the two pinned small-model corpora."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+
+from differential_smoke import PINNED_UPSTREAM, final_line
+
+HELPER = "examples/rejected-proofs/try_altered_copies.py"
+FILES = (
+    "ivk/key.bin", "ivk/leaf/0.bin", "example.proof", "example.req",
+    "example.y", "config/policy.txt", "config/layout.txt", "config/KL.bin",
+)
+
+
+def run(command):
+    return subprocess.run(command, capture_output=True, text=True, timeout=300)
+
+
+def pinned_file(upstream, name):
+    result = subprocess.run(
+        ["git", "-C", upstream, "show", f"{PINNED_UPSTREAM}:{name}"],
+        capture_output=True, check=True,
+    )
+    return result.stdout
+
+
+def verify_fixture(upstream, fixture):
+    manifest = pinned_file(upstream, f"examples/{fixture.name}/SHA256SUMS")
+    hashes = dict(line.split()[::-1] for line in manifest.decode().splitlines())
+    for name in (*FILES, "ID.txt"):
+        actual = hashlib.sha256((fixture / name).read_bytes()).hexdigest()
+        if actual != hashes[name]:
+            raise ValueError(f"fixture differs from pinned manifest: {fixture / name}")
+
+
+def compare(args, upstream_case, fixture, auth, policy, case):
+    name, changes, identity, expected = case
+    config_digest, leaf_root = auth
+    with tempfile.TemporaryDirectory(prefix="flashprove-rejection-") as scratch:
+        directory = Path(scratch)
+        cpp_exit, cpp_output = upstream_case(args.cpp, directory, changes, identity)
+        cpp_line = cpp_output[-1]
+
+        paths = [directory / path if path in changes else fixture / path for path in FILES]
+        mode = "verify-clipped" if policy else "verify"
+        result = run([
+            args.rust, mode, *paths, identity, config_digest, leaf_root, "0", *policy,
+        ])
+
+    expected_exit = int(expected.startswith("NO: "))
+    if expected_exit == 1:
+        # The Rust CLI currently groups verifier errors under this exit status.
+        # Distinguish ordinary refusals here from internal or invocation errors.
+        rust_line = final_line(result.stderr)
+        rust_ok = (
+            result.returncode == 5
+            and rust_line.startswith((
+                "NOT CHECKED: global verification: Input(",
+                "NOT CHECKED: global verification: Configuration(",
+                "NOT CHECKED: global verification: Authorization(",
+                "NOT CHECKED: global verification: Key(",
+                "NOT CHECKED: global verification: Link(",
+                "NOT CHECKED: global verification: Inference(",
+                "NOT CHECKED: invalid policy: ",
+            ))
+            and "panic" not in result.stderr.lower()
+        )
+    else:
+        rust_line = final_line(result.stdout)
+        rust_ok = result.returncode == 0 and rust_line == expected
+
+    ok = rust_ok and (cpp_exit, cpp_line) == (expected_exit, expected)
+    return ok, f"{fixture.name} / {name}: C++={cpp_line}; Rust={rust_line}"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("upstream", "cpp", "rust", "fixture-helper"):
+        parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--jobs", type=int, default=2)
+    args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
+    for name in ("upstream", "cpp", "rust", "fixture_helper"):
+        setattr(args, name, getattr(args, name).resolve(strict=True))
+
+    if (args.upstream / HELPER).read_bytes() != pinned_file(args.upstream, HELPER):
+        raise ValueError("upstream mutation helper differs from the pinned revision")
+    upstream = runpy.run_path(str(args.upstream / HELPER))
+    # The pinned upstream functions share one module environment. Give each
+    # verification command a timeout without changing the mutation definitions.
+    environment = upstream["cases"].__globals__
+
+    def run_upstream(command):
+        result = subprocess.run(
+            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=300,
+        )
+        return result.returncode, result.stdout.strip().splitlines()
+
+    environment["run"] = run_upstream
+    passed = total = 0
+    for profile, table in upstream["TABLES"].items():
+        fixture = args.upstream / "examples" / profile
+        verify_fixture(args.upstream, fixture)
+        environment["EXAMPLE"] = fixture
+        upstream["stated_policy"].cache_clear()
+        table_path = args.upstream / "examples" / "rejected-proofs" / table
+        if table_path.read_bytes() != pinned_file(args.upstream, str(table_path.relative_to(args.upstream))):
+            raise ValueError(f"mutation table differs from pinned revision: {table_path}")
+        identity = (fixture / "ID.txt").read_text().strip()
+        auth_result = run([args.fixture_helper, "auth-pinned", fixture])
+        auth_result.check_returncode()
+        auth = final_line(auth_result.stdout).split()
+        if len(auth) != 2 or any(len(digest) != 64 for digest in auth):
+            raise ValueError(f"invalid fixture authorization for {profile}")
+        policy_words, expected = upstream["stated_policy"]()
+        cases = [("unaltered proof", {}, identity, expected), *upstream["cases"](args.cpp, table_path)]
+        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            def check(case):
+                return compare(args, upstream["check"], fixture, auth, policy_words[1:], case)
+
+            for ok, description in pool.map(check, cases):
+                print(f"{'PASS' if ok else 'FAIL'} {description}", flush=True)
+                passed += ok
+                total += 1
+    print(f"AUTHORIZED_REJECTION_DIFFERENTIAL={passed}/{total}")
+    return int(passed != total)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
