@@ -250,84 +250,77 @@ pub fn run_group(p: GroupInputs<'_>) -> Result<Batch, String> {
         return Err("SEGMENT_BATCH: embedding branch mismatch".into());
     }
 
-    let expected_slots = 3204_u32 - g as u32;
-    let expected_outgoing = 2005_u32 - g as u32;
-    let expected_total = 1549 - 33 * g;
-    let expected_reads = 1187 - 32 * g;
-    let expected_u3 = 167328_u64 - 640 * g as u64;
-
     let s = p.state;
     let f = p.digit_forest;
     let sm = p.smallness;
     let sem = p.semantics;
     let one = E::ONE;
-
-    if s.at != 1653 + 3202 * g
-        || s.next_slot != expected_slots
-        || p.outgoing_slot != expected_outgoing
-        || s.equations.len() != 144
-        || f.first_equation != 77
-        || sm.plan.total != expected_total
-        || sm.plan.ordinary != 282 - g
-        || sm.plan.forest != 67
-        || sm.plan.bindings != 4
-        || sm.plan.ties != 9
-        || sm.plan.reads != expected_reads
-        || sm.bindings.len() != 4
-        || sm.ties.len() != 9
+    let expected_slots = f.first_slot.checked_add(f.geometry.slots() as u32)
+        .ok_or("SEGMENT_BATCH: slot overflow")?;
+    let expected_total = sm.plan.total;
+    let expected_reads = sm.plan.reads;
+    let expected_u3 = p.reads.covered_entries as u64;
+    let main = f.first_equation.checked_sub(2).ok_or("SEGMENT_BATCH: norm inventory")?;
+    let ordinary = main + 5 + sem.tv_reads.len() + sem.carries.len()
+        + sem.ledger.len() + sem.tt_reads.len() + p.gated.len()
+        + sem.selectors.len() + p.planes.len() + usize::from(has_embedding) + 4;
+    if s.next_slot != expected_slots
+        || p.outgoing_slot.checked_add(1) != Some(f.first_slot)
+        || s.equations.len() != f.first_equation + f.geometry.equations()
+        || sm.plan.ordinary != ordinary
+        || sm.plan.forest != f.geometry.equations()
+        || sm.plan.bindings != 4 || sm.plan.ties != 9
+        || sm.bindings.len() != 4 || sm.ties.len() != 9
         || p.reads.rows.len() != expected_reads
-        || p.reads.covered_entries as u64 != expected_u3
+        || expected_total != ordinary + sm.plan.forest + sm.plan.bindings + sm.plan.ties + expected_reads
     {
         return Err(format!(
-            "SEGMENT_BATCH: initial inventory equations={} digit_start={} slots={} round={}",
-            s.equations.len(),
-            f.first_equation,
-            s.next_slot,
-            s.at + 1
+            "SEGMENT_BATCH: initial inventory equations={} digit_start={} slots={} round={} ordinary={} planned={}",
+            s.equations.len(), f.first_equation, s.next_slot, s.at + 1, ordinary, sm.plan.ordinary
         ));
     }
 
     let mut b = Batch::feed_forward(sm.chi, g)?;
 
-    for row in &s.equations[..75] {
+    for row in &s.equations[..main] {
         b.affine(row);
     }
 
-    b.boundary(75, "main-forest")?;
+    b.boundary(main, "main-forest")?;
 
-    b.affine(&s.equations[75]);
+    b.affine(&s.equations[main]);
 
     b.equation(&sem.norm_equal, one);
     b.equation(&sem.norm_stream, one);
     b.equation(&sem.norm_batch, one);
 
-    b.affine(&s.equations[76]);
+    b.affine(&s.equations[main+1]);
 
-    b.boundary(80, "norm-psc")?;
+    b.boundary(main+5, "norm-psc")?;
 
     for row in &sem.tv_reads {
         b.equation(row, one);
     }
 
-    b.boundary(112, "norm-reads")?;
+    b.boundary(main+5+sem.tv_reads.len(), "norm-reads")?;
 
     for row in &sem.carries {
         b.equation(row, one);
     }
 
-    b.boundary(184, "carries")?;
+    b.boundary(main+5+sem.tv_reads.len()+sem.carries.len(), "carries")?;
 
     for row in &sem.ledger {
         b.equation(row, one);
     }
 
-    b.boundary(248, "ledger")?;
+    b.boundary(main+5+sem.tv_reads.len()+sem.carries.len()+sem.ledger.len(), "ledger")?;
 
     for row in &sem.tt_reads {
         b.equation(row, one);
     }
 
-    b.boundary(266, "second-token-reads")?;
+    b.boundary(main+5+sem.tv_reads.len()+sem.carries.len()+sem.ledger.len()+sem.tt_reads.len(), "second-token-reads")?;
 
     for row in p.gated {
         b.equation(row, one);
@@ -345,13 +338,13 @@ pub fn run_group(p: GroupInputs<'_>) -> Result<Batch, String> {
         b.equation(embedding, one);
     }
 
-    b.boundary(278 - g, "ordinary-prefix")?;
+    b.boundary(ordinary - 4, "ordinary-prefix")?;
 
     for row in &s.equations[f.first_equation..] {
         b.affine(row);
     }
 
-    b.boundary(345 - g, "digit-forest")?;
+    b.boundary(ordinary - 4 + sm.plan.forest, "digit-forest")?;
 
     // Keep array terms in SmallnessClaims.
     // Their ordinary claim indices start here.
@@ -359,7 +352,7 @@ pub fn run_group(p: GroupInputs<'_>) -> Result<Batch, String> {
         b.affine(&row.affine);
     }
 
-    b.boundary(349 - g, "digit-bindings")?;
+    b.boundary(ordinary - 4 + sm.plan.forest + sm.plan.bindings, "digit-bindings")?;
 
     // Already batched with the final leadF
     // exponent. Never multiply by power again.
@@ -367,7 +360,7 @@ pub fn run_group(p: GroupInputs<'_>) -> Result<Batch, String> {
         b.prebatched_constant(row.constant);
     }
 
-    b.boundary(358 - g, "matrix-ties")?;
+    b.boundary(ordinary - 4 + sm.plan.forest + sm.plan.bindings + sm.plan.ties, "matrix-ties")?;
 
     for row in &p.reads.rows {
         b.prebatched_read(row);
