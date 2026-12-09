@@ -224,6 +224,31 @@ fn layer(
         &point[(if routed { width / plan.s2 } else { 4 * width / plan.s2 }).trailing_zeros() as usize..]
     );
 
+    if std::env::var_os("FP_MIG01_GATED_TRACE").is_some() {
+        let name = if routed { "H2" } else { "H1" };
+        for (i, x) in point.iter().enumerate() {
+            println!("GATED_RUST {name}_point {i} {x:?}");
+        }
+        for (i, x) in rho.iter().enumerate() {
+            println!("GATED_RUST {name}_rho {i} {x:?}");
+        }
+        println!("GATED_RUST {name}_tau 0 {tau:?}");
+        println!("GATED_SLOT {name} {left} {right}");
+        for (label, form) in [
+            ("row", A::new(row.clone())),
+            ("left", left_binding.clone()),
+            ("right", right_binding.clone()),
+        ] {
+            println!("GATED_RUST {name}_{label}_constant 0 {:?}", form.hidden.constant);
+            for (i, x) in &form.hidden.slots {
+                if *x != E::ZERO { println!("GATED_RUST {name}_{label}_slot {i} {x:?}"); }
+            }
+            for (i, x) in &form.entries {
+                if *x != E::ZERO { println!("GATED_RUST {name}_{label}_array {i} {x:?}"); }
+            }
+        }
+    }
+
     Ok(ProductLayer {
         point,
         left,
