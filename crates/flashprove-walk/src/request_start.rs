@@ -1382,10 +1382,6 @@ impl G0Fold {
         let seed_round = self.next_round;
         let loc_round = seed_round + 1;
 
-        if seed_round != 1665 || loc_round != 1666 {
-            return Err("G0 CS: reference boundary".into());
-        }
-
         let seed = message(proof, chain, seed_round, "SEND seed", RoundKind::Seed)?;
 
         if seed.is_empty() || seed.len() % 32 != 0 {
@@ -1404,15 +1400,16 @@ impl G0Fold {
         let st = self.session.statement();
         let layout = &self.single.layout;
 
-        if layout.k != 9
+        if layout.k == 0 || layout.k > 20
             || layout.h != 0
-            || self.single.gamma.len() != 9
-            || self.single.kept_rows != 4
+            || self.single.gamma.len() != layout.k as usize
+            || self.single.kept_rows == 0
             || self.single.masks != 2
         {
             return Err("G0 CS: folded relation geometry".into());
         }
 
+        let per_draw = 3 + self.single.kept_rows as usize;
         let mut trees = std::collections::BTreeSet::new();
 
         for &id in layout
@@ -1536,7 +1533,7 @@ impl G0Fold {
 
             y.push(fold::fold_low(fresh_mask, &self.single.gamma, layout.h)[0]);
 
-            if y.len() != 7 {
+            if y.len() != per_draw {
                 return Err("G0 CS: wrong symbol inventory".into());
             }
 
@@ -1576,7 +1573,7 @@ impl G0Fold {
 
         println!("G0_CS_UNKNOWN_ORACLE_REJECTED=PASS");
 
-        for (name, j) in [("MAIN", 0_usize), ("OLD_MASK", 5), ("FRESH_MASK", 6)] {
+        for (name, j) in [("MAIN", 0_usize), ("OLD_MASK", per_draw-2), ("FRESH_MASK", per_draw-1)] {
             let v = symbols[0][j];
 
             println!(
@@ -1589,10 +1586,11 @@ impl G0Fold {
         }
 
         println!(
-            "G0_CS_SYMBOL_INVENTORY draws={} distinct={} per_draw=7 total={}",
+            "G0_CS_SYMBOL_INVENTORY draws={} distinct={} per_draw={} total={}",
             draws.len(),
             distinct.len(),
-            7 * draws.len(),
+            per_draw,
+            per_draw * draws.len(),
         );
 
         println!("G0_CS_SYMBOL_RECONSTRUCTION=PASS");
@@ -1647,8 +1645,12 @@ impl G0CsSymbols {
             ..
         } = folded;
 
-        if seed_round != 1665 || loc_round != 1666 {
-            return Err("G1 CS: unexpected reference boundary".into());
+        if seed_round.checked_add(1) != Some(loc_round) || draws.is_empty() {
+            return Err("G1 CS: invalid boundary".into());
+        }
+        let per_draw = 3 + single.kept_rows as usize;
+        if symbols.len()!=draws.len() || symbols.iter().any(|y| y.len()!=per_draw) {
+            return Err("G1 CS: symbol inventory".into());
         }
 
         let groups = request.groups().map_err(|e| e.to_string())?;
@@ -1701,7 +1703,7 @@ impl G0CsSymbols {
             parts.old_pad_at.len(),
         );
 
-        if parts.kept_tail_at.len() != 4 || parts.old_pad_at.len() != 2 {
+        if parts.kept_tail_at.len() != single.kept_rows as usize || parts.old_pad_at.len() != 2 {
             return Err("G1 CS: rest inventory mismatch".into());
         }
 
@@ -1990,9 +1992,9 @@ impl G0CsSymbols {
 
         let plain_count = 1 + sample_count;
 
-        let generator_count = draws.len() * 7;
+        let generator_count = draws.len() * per_draw;
 
-        if sample_count != 2 || rows.len() != plain_count + generator_count || rows.len() != 1529 {
+        if sample_count != 2 || rows.len() != plain_count + generator_count {
             return Err("G1 CS: carried row inventory mismatch".into());
         }
 
@@ -2025,7 +2027,7 @@ impl G0CsSymbols {
         // the reconstructed opened symbol.
         for (i, y) in symbols.iter().enumerate() {
             for (j, &v) in y.iter().enumerate() {
-                let at = plain_count + i * 7 + j;
+                let at = plain_count + i * per_draw + j;
 
                 if rows[at].target != v {
                     return Err("G1 CS: generator target mismatch".into());
