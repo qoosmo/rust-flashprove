@@ -18,6 +18,9 @@ use crate::lookup_public::PlacedCall;
 use crate::model_panels::PanelResult;
 use crate::model_stack::StackState;
 use crate::model_weight_merge::{MergeView, WeightMerge};
+use crate::native_model_callbacks::CallbackConfiguration;
+use crate::native_model_own::layer_spec_from_policy;
+use crate::native_model_smallness::policy_number;
 
 fn eq_low(p: &[E], i: usize) -> E {
     p.iter().enumerate().fold(E::ONE, |v, (j, &x)| {
@@ -186,20 +189,42 @@ pub fn run_group(
     merge: MergeView<'_>,
     model_group: usize,
 ) -> Result<ProjectionClaims, String> {
-    merge.validate_group(model_group)?;
-
-    let has_embedding = model_group == 0;
-    let total_claims = 32 + usize::from(has_embedding);
-    let layer_base = 4 * model_group;
-
-    let lay = reference_layout(policy)?;
+    let config = CallbackConfiguration::from_policy(policy)?;
+    let spec = layer_spec_from_policy(policy, model_group, config.ledger)?;
+    let has_embedding = spec.first_group;
+    let ordinary_claims = spec.weight_claims as usize;
+    let total_claims = ordinary_claims + usize::from(has_embedding);
+    let layers_per_group = 1 << spec.ll;
+    let layer_base = layers_per_group * model_group;
+    let expert_feature_width = policy_number(policy, "fe")?;
+    let lay = policy_layout(policy)?;
 
     if merge.rm.len() != lay.lk
         || merge.claim_slots.len() != total_claims
         || merge.coefficients.len() != total_claims
-        || stack.point.len() != 15
+        || stack.point.len() != spec.lams as usize
+        || merge.beta == E::ZERO
+        || merge.embedding_slot.is_some() != has_embedding
+        || merge.row.slots.contains_key(&merge.outgoing_slot)
     {
         return Err("FACTORS: merge geometry".into());
+    }
+    for (index, &slot) in merge.claim_slots[..ordinary_claims].iter().enumerate() {
+        if stack.weights.checked_add(index as u32) != Some(slot) || slot >= merge.outgoing_slot {
+            return Err("FACTORS: claim slot order".into());
+        }
+    }
+    if let Some(slot) = merge.embedding_slot {
+        if merge.claim_slots[ordinary_claims] != slot
+            || slot
+                < stack
+                    .weights
+                    .checked_add(ordinary_claims as u32)
+                    .ok_or("FACTORS: slot overflow")?
+            || slot >= merge.outgoing_slot
+        {
+            return Err("FACTORS: embedding slot order".into());
+        }
     }
 
     println!(
@@ -216,10 +241,24 @@ pub fn run_group(
             continue;
         };
 
-        // Preserve the original four QK positions.
-        // They are filled by the RoPE stage.
+        let row_bits = p.w.checked_sub(p.wy).ok_or("FACTORS: panel width")?;
+        let panel_claims = if p.tri { 1 } else { p.ni };
+        if p.w > stack.point.len()
+            || p.layers.len() != panel_claims
+            || p.layers.iter().any(|&layer| layer >= layers_per_group)
+            || first
+                .checked_add(panel_claims)
+                .is_none_or(|end| end > ordinary_claims)
+        {
+            return Err("FACTORS: panel claim geometry".into());
+        }
+
+        // The RoPE stage fills these original merge positions.
         if p.name == "QK" {
-            missing.extend(first..first + 4);
+            if p.tri || panel_claims != layers_per_group {
+                return Err("FACTORS: QK panel geometry".into());
+            }
+            missing.extend(first..first + panel_claims);
             continue;
         }
 
@@ -231,12 +270,16 @@ pub fn run_group(
             .find(|s| s.name == p.name)
             .ok_or("FACTORS: segment name")?;
 
-        let zj = &join.calls[p.call].columns;
+        let zj = &join
+            .calls
+            .get(p.call)
+            .ok_or("FACTORS: join call index")?
+            .columns;
 
         for (i, &lam) in p.layers.iter().enumerate() {
             let index = first + i;
 
-            if index >= 32 || !indices.insert(index) {
+            if !indices.insert(index) {
                 return Err("FACTORS: duplicate claim index".into());
             }
 
@@ -302,10 +345,14 @@ pub fn run_group(
                 let f = match g.name {
                     "kk" => fr(g, &stack.point, 0, wk)?,
 
-                    "e" => fr(g, &stack.point, wk, 2)?,
+                    "e" => fr(g, &stack.point, wk, row_bits)?,
 
                     "x" => {
-                        let x0 = if p.tri && p.name != "D" { 512 } else { 0 };
+                        let x0 = if p.tri && p.name != "D" {
+                            expert_feature_width
+                        } else {
+                            0
+                        };
 
                         fe(g, zj, &seg.positions, x0)?
                     }
@@ -321,10 +368,6 @@ pub fn run_group(
             claim.validate(&lay)?;
 
             let slot = merge.claim_slots[index];
-
-            if slot != stack.weights + index as u32 {
-                return Err("FACTORS: claim slot order".into());
-            }
 
             println!(
                 "MODEL_WEIGHT_FACTOR index={} slot={} X={} layer={} unit={} groups={} rows={}",
@@ -343,15 +386,18 @@ pub fn run_group(
 
     // Embedding belongs only to G0.
     if has_embedding {
-        missing.push(32);
+        missing.push(ordinary_claims);
     }
 
     claims.sort_by_key(|c| c.index);
     missing.sort_unstable();
 
-    let expected_missing: Vec<usize> = (28..total_claims).collect();
+    let projected_claims = ordinary_claims
+        .checked_sub(layers_per_group)
+        .ok_or("FACTORS: QK claim count")?;
+    let expected_missing: Vec<usize> = (projected_claims..total_claims).collect();
 
-    if claims.len() != 28 || missing != expected_missing {
+    if claims.len() != projected_claims || missing != expected_missing {
         return Err(format!(
             "FACTORS: claim inventory actual={} missing={missing:?}",
             claims.len()
@@ -390,7 +436,7 @@ pub fn run_group(
     }
 
     println!(
-        "MODEL_WEIGHT_FACTORS_OK constructed=28 pending={} total={}",
+        "MODEL_WEIGHT_FACTORS_OK constructed={projected_claims} pending={} total={}",
         missing.len(),
         total_claims,
     );
@@ -398,7 +444,7 @@ pub fn run_group(
     println!("MODEL_WEIGHT_PENDING_INDICES={missing:?}");
 
     println!(
-        "MODEL_GAMMA_PARTIAL rows={} nonzero={} claims=28",
+        "MODEL_GAMMA_PARTIAL rows={} nonzero={} claims={projected_claims}",
         gamma.len(),
         nonzero
     );
