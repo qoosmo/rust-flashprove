@@ -187,23 +187,11 @@ pub fn run(
         policy_lid(policy)?,
     )?;
 
-    let supported = matches!(
-        (
-            smallness.plan.matrix_rows,
-            smallness.plan.tau,
-            g.dt,
-            g.rk,
-            g.nt,
-            g.v,
-            g.d
-        ),
-        (65536, 128, 23, 1, 2, 24, 11)
-            | (30720, 128, 22, 1, 2, 23, 11)
-            | (40960, 128, 23, 1, 2, 24, 11)
-    );
-
-    if !supported || state.next_slot != smallness.first_slot {
-        return Err("DIGIT_FOREST: reference geometry".into());
+    // This implementation has two digit calls and one tree-selection bit.
+    // Reject layouts requiring multiple trees per call.
+    if g.rk != 1 || g.nt != 2 || g.d != 11 || smallness.plan.tau != 128
+        || state.next_slot != smallness.first_slot {
+        return Err("DIGIT_FOREST: unsupported two-call geometry".into());
     }
 
     let first_slot = state.next_slot;
