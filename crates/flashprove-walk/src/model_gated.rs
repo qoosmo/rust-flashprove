@@ -80,23 +80,26 @@ fn endpoint(
     point: &[E],
     routed: bool,
 ) -> Result<A, String> {
-    let mu = if routed { 16 } else { 18 };
+    let mu = point.len();
+    let t = plan.tensor(tensor)?;
+    let layers = usize::try_from(t.tensor.count).map_err(|_| "GATED: layer count")?;
+    let width = usize::try_from(t.tensor.width).map_err(|_| "GATED: tensor width")?;
+    let s2 = usize::try_from(plan.s2).map_err(|_| "GATED: block size")?;
+    if layers != 4 || !width.is_power_of_two() || !s2.is_power_of_two() || width % (2*s2) != 0 {
+        return Err("GATED: unsupported endpoint geometry".into());
+    }
+    let layers = if routed { layers / 2 } else { layers };
+    let blocks = if routed { width / (2*s2) } else { width / s2 };
+    let high_bits = (layers * blocks).trailing_zeros() as usize;
 
-    if point.len() != mu {
+    if mu <= high_bits {
         return Err("GATED: endpoint dimension".into());
     }
-
-    // hiTab(r, la, ...), where la = 8.
-    let hi = eq_table(&point[..mu - 8])?;
-
-    let t = plan.tensor(tensor)?;
+    let hi = eq_table(&point[..high_bits])?;
 
     let table = plan.table(if routed { "af@Z_b" } else { "af@Z_a" })?;
 
     let mut out = A::new(Affine::slot(slot));
-
-    let layers = if routed { 2 } else { 4 };
-    let blocks = if routed { 128 } else { 256 };
 
     if hi.len() != layers * blocks {
         return Err("GATED: endpoint weight geometry".into());
@@ -106,7 +109,7 @@ fn endpoint(
         let lam = if routed { 2 * i + 1 } else { i };
 
         for j in 0..blocks {
-            let kh = if routed { 128 + j } else { j };
+            let kh = if routed { blocks + j } else { j };
 
             let a = model_access::long(table, &t.tensor, lam as u64, kh as u64, plan.s2)?;
 
@@ -131,10 +134,6 @@ fn layer(
     routed: bool,
 ) -> Result<ProductLayer, String> {
     let mu = rho.len();
-
-    if mu != if routed { 16 } else { 18 } {
-        return Err("GATED: product dimension".into());
-    }
 
     let order = range_order(mu)?;
 
@@ -185,7 +184,9 @@ fn layer(
 
     let right_binding = endpoint(plan, "u", right, &point, routed)?;
 
-    let expected = if routed { 512 } else { 2048 };
+    let width = plan.tensor("s")?.tensor.width;
+    let expected = usize::try_from(if routed { 2 * width / plan.s2 } else { 8 * width / plan.s2 })
+        .map_err(|_| "GATED: coefficient count overflow")?;
 
     for form in [&left_binding, &right_binding] {
         if form.entries.len() != expected {
@@ -220,7 +221,7 @@ fn layer(
     println!(
         "MODEL_GATED_TABLE_POINT name={} point={:?}",
         if routed { "Z_b" } else { "Z_a" },
-        &point[mu - 8..]
+        &point[(if routed { width / plan.s2 } else { 4 * width / plan.s2 }).trailing_zeros() as usize..]
     );
 
     Ok(ProductLayer {
@@ -240,14 +241,11 @@ pub fn run(
     state: &mut LookupState,
     plan: &ModelPlan,
     key_point: &[E],
+    key_tree_bits: usize,
     tokens: &TokenState,
     stack: &StackState,
 ) -> Result<GatedState, String> {
-    if state.at != 930 {
-        return Err("GATED: G0 transcript boundary".into());
-    }
-
-    run_at(proof, chain, state, plan, key_point, tokens, stack)
+    run_policy(proof, chain, state, plan, key_point, key_tree_bits, tokens, stack)
 }
 
 /// Shared gated-product reduction with an
@@ -261,21 +259,41 @@ pub fn run_at(
     tokens: &TokenState,
     stack: &StackState,
 ) -> Result<GatedState, String> {
-    if state.next_slot != 1902
-        || key_point.len() != 24
-        || stack.point.len() != 15
-        || tokens.tt.point.len() != 6
-    {
+    if state.next_slot != 1902 || key_point.len() != 24 || stack.point.len() != 15 || tokens.tt.point.len() != 6 {
         return Err("GATED: initial state mismatch".into());
+    }
+    run_policy(proof, chain, state, plan, key_point, 20, tokens, stack)
+}
+
+fn run_policy(
+    proof: &[u8], chain: &ChainWalk, state: &mut LookupState,
+    plan: &ModelPlan, key_point: &[E], key_tree_bits: usize,
+    tokens: &TokenState, stack: &StackState,
+) -> Result<GatedState, String> {
+    let geo = &stack.geometry;
+    let lt = tokens.tt.point.len();
+    if !geo.f.is_power_of_two() || geo.fe.checked_mul(2) != Some(geo.f)
+        || stack.point.len() != geo.bits || lt == 0
+        || plan.tensor("s")?.tensor.width != geo.f as u64 {
+        return Err("GATED: unsupported policy geometry".into());
+    }
+    let wd = 2 + geo.f.trailing_zeros() as usize;
+    let lfe = geo.fe.trailing_zeros() as usize;
+    let zt_start = key_tree_bits.checked_sub(lt).ok_or("GATED: key point width")?;
+    let zt = key_point.get(zt_start..key_tree_bits).ok_or("GATED: key point width")?;
+    let mu1 = wd + lt;
+    let mu2 = 1 + lfe + lt;
+    if wd > stack.point.len() || lfe > stack.point.len() {
+        return Err("GATED: stack point width".into());
     }
 
     let start_at = state.at;
     let start_slot = state.next_slot;
     let start_equations = state.equations.len();
 
-    let mut rho1: Vec<E> = stack.point[..12].iter().rev().copied().collect();
+    let mut rho1: Vec<E> = stack.point[..wd].iter().rev().copied().collect();
 
-    rho1.extend_from_slice(&key_point[14..20]);
+    rho1.extend_from_slice(zt);
 
     let h1 = layer(
         proof,
@@ -299,7 +317,7 @@ pub fn run_at(
 
     let mut rho2 = vec![eta];
 
-    rho2.extend(stack.point[..9].iter().rev().copied());
+    rho2.extend(stack.point[..lfe].iter().rev().copied());
 
     rho2.extend_from_slice(&tokens.tt.point);
 
@@ -307,8 +325,8 @@ pub fn run_at(
 
     state.slots.require_initialized(state.next_slot as usize)?;
 
-    if state.next_slot != start_slot + 78
-        || state.at != start_at + 43
+    if state.next_slot != start_slot + (2 * (mu1 + mu2) + 10) as u32
+        || state.at != start_at + mu1 + mu2 + 9
         || state.equations.len() != start_equations
     {
         return Err(format!(
