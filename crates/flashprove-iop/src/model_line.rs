@@ -195,7 +195,7 @@ impl LineContext<'_> {
     }
 
     pub fn line(&self, sn: &str, lam: u64, ew: &[E], wh: &[E]) -> Result<A, String> {
-        if lam >= 4 || self.group >= 2 || ew.is_empty() {
+        if lam >= 4 || self.group >= self.scales.layers() / 4 || ew.is_empty() {
             return Err("LINE: layer geometry".into());
         }
 
@@ -220,7 +220,9 @@ impl LineContext<'_> {
                 let hi = sn == "GH" || sn == "UH";
                 let rh = if up { "ru" } else { "rg" };
 
-                if ew.len() != 1024 {
+                let width = self.plan.tensor(rh)?.tensor.width as usize;
+                let shared = self.plan.shared_gate_width;
+                if ew.len() != width || shared > width {
                     return Err("LINE: gate width".into());
                 }
 
@@ -228,11 +230,15 @@ impl LineContext<'_> {
 
                 let ranges = if moe {
                     vec![
-                        (0, 512, self.scales.kl(l, if up { 5 } else { 4 })?),
-                        (512, 1024, self.scales.kl_moe(l, if up { 2 } else { 1 })?),
+                        (0, shared, self.scales.kl(l, if up { 5 } else { 4 })?),
+                        (
+                            shared,
+                            width,
+                            self.scales.kl_moe(l, if up { 2 } else { 1 })?,
+                        ),
                     ]
                 } else {
-                    vec![(0, 1024, self.scales.kl(l, if up { 5 } else { 4 })?)]
+                    vec![(0, width, self.scales.kl(l, if up { 5 } else { 4 })?)]
                 };
 
                 for (a, b, k) in ranges {
@@ -264,13 +270,15 @@ impl LineContext<'_> {
             "UT" => Ok(add(s("u")?, constant(pw(15) * w))),
 
             "QK" | "QKH" => {
-                if ew.len() != 768 {
+                let query = self.plan.tensor("q")?.tensor.width as usize;
+                let total = self.plan.tensor("qkw")?.tensor.width as usize;
+                if ew.len() != total {
                     return Err("LINE: QK width".into());
                 }
 
                 let mut out = constant(E::ZERO);
 
-                for (a, b, k) in [(0, 512, kq), (512, 768, kk)] {
+                for (a, b, k) in [(0, query, kq), (query, total, kk)] {
                     let wb = sum(&ew[a..b]);
 
                     let r = self.sl("rqk", lam, wh, a, b, 0)?;
@@ -340,19 +348,23 @@ impl LineContext<'_> {
                 ))
             }
 
-            "CQK" => Ok(add(
-                add(
-                    s("qkw")?,
-                    scale(
-                        add(
-                            self.sl("q", lam, wh, 0, 512, 0)?,
-                            self.sl("kx", lam, wh, 512, 768, 512)?,
+            "CQK" => {
+                let query = self.plan.tensor("q")?.tensor.width as usize;
+                let total = self.plan.tensor("qkw")?.tensor.width as usize;
+                Ok(add(
+                    add(
+                        s("qkw")?,
+                        scale(
+                            add(
+                                self.sl("q", lam, wh, 0, query, 0)?,
+                                self.sl("kx", lam, wh, query, total, query)?,
+                            ),
+                            pw(28),
                         ),
-                        pw(28),
                     ),
-                ),
-                constant(w * fc),
-            )),
+                    constant(w * fc),
+                ))
+            }
 
             "CV" => Ok(add(add(s("vw")?, scale(s("v")?, pw(28))), constant(w * fc))),
 
@@ -396,7 +408,7 @@ impl LineContext<'_> {
                     )),
 
                     "DD" => {
-                        if ew.len() != 4 {
+                        if ew.len() as u64 != self.plan.tensor("lr")?.tensor.width {
                             return Err("LINE: DD width".into());
                         }
 

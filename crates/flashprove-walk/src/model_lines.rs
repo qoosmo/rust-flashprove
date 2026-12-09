@@ -49,27 +49,34 @@ pub fn run_group(
     let mut instances = 0;
     let skipped = 0;
 
+    let block = plan.s2 as usize;
+    let bits = block.trailing_zeros() as usize;
+
     for (q, c) in placed.iter().enumerate() {
         let local = &join.calls[q];
 
         let el = local.layer_weights()?;
         let ej = local.column_weights()?;
 
-        let ls = 2;
-        let eh = eq_table(&local.columns[..local.columns.len() - ls])?;
+        let high_bits = local
+            .columns
+            .len()
+            .checked_sub(bits)
+            .ok_or("LINE: column point width")?;
+        let eh = eq_table(&local.columns[..high_bits])?;
 
         for seg in &c.segments {
             let ew = seg.positions.iter().map(|&j| ej[j]).collect::<Vec<_>>();
 
-            let wh = if ew.len() % 4 == 0 && seg.name != "ROW" {
+            let wh = if ew.len() % block == 0 && seg.name != "ROW" {
                 seg.positions
-                    .chunks_exact(4)
+                    .chunks_exact(block)
                     .map(|p| {
-                        if p[0] % 4 != 0 || p.iter().enumerate().any(|(i, &j)| j != p[0] + i) {
+                        if p[0] % block != 0 || p.iter().enumerate().any(|(i, &j)| j != p[0] + i) {
                             return Err("LINE: nonaligned feature block");
                         }
 
-                        Ok(eh[p[0] / 4])
+                        Ok(eh[p[0] / block])
                     })
                     .collect::<Result<Vec<_>, _>>()?
             } else {

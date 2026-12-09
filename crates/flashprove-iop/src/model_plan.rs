@@ -59,6 +59,7 @@ pub struct ModelPlan {
     pub order: Vec<String>,
     pub total: u64,
     pub s2: u64,
+    pub shared_gate_width: usize,
 }
 
 fn number(p: &BTreeMap<&str, u64>, k: &str) -> Result<u64, String> {
@@ -274,6 +275,7 @@ impl ModelPlan {
             order,
             total,
             s2,
+            shared_gate_width: number(&p, "fe")? as usize,
         })
     }
 
