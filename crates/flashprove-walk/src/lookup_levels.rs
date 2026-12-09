@@ -740,6 +740,7 @@ pub fn run(
         &mut state,
         &model_plan,
         &key.rho,
+        forest.dt as usize,
         &tokens,
         &stack,
     )?;
