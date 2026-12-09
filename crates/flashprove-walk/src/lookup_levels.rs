@@ -946,12 +946,14 @@ pub fn run(
     // through the complete native ReqLayout.
     let physical_masks = state.slots.materialize(&segment_batch.row.hidden)?;
 
+    let u3_size = usize::try_from(model_plan.total).map_err(|_| "MODEL PHYSICAL: U3 size")?;
+    let u3_capacity = u3_size.checked_next_power_of_two().ok_or("MODEL PHYSICAL: U3 capacity")?;
     let mut physical = crate::model_physical_req::partial_equation(
         &segment_batch.row,
         &physical_masks,
         0,
-        167328,
-        262144,
+        u3_size,
+        u3_capacity,
         state.next_slot as usize,
     )?;
 
@@ -966,7 +968,7 @@ pub fn run(
 
     let mut nonzero = 0_usize;
 
-    for j in 0..262144_u64 {
+    for j in 0..u3_capacity as u64 {
         let v = u3.on_columns.at(j)?;
 
         let expected = segment_batch
@@ -986,8 +988,8 @@ pub fn run(
     }
 
     println!(
-        "MODEL_PHYSICAL_U3_OK logical=167328 capacity=262144 nonzero={}",
-        nonzero
+        "MODEL_PHYSICAL_U3_OK logical={} capacity={} nonzero={}",
+        u3_size, u3_capacity, nonzero
     );
 
     crate::model_physical_req::append_digit_bindings(&mut physical, &smallness_claims, 0)?;
@@ -1007,11 +1009,12 @@ pub fn run(
         return Err("MODEL PHYSICAL: smallness ZZ term count".into());
     }
 
-    println!("MODEL_PHYSICAL_ZZ_SMALLNESS_OK ties=9 reads=1187 terms=2");
+    println!("MODEL_PHYSICAL_ZZ_SMALLNESS_OK ties=9 reads={} terms=2",functional_reads.rows.len());
 
-    crate::model_physical_req::append_symbol_ties(
+    crate::model_physical_req::append_symbol_ties_plan(
         &mut physical,
         &smallness_claims.ties,
+        &smallness.plan,
         smallness_claims.chi,
         0,
     )?;
@@ -1020,9 +1023,13 @@ pub fn run(
         return Err("MODEL PHYSICAL: symbol term count".into());
     }
 
-    println!("MODEL_PHYSICAL_SYMBOLS_OK pk=7 px=2 packed_rows=21849");
+    println!("MODEL_PHYSICAL_SYMBOLS_OK pk=7 px=2 packed_rows={}",smallness.plan.matrices.iter().map(|m|m.rows.div_ceil(3)).sum::<usize>());
 
-    crate::model_physical_req::export_physical(&physical)?;
+    if u3_size == 167328 {
+        crate::model_physical_req::export_physical(&physical)?;
+    } else if std::env::var_os("RUSTFLASH_PHYSICAL_DUMP").is_some() {
+        return Err("MODEL PHYSICAL: full-size differential exporter not implemented".into());
+    }
 
     for (i, t) in physical.terms.iter().enumerate() {
         println!(
