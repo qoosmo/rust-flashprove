@@ -30,14 +30,15 @@ fn last(point: &[E], n: usize) -> Result<&[E], String> {
 
 /// longPhi(p, ls=2, lt=6).
 pub fn long_phi(point: &[E]) -> Result<Vec<E>, String> {
-    if point.len() != 8 {
+    if !matches!(point.len(), 8 | 16) {
         return Err("MODEL_READS: long point length".into());
     }
 
-    let feature = eq_table(&point[..2])?;
-    let token = eq_table(&point[2..])?;
+    let ls = if point.len() == 8 {2} else {6};
+    let feature = eq_table(&point[..ls])?;
+    let token = eq_table(&point[ls..])?;
 
-    let mut out = Vec::with_capacity(256);
+    let mut out = Vec::with_capacity(1 << point.len());
 
     for &a in &feature {
         for &b in &token {
@@ -49,7 +50,7 @@ pub fn long_phi(point: &[E]) -> Result<Vec<E>, String> {
 }
 
 fn short_phi(point: &[E]) -> Result<Vec<E>, String> {
-    if point.len() != 6 {
+    if !matches!(point.len(), 6 | 10) {
         return Err("MODEL_READS: short point length".into());
     }
 
@@ -57,7 +58,7 @@ fn short_phi(point: &[E]) -> Result<Vec<E>, String> {
 }
 
 pub fn long_point(feature: &[E], token: &[E]) -> Result<Vec<E>, String> {
-    if feature.len() != 2 || token.len() != 6 {
+    if !matches!((feature.len(), token.len()), (2,6) | (6,10)) {
         return Err("MODEL_READS: combined point shape".into());
     }
 
@@ -99,11 +100,10 @@ fn family(name: &str) -> Result<(usize, usize), String> {
     }
 }
 
-fn coefficients(name: &str, p: &Points<'_>) -> Result<Vec<E>, String> {
-    if p.key.len() != 24 {
-        return Err("MODEL_READS: forest point shape".into());
-    }
-    let z = &p.key[12..20];
+fn coefficients(name: &str, p: &Points<'_>, dt: usize, ls: usize, lt: usize) -> Result<Vec<E>, String> {
+    let la = ls + lt;
+    let start = dt.checked_sub(la).ok_or("MODEL_READS: forest point width")?;
+    let z = p.key.get(start..dt).ok_or("MODEL_READS: forest point shape")?;
 
     match name {
         "b-bits-0" => Ok(p.bits0.to_vec()),
@@ -117,9 +117,9 @@ fn coefficients(name: &str, p: &Points<'_>) -> Result<Vec<E>, String> {
             match suffix {
                 "Z" => long_phi(z),
 
-                "zt" => short_phi(&p.key[14..20]),
+                "zt" => short_phi(&z[ls..]),
 
-                "Z_V" => long_phi(last(&p.tokens.norm.point, 8)?),
+                "Z_V" => long_phi(last(&p.tokens.norm.point, la)?),
 
                 "P_V" => short_phi(&p.tokens.pv),
 
@@ -129,11 +129,11 @@ fn coefficients(name: &str, p: &Points<'_>) -> Result<Vec<E>, String> {
 
                 "Z_E" => long_phi(&p.tokens.ze),
 
-                "Y" => long_phi(&long_point(&z[..2], &p.tokens.tt.point)?),
+                "Y" => long_phi(&long_point(&z[..ls], &p.tokens.tt.point)?),
 
-                "Z_a" => long_phi(last(&p.gated.h1.point, 8)?),
+                "Z_a" => long_phi(last(&p.gated.h1.point, la)?),
 
-                "Z_b" => long_phi(last(&p.gated.h2.point, 8)?),
+                "Z_b" => long_phi(last(&p.gated.h2.point, la)?),
 
                 _ => Err(format!("MODEL_READS: unknown point {suffix}")),
             }
@@ -203,12 +203,14 @@ pub fn inventory(
 
     let expected_functions = 31 - model_group;
 
-    let expected_entries = 167328_u64 - 640 * model_group as u64;
+    let lt = points.tokens.tt.point.len();
+    let ls = model.s2.trailing_zeros() as usize;
+    let dt = match (ls, lt) { (2,6) => 20, (6,10) => 24, _ => return Err("MODEL_READS: unsupported context".into()) };
+    if points.key.len() < dt || !model.s2.is_power_of_two() { return Err("MODEL_READS: key geometry".into()); }
 
     if model.order.len() != expected_families
-        || model.total != expected_entries
         || small.matrices.len() != 9
-        || (has_embedding && points.tokens.ze.len() != 8)
+        || (has_embedding && points.tokens.ze.len() != ls + lt)
         || (!has_embedding && !points.tokens.ze.is_empty())
     {
         return Err("MODEL_READS: reference inventory shape".into());
@@ -228,7 +230,7 @@ pub fn inventory(
             return Err("MODEL_READS: table allocation gap".into());
         }
 
-        let phi = coefficients(name, points)?;
+        let phi = coefficients(name, points, dt, ls, lt)?;
 
         let before = functions.len();
 
@@ -281,7 +283,7 @@ pub fn run(
 
     let model_group = usize::from(!has_embedding);
 
-    let expected_reads = if has_embedding { 1187 } else { 1155 };
+    let expected_reads = crate::model_smallness_claims::functional_read_count(model)?;
 
     let expected_entries = model.total as usize;
 
