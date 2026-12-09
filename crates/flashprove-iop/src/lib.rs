@@ -26,6 +26,8 @@ pub mod bat;
 pub mod book;
 pub mod claims;
 pub mod code;
+pub mod encode;
+
 pub mod cs;
 pub mod ext;
 pub mod fold;
