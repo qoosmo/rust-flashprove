@@ -51,12 +51,12 @@ impl ClaimPlan {
         matrices: usize,
         reads: usize,
     ) -> Result<Self, String> {
-        if (layers, ha, lt) != (4, 2, 6)
-            || main_forest != 72
-            || digit_forest != 66
-            || matrices != 5
-            || reads != 838
-        {
+        let supported = match (layers, ha, lt) {
+            (4, 2, 6) => (main_forest, digit_forest, reads) == (72, 66, 838),
+            (4, 5, 10) => main_forest > 0 && digit_forest > 0 && reads > 0,
+            _ => false,
+        };
+        if !supported || matrices != 5 {
             return Err("A0 SETTLEMENT: unsupported geometry".into());
         }
 
@@ -74,6 +74,7 @@ impl ClaimPlan {
             });
 
             at += count;
+            at - count
         };
 
         // Claims 1 and 2.
@@ -113,10 +114,8 @@ impl ClaimPlan {
         // Claim 9.
         add("main-multiplicities", 3);
 
-        let ordinary = 278;
-
         // Claim 10.
-        add("digit-forest", digit_forest);
+        let ordinary = add("digit-forest", digit_forest);
         add("digit-bindings", 4);
         add("matrix-ties", matrices);
         add("functional-reads", reads);
@@ -126,10 +125,6 @@ impl ClaimPlan {
             ordinary,
             total: at,
         };
-
-        if plan.section("digit-forest")?.first != ordinary || plan.total != 1191 {
-            return Err("A0 SETTLEMENT: claim accounting".into());
-        }
 
         plan.validate()?;
 
@@ -189,12 +184,10 @@ pub fn run(chain: &ChainWalk, mut bound: A0DigitBindings) -> Result<A0Settlement
         .public
         .geometry;
 
-    if state.at != context.arithmetic_at(3194)?
-        || state.next_slot != 3076
-        || state.equations.len() != 138
+    let forest = &bound.digits.forest;
+    if state.next_slot as usize != forest.first_slot as usize + forest.geometry.slots()
+        || state.equations.len() != forest.first_equation + forest.geometry.equations()
         || bound.bindings.len() != 4
-        || bound.digits.forest.first_equation != 72
-        || a.allocation.total != 34152
     {
         return Err("A0 SETTLEMENT: invalid initial state".into());
     }
@@ -233,7 +226,7 @@ pub fn run(chain: &ChainWalk, mut bound: A0DigitBindings) -> Result<A0Settlement
 
     if next.name != "BAT"
         || next.message_bytes != 0
-        || next.round != context.arithmetic_at(3196)? as u64
+        || next.round != (state.at + 2) as u64
     {
         return Err("A0 SETTLEMENT: BAT boundary".into());
     }
@@ -298,8 +291,8 @@ pub fn run(chain: &ChainWalk, mut bound: A0DigitBindings) -> Result<A0Settlement
     )?;
 
     if reads.rows.len() != claims.section("functional-reads")?.count
-        || reads.covered_entries != 34152
-        || reads.combination_weights.len() != 128
+        || reads.covered_entries != a.allocation.total
+        || reads.combination_weights.len() != plan.tau
     {
         return Err("A0 SETTLEMENT: read inventory".into());
     }
@@ -309,7 +302,7 @@ pub fn run(chain: &ChainWalk, mut bound: A0DigitBindings) -> Result<A0Settlement
     for (q, r) in reads.rows.iter().enumerate() {
         if r.exponent != base + q * plan.step
             || r.u3_indices.len() != r.u3_weights.len()
-            || r.u3_indices.iter().any(|&j| j >= 34152)
+            || r.u3_indices.iter().any(|&j| j >= a.allocation.total)
         {
             return Err("A0 SETTLEMENT: functional read order".into());
         }

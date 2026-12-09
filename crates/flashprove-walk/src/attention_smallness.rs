@@ -394,23 +394,16 @@ impl A0Smallness {
 
         let state = &mut self.reads.maxima.values.scores.attention.lookup.state;
 
-        if state.at != context.arithmetic_at(2562)?
-            || state.next_slot != 1929
-            || state.equations.len() != 72
-        {
-            return Err("A0 DIGITS: invalid entry state".into());
-        }
+        let first_slot = state.next_slot;
+        let first_equation = state.equations.len();
 
         let forest =
             crate::model_smallness_forest::run(proof, chain, state, &self.smallness, policy)?;
 
-        if forest.first_slot != 1929
-            || forest.first_equation != 72
-            || forest.geometry.v != 23
-            || forest.geometry.d != 11
-            || forest.geometry.padding_per_call != 262144
-            || state.next_slot != 3076
-            || state.equations.len() != 138
+        if forest.first_slot != first_slot
+            || forest.first_equation != first_equation
+            || state.next_slot as usize != first_slot as usize + forest.geometry.slots()
+            || state.equations.len() != first_equation + forest.geometry.equations()
         {
             return Err(format!(
                 "A0 DIGITS: final accounting slots={} equations={} next_round={}",
@@ -427,11 +420,11 @@ impl A0Smallness {
 
         if next.name != "BAT-sigma"
             || next.message_bytes != 0
-            || next.round != context.arithmetic_at(3195)? as u64
+            || next.round != (state.at + 1) as u64
         {
             return Err(format!(
                 "A0 DIGITS: expected final BAT-sigma at {}, got {} {}",
-                context.arithmetic_at(3195)?,
+                state.at + 1,
                 next.round,
                 next.name,
             ));
@@ -508,13 +501,6 @@ impl A0Digits {
 
         let plan = &self.small.smallness.plan;
 
-        if state.at != context.arithmetic_at(3194)?
-            || state.next_slot != 3076
-            || state.equations.len() != 138
-        {
-            return Err("A0 BIND: invalid entry state".into());
-        }
-
         let bindings = crate::model_smallness_claims::digit_bindings(
             &self.forest,
             plan.matrix_rows,
@@ -551,8 +537,8 @@ impl A0Digits {
 
                 match t.array {
                     "ZZ" => {
-                        if t.rows.len() != 128
-                            || t.columns.len() != 30720
+                        if t.rows.len() != plan.tau
+                            || t.columns.len() != plan.matrix_rows
                             || end > plan.zz_columns()
                         {
                             return Err("A0 BIND: ZZ dimensions".into());
@@ -590,7 +576,7 @@ impl A0Digits {
 
         if term_count != 5
             || bindings[0].terms[0].first_column != 0
-            || bindings[0].terms[1].first_column != 30720
+            || bindings[0].terms[1].first_column != plan.matrix_rows
         {
             return Err("A0 BIND: physical offset inventory".into());
         }
@@ -600,7 +586,12 @@ impl A0Digits {
             context.name()
         );
 
-        println!("{}_DIGIT_COUNT real=7864320 padding=524288", context.name());
+        println!(
+            "{}_DIGIT_COUNT real={} padding={}",
+            context.name(),
+            2 * self.forest.geometry.real_per_call,
+            2 * self.forest.geometry.padding_per_call,
+        );
 
         println!("{}_DIGIT_BINDINGS_NATIVE=PASS", context.name());
         println!("{}_DIGIT_COMMITMENT_DISCHARGE=PENDING", context.name());
