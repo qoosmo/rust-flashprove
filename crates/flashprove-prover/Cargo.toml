@@ -11,3 +11,4 @@ description = "CPU generation primitives for the FlashProve prover"
 flashprove-field = { path = "../flashprove-field" }
 flashprove-iop = { path = "../flashprove-iop" }
 flashprove-merkle = { path = "../flashprove-merkle" }
+getrandom = { version = "0.2.15", features = ["std"] }
