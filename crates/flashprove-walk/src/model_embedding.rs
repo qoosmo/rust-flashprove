@@ -127,7 +127,7 @@ impl RequestTokens {
             words(header)?
         };
 
-        if h.len() < 28 || h[0] != 0x4d363100 || h[3] != 6 || h[13] as usize != vocabulary {
+        if h.len() < 28 || h[0] != 0x4d363100 || h[3] as usize != self.tokens.len().trailing_zeros() as usize || h[13] as usize != vocabulary {
             return Err("EMBEDDING: statement header geometry".into());
         }
 
@@ -144,8 +144,8 @@ impl RequestTokens {
         }
 
         println!(
-            "MODEL_REQUEST_BINDING_OK words=66 tokens=64 start={} end={} domain=10",
-            self.start, self.end
+            "MODEL_REQUEST_BINDING_OK words={} tokens={} start={} end={} domain=10",
+            self.tokens.len()+2, self.tokens.len(), self.start, self.end
         );
 
         Ok(())
@@ -163,7 +163,9 @@ pub fn stream_binding(
 ) -> Result<U3Equation, String> {
     let weights = eq_table(&tokens.tkh)?;
 
-    if weights.len() != 128 || plan.s2 != 4 || plan.xb.limbs != 5 {
+    if plan.s2 == 0 || plan.xb.width % plan.s2 != 0
+        || weights.len() as u64 != plan.xb.width.next_power_of_two() / plan.s2
+        || plan.xb.limbs != 5 {
         return Err("EMBEDDING: stream binding geometry".into());
     }
 
@@ -173,7 +175,7 @@ pub fn stream_binding(
 
     row.hidden.add_scaled(&Affine::slot(slot), E::ZERO - E::ONE);
 
-    for (kh, &w) in weights.iter().enumerate() {
+    for (kh, &w) in weights.iter().take((plan.xb.width / plan.s2) as usize).enumerate() {
         let mut scale = E::ONE;
 
         let radix = E::from_base(flashprove_field::Fp::from_canonical(256).unwrap());
@@ -206,9 +208,11 @@ pub fn complete(
         return Err("EMBEDDING: incomplete initial claim set".into());
     }
 
+    let layer = projection.layout.units.iter().find(|u| u.x == 12)
+        .ok_or("EMBEDDING: missing embedding unit")?.layer;
     let claim = embedding_claim(
         &projection.layout,
-        8,
+        layer,
         &request.tokens,
         &tokens.ze,
         &tokens.tkh,
