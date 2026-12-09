@@ -264,11 +264,11 @@ pub fn inspect(proof: &[u8], chain: &ChainWalk, parameters: &[u8]) -> Result<Req
         );
     }
 
-    if ids.len() != 5 || book.trees() != 2 || answers.len() != 4 {
-        return Err("REQ START: unexpected reference geometry".into());
+    if ids.len() != notices.len() || book.trees() == 0 || answers.len() != count {
+        return Err("REQ START: initial SEND inventory".into());
     }
 
-    println!("REQ_START_SEND_OK oracles=5 trees=2 sample_rows=4");
+    println!("REQ_START_SEND_OK oracles={} trees={} sample_rows={}",ids.len(),book.trees(),answers.len());
 
     println!("REQ_START_SCOPE=NATIVE_SAMPLE_EQUATION_RECONSTRUCTION_NOT_A_VERDICT");
 
@@ -319,6 +319,7 @@ fn batch_g0(
     proof: &[u8],
     chain: &ChainWalk,
     fresh_mask: flashprove_iop::relation::OracleId,
+    bat_round:usize,
 ) -> Result<
     (
         flashprove_iop::fold::FoldShape,
@@ -328,8 +329,6 @@ fn batch_g0(
 > {
     use flashprove_iop::relation::RowKind;
     use flashprove_iop::{bat, fold};
-
-    let bat_round = 1654_usize;
 
     let raw = message(proof, chain, bat_round, "BAT", RoundKind::Algebraic)?;
 
@@ -600,17 +599,38 @@ impl RequestState {
         chain: &ChainWalk,
         equation: &ReqEquation,
     ) -> Result<G0Bat, String> {
-        crate::model_physical_req::validate_g0_handoff(equation)?;
+        self.admit_g0_impl(proof,chain,equation,None,3204)
+    }
+
+    pub fn admit_g0_sized(
+        self, proof:&[u8], chain:&ChainWalk, equation:&ReqEquation,
+        policy:&[u8], expected_masks:usize,
+    )->Result<G0Bat,String>{
+        self.admit_g0_impl(proof,chain,equation,Some(policy),expected_masks)
+    }
+
+    fn admit_g0_impl(
+        mut self, proof:&[u8], chain:&ChainWalk, equation:&ReqEquation,
+        policy:Option<&[u8]>, expected_masks:usize,
+    )->Result<G0Bat,String>{
+        crate::model_physical_req::validate_g0_handoff_sized(equation,expected_masks)?;
+        let context = policy.map(|p| crate::native_model_smallness::policy_number(p,"lt")).transpose()?.unwrap_or(6);
+        // Explicit audit-profile boundaries; dynamic round planner integration remains separate.
+        let (u3_round,digit_round,bat_round) = match context {
+            6=>(989,992,1654),
+            10=>(1219,1222,1971),
+            _=>return Err("G0 ADMISSION: unsupported context".into()),
+        };
 
         let send_rounds: Vec<_> = chain
             .rounds
             .iter()
-            .take(1653)
+            .take(bat_round-1)
             .filter(|r| r.name == "SEND seed")
             .map(|r| r.round)
             .collect();
 
-        if send_rounds != [1, 989, 992] {
+        if send_rounds != [1, u3_round as u64, digit_round as u64] {
             return Err(format!(
                 "G0 ADMISSION: unexpected SEND sequence {send_rounds:?}"
             ));
@@ -626,28 +646,28 @@ impl RequestState {
             return Err("G0 ADMISSION: wrong moment count".into());
         }
 
-        self.later(proof, chain, 1, 989)?;
-        self.later(proof, chain, 2, 992)?;
+        self.later(proof, chain, 1, u3_round)?;
+        self.later(proof, chain, 2, digit_round)?;
 
         self.layout
             .validate(&self.request.request, self.statement.codes())?;
 
-        // Reference-scope geometry check:
-        // actual array sizes are obtained from ReqLayout.
-        let expected = [
-            ("U3", 1, 167328, 1),
-            ("ZZ", 128, 131072, 2),
-            ("BZ", 32, 2048, 2),
-            ("M0", 2731, 247, 0),
-            ("M1", 2731, 247, 0),
-            ("M2", 2731, 247, 0),
-            ("M3", 1366, 160, 0),
-            ("M4", 1366, 14, 0),
-            ("M5", 2731, 2048, 0),
-            ("M6", 2731, 96, 0),
-            ("M7", 2731, 20, 0),
-            ("M8", 2731, 20, 0),
-        ];
+        let expected:Vec<(String,u64,u64,u32)> = if let Some(policy)=policy {
+            let model=flashprove_iop::model_plan::ModelPlan::reference(policy,0)?;
+            let b=usize::try_from(model.table("b-bits-0")?.len).map_err(|_|"G0 ADMISSION: plane width")?;
+            let (plan,_)=crate::model_smallness::geometry(&model,policy,b)?;
+            let mut v=vec![("U3".into(),1,model.total,1),("ZZ".into(),plan.tau as u64,plan.zz_columns() as u64,2),("BZ".into(),32,2048,2)];
+            for (i,m) in plan.matrices.iter().enumerate() {
+                v.push((format!("M{i}"),m.rows.div_ceil(3) as u64,m.columns as u64,0));
+            }
+            v
+        } else {
+            vec![("U3",1,167328,1),("ZZ",128,131072,2),("BZ",32,2048,2),
+                ("M0",2731,247,0),("M1",2731,247,0),("M2",2731,247,0),
+                ("M3",1366,160,0),("M4",1366,14,0),("M5",2731,2048,0),
+                ("M6",2731,96,0),("M7",2731,20,0),("M8",2731,20,0)]
+                .into_iter().map(|(n,r,c,m)|(n.to_string(),r,c,m)).collect()
+        };
 
         if self.layout.links[0].len() != expected.len() {
             return Err("G0 ADMISSION: layout inventory".into());
@@ -656,7 +676,7 @@ impl RequestState {
         for (name, nr, nc, moment) in expected {
             let a = self
                 .layout
-                .find(0, name)
+                .find(0, &name)
                 .ok_or("G0 ADMISSION: missing layout array")?;
 
             if a.matrix.size_i != nr || a.matrix.size_c != nc {
@@ -833,6 +853,7 @@ impl RequestState {
             proof,
             chain,
             fresh_mask,
+            bat_round,
         )?;
 
         println!("G0_REQ_DISCHARGE=PENDING");
@@ -847,7 +868,7 @@ impl RequestState {
             fold_shape,
             row,
             fresh_mask,
-            next_round: 1655,
+            next_round: bat_round+1,
         })
     }
 }
@@ -874,7 +895,7 @@ impl G0Bat {
 
         let first = self.next_round;
 
-        if k != 9 || h != 0 || first != 1655 {
+        if k == 0 || k > 20 || h != 0 {
             return Err("G0 FOLD: unexpected reference geometry".into());
         }
 
