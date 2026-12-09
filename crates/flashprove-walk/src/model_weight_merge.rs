@@ -153,6 +153,7 @@ fn merge_core(
     state: &mut LookupState,
     claim_slots: Vec<u32>,
     rho: E,
+    expected_lk: usize,
 ) -> Result<MergeCore, String> {
     if !matches!(claim_slots.len(), 1 | 32 | 33) {
         return Err("MERGE: invalid claim inventory".into());
@@ -182,10 +183,11 @@ fn merge_core(
 
     let target = state.slots.public_part(&start)?;
 
-    let lk = diagnostic_dimension(chain, state.at)?;
+    let lk = expected_lk;
+    if diagnostic_dimension(chain, state.at)? != lk { return Err("MERGE: policy/transcript dimension mismatch".into()); }
 
     println!(
-        "MODEL_WEIGHT_MERGE_PLAN claims={} lk={} first_slot={} dimension_source=transcript",
+        "MODEL_WEIGHT_MERGE_PLAN claims={} lk={} first_slot={} dimension_source=policy",
         claim_slots.len(),
         lk,
         state.next_slot
@@ -291,6 +293,19 @@ fn merge_core(
         state.at + 1,
     );
 
+    if std::env::var_os("FP_MIG01_MERGE_TRACE").is_some() {
+        println!("MERGE_RUST fvp 0 {fvp:?}");
+        println!("MERGE_RUST beta 0 {beta:?}");
+        println!("MERGE_RUST row_constant 0 {:?}", row.constant);
+        println!("MERGE_SLOT {outgoing_slot}");
+        for (i, x) in reduction.point.iter().enumerate() { println!("MERGE_RUST point {i} {x:?}"); }
+        for (i, x) in coefficients.iter().enumerate() { println!("MERGE_RUST coefficient {i} {x:?}"); }
+        for (i, x) in claim_slots.iter().enumerate() { println!("MERGE_CLAIM {i} {x}"); }
+        for (i, x) in &row.slots {
+            if *x != E::ZERO { println!("MERGE_RUST row_slot {i} {x:?}"); }
+        }
+    }
+
     Ok(MergeCore {
         claim_slots,
         coefficients,
@@ -307,8 +322,11 @@ pub fn run(
     chain: &ChainWalk,
     state: &mut LookupState,
     stack: &StackState,
+    policy: &[u8],
 ) -> Result<WeightMerge, String> {
-    if state.at != 973 || state.next_slot != 1980 || stack.weights != 1870 || stack.ends.len() != 37
+    let lk = crate::model_weight_factors::policy_layout(policy)?.lk;
+    let end = stack.weights.checked_add(32).ok_or("MERGE: claim slot overflow")?;
+    if stack.ends.len() != 37 || end > state.next_slot
     {
         return Err("MERGE: initial state mismatch".into());
     }
@@ -319,7 +337,7 @@ pub fn run(
 
     claim_slots.push(embedding_slot);
 
-    let result = merge_core(proof, chain, state, claim_slots, rho)?;
+    let result = merge_core(proof, chain, state, claim_slots, rho, lk)?;
 
     Ok(WeightMerge {
         claim_slots: result.claim_slots,
@@ -374,7 +392,7 @@ pub fn run_without_embedding(
         state.at + 1,
     );
 
-    merge_core(proof, chain, state, claim_slots, rho)
+    merge_core(proof, chain, state, claim_slots, rho, 11)
 }
 
 /// Common read-only interface for the
@@ -488,7 +506,7 @@ pub fn run_head(
 
     state.at += 1;
 
-    let result = merge_core(proof, chain, state, vec![claim_slot], rho)?;
+    let result = merge_core(proof, chain, state, vec![claim_slot], rho, 11)?;
 
     if result.rm.len() != 11
         || result.coefficients != [E::ONE]
