@@ -33,6 +33,8 @@ pub struct PublicAttention {
     pub tables: Vec<Vec<u64>>,
     pub softmax: Vec<u64>,
     pub lmb: u32,
+    pub score_bits: usize,
+    pub read_bits: usize,
 }
 
 fn segment(name: &str) -> Result<Segment, String> {
@@ -319,6 +321,7 @@ pub fn reconstruct(policy: &[u8], scales: &[u8], group: usize) -> Result<PublicA
         ("lidb", if full { 28 } else { 24 }),
         ("lmbA", if full { 14 } else { 13 }),
         ("lmS", if full { 16 } else { 11 }),
+        ("la", if full { 16 } else { 8 }),
     ] {
         if get(key)? != expected {
             return Err(format!("A0: unsupported policy parameter {key}"));
@@ -431,6 +434,8 @@ pub fn reconstruct(policy: &[u8], scales: &[u8], group: usize) -> Result<PublicA
         tables,
         softmax,
         lmb,
+        score_bits: get("lmS")? as usize,
+        read_bits: usize::try_from(get("la")?).map_err(|_| "A0: read width overflow")?,
     })
 }
 

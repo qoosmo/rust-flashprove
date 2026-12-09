@@ -77,7 +77,7 @@ pub fn block_rows(outer: &[E], inner: &[E]) -> Result<Vec<E>, &'static str> {
 
 /// tok(hi, lo) in the upstream verifier.
 pub fn token_phi(hi: &[E], lo: &[E]) -> Result<Vec<E>, &'static str> {
-    if hi.len() != 4 || lo.len() != 4 {
+    if !hi.len().is_power_of_two() {
         return Err("A0 READS: token geometry");
     }
 
@@ -88,12 +88,12 @@ pub fn token_phi(hi: &[E], lo: &[E]) -> Result<Vec<E>, &'static str> {
 
 /// lng(zc, ptk):
 /// retain the last ls feature coordinates.
-pub fn long_phi(zc: &[E], token: &[E]) -> Result<Vec<E>, &'static str> {
-    if zc.len() != 7 || token.len() != 64 {
-        return Err("A0 READS: long geometry");
-    }
-
-    let feature = eq_table(&zc[5..])?;
+pub fn long_phi(zc: &[E], token: &[E], feature_bits: usize) -> Result<Vec<E>, &'static str> {
+    let offset = zc
+        .len()
+        .checked_sub(feature_bits)
+        .ok_or("A0 READS: feature width")?;
+    let feature = eq_table(&zc[offset..])?;
 
     block_rows(&feature, token)
 }
@@ -103,19 +103,20 @@ pub fn long_phi(zc: &[E], token: &[E]) -> Result<Vec<E>, &'static str> {
 /// The unused sg=nt-1 slot contributes
 /// to neither marginal.
 pub fn tile_marginals(rp: &[E], rs: &[E]) -> Result<(Vec<E>, Vec<E>), &'static str> {
-    if rp.len() != 1 || rs.len() != 2 {
+    if !(2..=16).contains(&rs.len()) || rp.len() + 1 != rs.len() {
         return Err("A0 READS: tile geometry");
     }
 
     let ep = eq_table(rp)?;
     let es = eq_table(rs)?;
 
-    let mut wi = vec![E::ZERO; 4];
-    let mut wj = vec![E::ZERO; 4];
+    let tiles = es.len();
+    let mut wi = vec![E::ZERO; tiles];
+    let mut wj = vec![E::ZERO; tiles];
 
     for (p, &wp) in ep.iter().enumerate() {
-        for (sg, &ws) in es[..3].iter().enumerate() {
-            let (i, j) = cover(4, p, sg)?;
+        for (sg, &ws) in es[..tiles - 1].iter().enumerate() {
+            let (i, j) = cover(tiles, p, sg)?;
 
             let w = wp * ws;
 
@@ -124,7 +125,7 @@ pub fn tile_marginals(rp: &[E], rs: &[E]) -> Result<(Vec<E>, Vec<E>), &'static s
         }
     }
 
-    let expected = E::ONE - rs[0] * rs[1];
+    let expected = E::ONE - rs.iter().copied().fold(E::ONE, |p, x| p * x);
 
     if sum(&wi) != expected || sum(&wj) != expected {
         return Err("A0 READS: tile partition");
@@ -138,14 +139,8 @@ fn push(
     name: &str,
     matrix: MatrixFamily,
     phi: Vec<E>,
+    expected: usize,
 ) -> Result<(), String> {
-    let expected = match matrix {
-        MatrixFamily::As => 2048,
-        MatrixFamily::Ah => 64,
-        MatrixFamily::Ao | MatrixFamily::Qa => 256,
-        MatrixFamily::Ba => 8192,
-    };
-
     if phi.len() != expected {
         return Err(format!(
             "A0 READS: {name} expected={expected} actual={}",
@@ -175,41 +170,67 @@ pub fn run(maxima: A0Maxima) -> Result<A0Reads, String> {
     let s = &v.scores;
     let a = &s.attention;
 
-    let state = &a.lookup.state;
-
-    if state.at != context.arithmetic_at(2557)?
-        || state.next_slot != 1929
-        || s.scores.len() != 2
-        || s.planes.len() != 4
-    {
+    if s.scores.len() != 2 || s.planes.len() != 4 {
         return Err("A0 READS: initial inventory".into());
     }
 
-    let g = &a.lookup.public.geometry;
-
-    if (g.lt, g.lb, g.lgk, g.ldh) != (6, 4, 1, 7) {
-        return Err("A0 READS: unsupported geometry".into());
+    let public = &a.lookup.public;
+    let g = &public.geometry;
+    let (lt, lb, lgk, ldh) = (g.lt as usize, g.lb as usize, g.lgk as usize, g.ldh as usize);
+    let lnt = lt.checked_sub(lb).ok_or("A0 READS: invalid tile width")?;
+    let ls = public
+        .read_bits
+        .checked_sub(lt)
+        .ok_or("A0 READS: invalid read width")?;
+    if lnt < 2 || ls > ldh {
+        return Err("A0 READS: invalid projection geometry".into());
     }
-
-    let zx = &a.lookup.key.rho[..20];
+    let lm_s = public.score_bits;
+    let width = |bits| {
+        1usize
+            .checked_shl(bits)
+            .ok_or("A0 READS: matrix width overflow")
+    };
+    let (score_rows, token_rows, block_rows, count_rows) = (
+        width(lm_s as u32)?,
+        width(g.lt)?,
+        width(public.read_bits as u32)?,
+        width(public.lmb)?,
+    );
+    let zx = a
+        .lookup
+        .key
+        .rho
+        .get(..public.forest.dt as usize)
+        .ok_or("A0 READS: key point width")?;
 
     let mut functions = Vec::new();
+    let mut add = |name: &str, matrix, phi| {
+        let expected = match matrix {
+            As => score_rows,
+            Ah => token_rows,
+            Ao | Qa => block_rows,
+            Ba => count_rows,
+        };
+        push(&mut functions, name, matrix, phi, expected)
+    };
+    let long = |features: &[E], token: &[E]| long_phi(features, token, ls);
 
     // Construct ptM and ptD:
     // tile/head coordinates from VPM/VPD,
     // query-token low coordinates from ziW,
     // key-token low coordinates from VPM/VPD.
-    let mut pt_m = v.vpm.point[..4].to_vec();
+    let mut pt_m = v.vpm.point[..lgk + 2 * lnt - 1].to_vec();
 
-    pt_m.extend_from_slice(&v.ziw[2..]);
-    pt_m.extend_from_slice(last(&v.vpm.point, 4)?);
+    pt_m.extend_from_slice(&v.ziw[lnt..]);
+    pt_m.extend_from_slice(last(&v.vpm.point, lb)?);
 
-    let mut pt_d = v.vpd.point[..3].to_vec();
+    let mut pt_d = v.vpd.point[..lgk + lnt].to_vec();
 
-    pt_d.extend_from_slice(&v.ziw[2..]);
-    pt_d.extend_from_slice(last(&v.vpd.point, 4)?);
+    pt_d.extend_from_slice(&v.ziw[lnt..]);
+    pt_d.extend_from_slice(last(&v.vpd.point, lb)?);
 
-    if pt_m.len() != 12 || pt_d.len() != 11 {
+    if pt_m.len() != lgk + 2 * lt - 1 || pt_d.len() != lgk + lnt + 2 * lb {
         return Err("A0 READS: value point shape".into());
     }
 
@@ -217,16 +238,16 @@ pub fn run(maxima: A0Maxima) -> Result<A0Reads, String> {
     // every score lookup has the same
     // last lmS coordinates.
     for p in &s.planes {
-        if last(&p.point, 11)? != last(zx, 11)? {
+        if last(&p.point, lm_s)? != last(zx, lm_s)? {
             return Err("A0 READS: merged score point mismatch".into());
         }
     }
 
-    push(&mut functions, "as@zx", As, eq_table(last(zx, 11)?)?)?;
+    add("as@zx", As, eq_table(last(zx, lm_s)?)?)?;
 
-    push(&mut functions, "as@VPM", As, eq_table(last(&pt_m, 11)?)?)?;
+    add("as@VPM", As, eq_table(last(&pt_m, lm_s)?)?)?;
 
-    push(&mut functions, "as@VPD", As, eq_table(last(&pt_d, 11)?)?)?;
+    add("as@VPD", As, eq_table(last(&pt_d, lm_s)?)?)?;
 
     // ah: one maximum projection for each
     // KFD score segment.
@@ -237,20 +258,20 @@ pub fn run(maxima: A0Maxima) -> Result<A0Reads, String> {
             _ => return Err("A0 READS: invalid KFD segment".into()),
         };
 
-        push(&mut functions, name, Ah, token_phi(&k.wi, &k.zi)?)?;
+        add(name, Ah, token_phi(&k.wi, &k.zi)?)?;
     }
 
-    let ri_e = &v.output.point[1..];
+    let ri_e = &v.output.point[lgk..];
 
-    let ri = &maxima.attained.point[..6];
+    let ri = &maxima.attained.point[..lt];
 
-    let rc = &maxima.attained.point[7..];
+    let rc = &maxima.attained.point[lt + lgk..];
 
-    let pj = &maxima.selected.point[..6];
+    let pj = &maxima.selected.point[..lt];
 
-    let pi = &maxima.selected.point[7..];
+    let pi = &maxima.selected.point[lt + lgk..];
 
-    let ri2 = &maxima.bits.point[..6];
+    let ri2 = &maxima.bits.point[..lt];
 
     for (name, p) in [
         ("ah@ziW", v.ziw.as_slice()),
@@ -260,11 +281,11 @@ pub fn run(maxima: A0Maxima) -> Result<A0Reads, String> {
         ("ah@pi", pi),
         ("ah@ri2", ri2),
     ] {
-        if p.len() != 6 {
+        if p.len() != lt {
             return Err("A0 READS: ah point dimension".into());
         }
 
-        push(&mut functions, name, Ah, eq_table(p)?)?;
+        add(name, Ah, eq_table(p)?)?;
     }
 
     // The ao table is shared by WL and WH.
@@ -278,85 +299,72 @@ pub fn run(maxima: A0Maxima) -> Result<A0Reads, String> {
 
     low_h.extend_from_slice(&v.zch);
 
-    if low_w != low_h || low_w.as_slice() != last(zx, 13)? {
+    if low_w != low_h || low_w.as_slice() != last(zx, lt + ldh)? {
         return Err("A0 READS: merged output point mismatch".into());
     }
 
-    push(
-        &mut functions,
-        "ao@zx",
-        Ao,
-        long_phi(&v.zcw, &eq_table(&v.ziw)?)?,
-    )?;
+    add("ao@zx", Ao, long(&v.zcw, &eq_table(&v.ziw)?)?)?;
 
     // qa: query and key score projections.
     for k in &s.scores {
         let r = &k.sc.point;
 
-        let rc_k = last(r, 7)?;
+        let rc_k = last(r, ldh)?;
 
         let (wi, wj, suffix) = match k.segment {
             Segment::FM => {
-                let (wi, wj) = tile_marginals(&r[1..2], &r[2..4])?;
+                let (wi, wj) =
+                    tile_marginals(&r[lgk..lgk + lnt - 1], &r[lgk + lnt - 1..lgk + 2 * lnt - 1])?;
 
                 (wi, wj, "M")
             }
             Segment::FD => {
-                let w = eq_table(&r[1..3])?;
+                let w = eq_table(&r[lgk..lgk + lnt])?;
 
                 (w.clone(), w, "D")
             }
             _ => return Err("A0 READS: score projection".into()),
         };
 
-        push(
-            &mut functions,
+        add(
             &format!("qa@phiQ-KFD-{suffix}"),
             Qa,
-            long_phi(rc_k, &token_phi(&wi, &k.zi)?)?,
+            long(rc_k, &token_phi(&wi, &k.zi)?)?,
         )?;
 
-        push(
-            &mut functions,
+        add(
             &format!("qa@phiK-KFD-{suffix}"),
             Qa,
-            long_phi(rc_k, &token_phi(&wj, &k.zj)?)?,
+            long(rc_k, &token_phi(&wj, &k.zj)?)?,
         )?;
     }
 
-    push(
-        &mut functions,
-        "qa@o",
-        Qa,
-        long_phi(&v.zcw, &eq_table(ri_e)?)?,
-    )?;
+    add("qa@o", Qa, long(&v.zcw, &eq_table(ri_e)?)?)?;
 
-    push(
-        &mut functions,
+    add(
         "qa@VPM",
         Qa,
-        long_phi(&v.zcw, &token_phi(&v.wjv, last(&v.vpm.point, 4)?)?)?,
+        long(&v.zcw, &token_phi(&v.wjv, last(&v.vpm.point, lb)?)?)?,
     )?;
 
-    let vd_hi = eq_table(&v.vpd.point[1..3])?;
+    let vd_hi = eq_table(&v.vpd.point[lgk..lgk + lnt])?;
 
-    push(
-        &mut functions,
+    add(
         "qa@VPD",
         Qa,
-        long_phi(&v.zcw, &token_phi(&vd_hi, last(&v.vpd.point, 4)?)?)?,
+        long(&v.zcw, &token_phi(&vd_hi, last(&v.vpd.point, lb)?)?)?,
     )?;
 
-    push(&mut functions, "qa@f-q", Qa, long_phi(rc, &eq_table(ri)?)?)?;
+    add("qa@f-q", Qa, long(rc, &eq_table(ri)?)?)?;
 
-    push(&mut functions, "qa@f-kx", Qa, long_phi(rc, &eq_table(pj)?)?)?;
+    add("qa@f-kx", Qa, long(rc, &eq_table(pj)?)?)?;
 
     // Multiplicity-plane projections.
-    push(&mut functions, "bA-bits-0", Ba, a.row_weights.clone())?;
+    add("bA-bits-0", Ba, a.row_weights.clone())?;
 
-    push(&mut functions, "bA-bits-1", Ba, a.bit_row_weights.clone())?;
+    add("bA-bits-1", Ba, a.bit_row_weights.clone())?;
 
-    push(&mut functions, "bA-pin", Ba, a.count_weights.clone())?;
+    add("bA-pin", Ba, a.count_weights.clone())?;
 
     // Check exact upstream family ordering.
     let expected = [
@@ -392,7 +400,7 @@ pub fn run(maxima: A0Maxima) -> Result<A0Reads, String> {
 
     let total: usize = functions.iter().map(|f| f.phi.len()).sum();
 
-    if total != 33792 {
+    if total != 3 * score_rows + 8 * token_rows + 10 * block_rows + 3 * count_rows {
         return Err(format!("A0 READS: coefficient inventory {total}"));
     }
 
@@ -474,7 +482,7 @@ mod tests {
 
         token[17] = E::ONE;
 
-        let phi = long_phi(&zc, &token).unwrap();
+        let phi = long_phi(&zc, &token, 2).unwrap();
 
         for (i, &w) in phi.iter().enumerate() {
             assert_eq!(w, if i == 145 { E::ONE } else { E::ZERO });
@@ -487,7 +495,7 @@ mod tests {
 
         let token = [e(19), e(23), e(29), e(31), e(37), e(41)];
 
-        let phi = long_phi(&zc, &eq_table(&token).unwrap()).unwrap();
+        let phi = long_phi(&zc, &eq_table(&token).unwrap(), 2).unwrap();
 
         let mut point = zc[5..].to_vec();
 
@@ -519,7 +527,7 @@ mod tests {
 
         assert!(token_phi(&[E::ONE; 3], &[E::ONE; 4],).is_err());
 
-        assert!(long_phi(&[E::ONE; 6], &[E::ONE; 64],).is_err());
+        assert!(long_phi(&[E::ONE; 1], &[E::ONE; 64], 2).is_err());
 
         assert!(tile_marginals(&[E::ONE; 2], &[E::ONE; 2],).is_err());
     }
@@ -528,10 +536,10 @@ mod tests {
     fn invalid_family_rejected() {
         let mut f = Vec::new();
 
-        assert!(push(&mut f, "bad", MatrixFamily::Ah, vec![E::ONE; 63],).is_err());
+        assert!(push(&mut f, "bad", MatrixFamily::Ah, vec![E::ONE; 63], 64).is_err());
 
-        push(&mut f, "ah@test", MatrixFamily::Ah, vec![E::ONE; 64]).unwrap();
+        push(&mut f, "ah@test", MatrixFamily::Ah, vec![E::ONE; 64], 64).unwrap();
 
-        assert!(push(&mut f, "ah@test", MatrixFamily::Ah, vec![E::ONE; 64],).is_err());
+        assert!(push(&mut f, "ah@test", MatrixFamily::Ah, vec![E::ONE; 64], 64).is_err());
     }
 }

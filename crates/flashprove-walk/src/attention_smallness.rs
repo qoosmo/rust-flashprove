@@ -302,26 +302,15 @@ pub fn run(
     let a = &reads.maxima.values.scores.attention;
     let context = a.lookup.context;
 
-    if a.lookup.state.at != context.arithmetic_at(2557)? || a.lookup.state.next_slot != 1929 {
-        return Err("A0 SMALL: invalid entry state".into());
-    }
-
-    let (plan, names) = geometry(source, 8192, 96, a.column_weights.len())?;
-
-    if plan.matrices.len() != 5
-        || plan.matrix_rows != 30720
-        || plan.matrix_columns != 1276
-        || plan.zz_columns() != 61440
-        || plan.trit_count()? != 163328
-    {
-        return Err(format!(
-            "A0 SMALL: plan rows={} columns={} zz={} trits={}",
-            plan.matrix_rows,
-            plan.matrix_columns,
-            plan.zz_columns(),
-            plan.trit_count()?,
-        ));
-    }
+    let model = flashprove_iop::model_plan::ModelPlan::reference(source, context.model_group())?;
+    let qa = model.matrices[3];
+    let (plan, names) = geometry(
+        source,
+        qa.rows as usize,
+        qa.columns as usize,
+        a.column_weights.len(),
+    )?;
+    let expected_trits = plan.trit_count()?;
 
     for (i, m) in plan.matrices.iter().enumerate() {
         println!("{}_SMALL_MATRIX index={} name={} rows={} columns={} row_first={} column_first={} equation_first={}", context.name(),
@@ -337,15 +326,6 @@ pub fn run(
 
     let allocation = allocate_group(&plan, &reads.families, context)?;
 
-    if allocation.total != 34152 || allocation.reads != 838 || allocation.functions.len() != 24 {
-        return Err(format!(
-            "A0 ALLOC: inventory entries={} reads={} functions={}",
-            allocation.total,
-            allocation.reads,
-            allocation.functions.len(),
-        ));
-    }
-
     println!(
         "{}_U3_ALLOCATED functions={} entries={} reads={} gaps=0 overlaps=0",
         context.name(),
@@ -356,12 +336,14 @@ pub fn run(
 
     let state = &mut reads.maxima.values.scores.attention.lookup.state;
 
+    let first_round = state.at;
+    let first_slot = state.next_slot;
     let smallness = model_smallness::receive(proof, chain, state, plan, names)?;
 
-    if state.at != context.arithmetic_at(2562)?
-        || state.next_slot != 1929
-        || smallness.first_slot != 1929
-        || smallness.trits.len() != 163328
+    if state.at != first_round + 5
+        || state.next_slot != first_slot
+        || smallness.first_slot != first_slot
+        || smallness.trits.len() != expected_trits
     {
         return Err("A0 SMALL: final accounting".into());
     }
