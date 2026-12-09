@@ -192,12 +192,17 @@ pub fn run_group(
     let total_claims = 32 + usize::from(has_embedding);
     let layer_base = 4 * model_group;
 
-    let lay = reference_layout(policy)?;
+    let lay = policy_layout(policy)?;
+    let geo = &stack.geometry;
+    if model_group >= geo.layers / 4 || !geo.ne.is_power_of_two() {
+        return Err("FACTORS: unsupported model group geometry".into());
+    }
+    let le = geo.ne.trailing_zeros() as usize;
 
     if merge.rm.len() != lay.lk
         || merge.claim_slots.len() != total_claims
         || merge.coefficients.len() != total_claims
-        || stack.point.len() != 15
+        || stack.point.len() != geo.bits
     {
         return Err("FACTORS: merge geometry".into());
     }
@@ -302,10 +307,10 @@ pub fn run_group(
                 let f = match g.name {
                     "kk" => fr(g, &stack.point, 0, wk)?,
 
-                    "e" => fr(g, &stack.point, wk, 2)?,
+                    "e" => fr(g, &stack.point, wk, le)?,
 
                     "x" => {
-                        let x0 = if p.tri && p.name != "D" { 512 } else { 0 };
+                        let x0 = if p.tri && p.name != "D" { geo.fe } else { 0 };
 
                         fe(g, zj, &seg.positions, x0)?
                     }
