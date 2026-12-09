@@ -637,56 +637,13 @@ pub fn receive_opening(
     Ok((o, used))
 }
 
-/// A prover-side tree, for tests and corpus generation only.
+pub mod prover;
+
+/// Helpers for tests and corpus generation.
 pub mod testing {
     use super::*;
 
-    pub struct Tree {
-        pub levels: Vec<Vec<Digest>>,
-    }
-    impl Tree {
-        pub fn build(
-            parameters: &Digest,
-            log_n: u32,
-            leaves: Vec<Digest>,
-        ) -> Result<Self, MerkleError> {
-            if leaves.len() != 1 << log_n {
-                return Err(MerkleError::InvalidShape("2^depth leaves"));
-            }
-            let mut levels = vec![leaves];
-            while levels.last().expect("non-empty").len() > 1 {
-                let below = levels.last().expect("non-empty");
-                let mut up = Vec::with_capacity(below.len() / 2);
-                for pair in below.chunks(2) {
-                    up.push(vertex(parameters, &pair[0], &pair[1])?);
-                }
-                levels.push(up);
-            }
-            levels.reverse(); // levels[d][place]
-            Ok(Self { levels })
-        }
-        pub fn root(&self) -> Digest {
-            self.levels[0][0]
-        }
-        /// The given digests of an opening, in the walk's order.
-        pub fn given(&self, log_n: u32, list: &PositionList) -> Result<Vec<Digest>, MerkleError> {
-            struct Fetch<'a>(&'a Tree, Vec<Digest>);
-            impl Side for Fetch<'_> {
-                type Value = ();
-                fn leaf(&mut self, _: usize) {}
-                fn given(&mut self, d: u32, p: u64) -> Option<()> {
-                    self.1.push(self.0.levels[d as usize][p as usize]);
-                    Some(())
-                }
-                fn node(&mut self, _: u32, _: u64, _: &(), _: &()) -> Result<(), MerkleError> {
-                    Ok(())
-                }
-            }
-            let mut f = Fetch(self, Vec::new());
-            tree_walk(log_n, list, &mut f)?;
-            Ok(f.1)
-        }
-    }
+    pub use crate::prover::Tree;
 
     /// Visits the given digests' vertex coordinates (depth, place), in order.
     pub fn given_vertices(log_n: u32, list: &PositionList) -> Result<Vec<(u32, u64)>, MerkleError> {
