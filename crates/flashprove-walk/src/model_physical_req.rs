@@ -616,6 +616,10 @@ pub fn export_physical(equation: &ReqEquation) -> Result<(), &'static str> {
 /// equation. This is not authenticated layout validation,
 /// oracle admission, or a proof verdict.
 pub fn validate_g0_handoff(equation: &ReqEquation) -> Result<(), &'static str> {
+    validate_g0_handoff_sized(equation,3204)
+}
+
+pub fn validate_g0_handoff_sized(equation: &ReqEquation, expected_masks:usize) -> Result<(), &'static str> {
     use std::collections::BTreeMap;
 
     let expected = BTreeMap::from([
@@ -647,7 +651,7 @@ pub fn validate_g0_handoff(equation: &ReqEquation) -> Result<(), &'static str> {
         return Err("G0 HANDOFF: incomplete physical inventory");
     }
 
-    if equation.on_masks.len() != 3204 {
+    if equation.on_masks.len() != expected_masks {
         return Err("G0 HANDOFF: incorrect mask inventory");
     }
 
