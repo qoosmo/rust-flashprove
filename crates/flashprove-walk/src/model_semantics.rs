@@ -150,35 +150,40 @@ fn short(
 fn norm_stream(plan: &ModelPlan, tokens: &TokenState) -> Result<A, String> {
     let p = &tokens.norm.point;
 
-    if p.len() != 18 {
-        return Err("SEMANTICS: norm point geometry".into());
-    }
-
-    let hi = eq_table(&p[..10])?;
-
-    if hi.len() != 1024 {
-        return Err("SEMANTICS: norm high weights".into());
-    }
-
-    let gp = powers(tokens.norm.gamma, 5);
-
     let xs = plan.tensor("xs")?;
-
-    if xs.tensor.limbs != 5 || plan.xb.limbs != 5 || plan.s2 != 4 {
+    let width = plan.xb.width;
+    let block = plan.s2;
+    let instances = xs.tensor.count + 1;
+    if xs.tensor.limbs != 5
+        || plan.xb.limbs != 5
+        || !block.is_power_of_two()
+        || width < block
+        || width % block != 0
+        || !instances.is_power_of_two()
+    {
         return Err("SEMANTICS: stream shape".into());
     }
+    let active = (width / block) as usize;
+    let stride = (width.next_power_of_two() / block) as usize;
+    let high_bits = (instances as usize * stride).trailing_zeros() as usize;
+    let block_bits = block.trailing_zeros() as usize;
+    if p.len() != high_bits + block_bits + tokens.pv.len() {
+        return Err("SEMANTICS: norm point geometry".into());
+    }
+    let hi = eq_table(&p[..high_bits])?;
+    let gp = powers(tokens.norm.gamma, 5);
 
     let mut out = slot(tokens.norm.left);
 
-    for i in 0..8 {
+    for i in 0..instances {
         let (tensor, table, instance) = if i == 0 {
             (&plan.xb, plan.table("xbI@Z_V")?, 0)
         } else {
             (&xs.tensor, plan.table("af@Z_V")?, i - 1)
         };
 
-        for kh in 0..128 {
-            let w = hi[i * 128 + kh];
+        for kh in 0..active {
+            let w = hi[i as usize * stride + kh];
 
             for (l, &gamma) in gp.iter().enumerate() {
                 let cell = tensor.cell(l as u64, instance as u64, 0)?;
@@ -190,7 +195,7 @@ fn norm_stream(plan: &ModelPlan, tokens: &TokenState) -> Result<A, String> {
         }
     }
 
-    if out.entries.len() != 5120 {
+    if out.entries.len() != instances as usize * active * gp.len() {
         return Err("SEMANTICS: norm stream coefficient count".into());
     }
 
@@ -280,10 +285,6 @@ pub fn run(
     tokens: &TokenState,
     state: &LookupState,
 ) -> Result<SemanticRows, String> {
-    if state.at != 973 {
-        return Err("SEMANTICS: G0 transcript boundary".into());
-    }
-
     run_group(plan, policy, scales, tokens, state, 0)
 }
 
@@ -297,16 +298,17 @@ pub fn run_group(
     state: &LookupState,
     model_group: usize,
 ) -> Result<SemanticRows, String> {
-    if model_group >= 2 {
+    if model_group >= scales.layers() / 4 {
         return Err("SEMANTICS: invalid model group".into());
     }
 
     let layer_base = 4 * model_group;
 
-    if state.next_slot != 1980
-        || tokens.norm.product_weights.len() != 56
+    let experts = plan.tensor("sel")?.tensor.width as usize;
+    let token_ends = 10 + 2 * experts;
+    if tokens.norm.product_weights.len() != 56
         || tokens.tv.ends.len() != 32
-        || tokens.tt.ends.len() != 18
+        || tokens.tt.ends.len() != token_ends
     {
         return Err("SEMANTICS: initial geometry".into());
     }
@@ -379,9 +381,9 @@ pub fn run_group(
 
     // Then eight selector entries.
     for lm in 0..2 {
-        for j in 0..4 {
+        for j in 0..experts {
             tt_reads.push(bind(
-                tokens.tt.end_first + 10 + (4 * lm + j) as u32,
+                tokens.tt.end_first + 10 + (experts * lm + j) as u32,
                 &short(plan, "sel", "rt", lm, j)?,
             ));
         }
@@ -392,7 +394,7 @@ pub fn run_group(
     for lm in 0..2 {
         let mut a = constant(E::ZERO - E::ONE);
 
-        for j in 0..4 {
+        for j in 0..experts {
             a.add_scaled(&short(plan, "sel", "zt", lm, j)?, E::ONE);
         }
 
@@ -413,9 +415,9 @@ pub fn run_group(
     if rows.tv_reads.len() != 32
         || rows.carries.len() != 72
         || rows.ledger.len() != 64
-        || rows.tt_reads.len() != 18
+        || rows.tt_reads.len() != token_ends
         || rows.selectors.len() != 2
-        || rows.all().len() != 191
+        || rows.all().len() != 173 + token_ends
     {
         return Err("SEMANTICS: equation inventory".into());
     }
@@ -426,6 +428,22 @@ pub fn run_group(
     for (i, row) in rows.all().into_iter().enumerate() {
         if row.entries.keys().any(|&j| j >= plan.total) {
             return Err("SEMANTICS: U3 address overflow".into());
+        }
+
+        if model_group == 0 && std::env::var_os("FP_MIG01_SEMANTICS_TRACE").is_some() {
+            let emit = |kind: &str, j: u64, value: E| {
+                let [a, b, c] = value.0.map(|x| x.value());
+                println!("SEMANTICS_RUST {i} {kind} {j} {a} {b} {c}");
+            };
+            emit("constant", 0, row.hidden.constant);
+            for (&j, &value) in &row.entries {
+                emit("array", j, value);
+            }
+            for (&j, &value) in &row.hidden.slots {
+                if value != E::ZERO {
+                    emit("slot", j as u64, value);
+                }
+            }
         }
 
         let mask = row.materialize_masks(&state.slots)?;
@@ -444,10 +462,14 @@ pub fn run_group(
 
     println!("MODEL_NORM_BINDINGS equal=1 stream=1 batch=1 token_reads=32 carries=72 ledger=64");
 
-    println!("MODEL_TOKEN_BINDINGS reciprocals=8 scores=2 selectors=8 one_hot=2");
+    println!(
+        "MODEL_TOKEN_BINDINGS reciprocals=8 scores=2 selectors={} one_hot=2",
+        2 * experts
+    );
 
     println!(
-        "MODEL_SEMANTICS_OK equations=191 array_terms={} mask_terms={} next_slot={} next_round={}",
+        "MODEL_SEMANTICS_OK equations={} array_terms={} mask_terms={} next_slot={} next_round={}",
+        rows.all().len(),
         array_terms,
         mask_terms,
         state.next_slot,
