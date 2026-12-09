@@ -43,9 +43,19 @@ ln -s "$(xcrun --find ld)" "$FIX/ld"
 echo "=== 03: EXACT DIFFERENTIAL ==="
 for profile in full-size full-size-clipped-gap; do
   p="$UPSTREAM/examples/$profile"
+  args=()
+  if [[ "$profile" == full-size-clipped-gap ]]; then
+    args=(-policy clipped-gap,25856,512,1,15,8)
+  fi
+  status=0
   "$OUT/cp_verify_gated" "$p/config" "$p/ivk" "$p/example.req" "$p/example.y" "$p/example.proof" \
-    -id "$(cat "$p/ID.txt")" -q > "$OUT/$profile-cpp.log" 2>&1
-  grep -E '^YES$|^WITHIN LIMITS:' "$OUT/$profile-cpp.log"
+    -id "$(cat "$p/ID.txt")" -q "${args[@]}" > "$OUT/$profile-cpp.log" 2>&1 || status=$?
+  if [[ "$status" != 0 ]]; then cat "$OUT/$profile-cpp.log"; exit "$status"; fi
+  if [[ "$profile" == full-size ]]; then
+    grep -Fx 'YES' "$OUT/$profile-cpp.log"
+  else
+    grep -Fx 'WITHIN LIMITS: clipped-gap C=25856 theta=512 cap=1 s=15 sh=8' "$OUT/$profile-cpp.log"
+  fi
   python3 scripts/compare_full_size_gated.py compare "$OUT/$profile-rust.log" "$OUT/$profile-cpp.log" 26 24 | tee "$OUT/$profile-diff.log"
 done
 echo "=== 04: WORKSPACE REGRESSION ==="
