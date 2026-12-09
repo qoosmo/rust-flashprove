@@ -5,6 +5,7 @@ members = [
     "crates/flashprove-transcript",
     "crates/flashprove-verifier",
     "crates/flashprove-merkle",
+    "crates/flashprove-prover",
     "crates/flashprove-walk",
     "crates/flashprove-iop",
     "crates/flashprove-cli",

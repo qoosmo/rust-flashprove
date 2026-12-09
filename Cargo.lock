@@ -66,6 +66,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "flashprove-prover"
+version = "0.1.0"
+dependencies = [
+ "flashprove-field",
+ "flashprove-iop",
+ "flashprove-merkle",
+]
+
+[[package]]
 name = "flashprove-transcript"
 version = "0.1.0"
 dependencies = [

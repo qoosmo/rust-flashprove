@@ -1,0 +1,13 @@
+[package]
+name = "flashprove-prover"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "CPU generation primitives for the FlashProve prover"
+
+[dependencies]
+flashprove-field = { path = "../flashprove-field" }
+flashprove-iop = { path = "../flashprove-iop" }
+flashprove-merkle = { path = "../flashprove-merkle" }
