@@ -778,7 +778,7 @@ pub fn run(
         semantics.all().len()
     );
 
-    let weight_merge = crate::model_weight_merge::run(proof, chain, &mut state, &stack)?;
+    let weight_merge = crate::model_weight_merge::run(proof, chain, &mut state, &stack, policy)?;
 
     println!(
         "MODEL_WEIGHT_MERGE_READY claims={} outgoing_slot={} next_round={}",

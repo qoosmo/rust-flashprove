@@ -153,6 +153,7 @@ fn merge_core(
     state: &mut LookupState,
     claim_slots: Vec<u32>,
     rho: E,
+    expected_bits: Option<usize>,
 ) -> Result<MergeCore, String> {
     if !matches!(claim_slots.len(), 1 | 32 | 33) {
         return Err("MERGE: invalid claim inventory".into());
@@ -183,9 +184,16 @@ fn merge_core(
     let target = state.slots.public_part(&start)?;
 
     let lk = diagnostic_dimension(chain, state.at)?;
-
+    if expected_bits.is_some_and(|bits| bits != lk) {
+        return Err("MERGE: transcript dimension differs from policy".into());
+    }
+    let source = if expected_bits.is_some() {
+        "policy"
+    } else {
+        "transcript"
+    };
     println!(
-        "MODEL_WEIGHT_MERGE_PLAN claims={} lk={} first_slot={} dimension_source=transcript",
+        "MODEL_WEIGHT_MERGE_PLAN claims={} lk={} first_slot={} dimension_source={source}",
         claim_slots.len(),
         lk,
         state.next_slot
@@ -307,19 +315,24 @@ pub fn run(
     chain: &ChainWalk,
     state: &mut LookupState,
     stack: &StackState,
+    policy: &[u8],
 ) -> Result<WeightMerge, String> {
-    if state.at != 973 || state.next_slot != 1980 || stack.weights != 1870 || stack.ends.len() != 37
-    {
+    let weight_end = stack
+        .weights
+        .checked_add(32)
+        .ok_or("MERGE: weight slots overflow")?;
+    if stack.ends.len() != 37 || weight_end > state.next_slot {
         return Err("MERGE: initial state mismatch".into());
     }
 
+    let bits = crate::native_lin_geometry::TableGeometry::from_policy(policy)?.k_col as usize;
     let (embedding_slot, rho) = read_embedding(proof, chain, state)?;
 
-    let mut claim_slots: Vec<u32> = (stack.weights..stack.weights + 32).collect();
+    let mut claim_slots: Vec<u32> = (stack.weights..weight_end).collect();
 
     claim_slots.push(embedding_slot);
 
-    let result = merge_core(proof, chain, state, claim_slots, rho)?;
+    let result = merge_core(proof, chain, state, claim_slots, rho, Some(bits))?;
 
     Ok(WeightMerge {
         claim_slots: result.claim_slots,
@@ -374,7 +387,7 @@ pub fn run_without_embedding(
         state.at + 1,
     );
 
-    merge_core(proof, chain, state, claim_slots, rho)
+    merge_core(proof, chain, state, claim_slots, rho, None)
 }
 
 /// Common read-only interface for the
@@ -488,7 +501,7 @@ pub fn run_head(
 
     state.at += 1;
 
-    let result = merge_core(proof, chain, state, vec![claim_slot], rho)?;
+    let result = merge_core(proof, chain, state, vec![claim_slot], rho, None)?;
 
     if result.rm.len() != 11
         || result.coefficients != [E::ONE]
