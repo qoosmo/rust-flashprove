@@ -365,16 +365,17 @@ fn run_audit_core(
         let (equation,lin_g0_pending) =
             crate::lookup_tie::inspect(&proof, first, &policy, &scales, &request, &fs_)?;
 
-        crate::model_physical_req::validate_g0_handoff(&equation)?;
-
-        if lin_g0_pending.matrix_rows() != 59392
-            || lin_g0_pending.psi().len() != 11
+        let weight_layout = crate::model_weight_factors::policy_layout(&policy)?;
+        let context = crate::native_model_smallness::policy_number(&policy,"lt")?;
+        let expected_masks = match context {6=>3204,10=>4059,_=>return Err("G0: unsupported audit context".into())};
+        crate::model_physical_req::validate_g0_handoff_sized(&equation,expected_masks)?;
+        if lin_g0_pending.matrix_rows() != weight_layout.rows
+            || lin_g0_pending.psi().len() != weight_layout.lk
             || lin_g0_pending.first() != 0
-            || lin_g0_pending.last() != 57864
+            || lin_g0_pending.last() > weight_layout.rows
+            || (context==6 && lin_g0_pending.last()!=57864)
         {
-            return Err(
-                "LIN: invalid G0 pending handoff".into()
-            );
+            return Err("LIN: invalid G0 pending handoff".into());
         }
 
         let mut lin_pending_rows_live =
@@ -393,7 +394,7 @@ fn run_audit_core(
 
         let request_state = crate::request_start::inspect(&proof, first, &fp)?;
 
-        let bat = request_state.admit_g0(&proof, first, &equation)?;
+        let bat = request_state.admit_g0_sized(&proof, first, &equation, &policy, expected_masks)?;
 
         println!(
             "G0_FOLD_HANDOFF group={} fresh_mask={} next_round={}",
