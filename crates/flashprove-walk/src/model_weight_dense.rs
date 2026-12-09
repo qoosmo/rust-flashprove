@@ -82,11 +82,15 @@ impl Rope {
     }
 
     pub fn entry(&self, enabled: bool, t: usize, i: usize, sine: bool) -> Result<i64, String> {
+        self.entry_for_context(enabled,t,i,sine,64)
+    }
+
+    fn entry_for_context(&self, enabled: bool, t: usize, i: usize, sine: bool, context: usize) -> Result<i64, String> {
         if self.theta0 == 0
             || self.cs > 12
             || self.dh == 0
             || self.dh % 2 != 0
-            || t >= 64
+            || t >= context
             || i >= self.dh / 2
         {
             return Err("ROPE: invalid table coordinate".into());
@@ -155,19 +159,24 @@ pub fn verify_rope_digest(policy: &[u8], rope: &Rope) -> Result<[u32; 8], String
         target[i] = x.ok_or("ROPE_HASH: incomplete public digest")?;
     }
 
-    let mut words = Vec::with_capacity(8192);
+    let lt = text.lines().find_map(|line| line.strip_prefix("lt "))
+        .map(str::parse::<u32>).transpose().map_err(|_| "ROPE_HASH: context")?.unwrap_or(6);
+    if !(3..=20).contains(&lt) { return Err("ROPE_HASH: context bounds".into()); }
+    let context = 1usize << lt;
+    let count = context.checked_mul(rope.dh).ok_or("ROPE_HASH: size overflow")?;
+    let mut words = Vec::with_capacity(count);
 
     for sine in [false, true] {
-        for t in 0..64 {
+        for t in 0..context {
             for i in 0..rope.dh / 2 {
-                let x = rope.entry(true, t, i, sine)?;
+                let x = rope.entry_for_context(true, t, i, sine, context)?;
 
                 words.push(u32::try_from(x + 4096).map_err(|_| "ROPE_HASH: coefficient bounds")?);
             }
         }
     }
 
-    if words.len() != 8192 {
+    if words.len() != count {
         return Err("ROPE_HASH: table length".into());
     }
 
@@ -180,13 +189,13 @@ pub fn verify_rope_digest(policy: &[u8], rope: &Rope) -> Result<[u32; 8], String
         return Err("ROPE_HASH: public digest mismatch".into());
     }
 
-    println!("MODEL_ROPE_DIGEST_OK domain=72 words=8192 bytes=32768 digest_words=8");
+    println!("MODEL_ROPE_DIGEST_OK domain=72 words={} bytes={} digest_words=8", count, count*4);
 
     Ok(actual)
 }
 
 pub fn kap(rope: &Rope, enabled: bool, et: &[E], lfc: &[E]) -> Result<Vec<E>, String> {
-    if et.len() != 64 || lfc.len() != rope.dh {
+    if !et.len().is_power_of_two() || et.len() > (1<<20) || lfc.len() != rope.dh {
         return Err("ROPE: factor geometry".into());
     }
 
@@ -197,9 +206,9 @@ pub fn kap(rope: &Rope, enabled: bool, et: &[E], lfc: &[E]) -> Result<Vec<E>, St
         let mut st = E::ZERO;
 
         for (t, &w) in et.iter().enumerate() {
-            ct += w * signed(rope.entry(enabled, t, i, false)?);
+            ct += w * signed(rope.entry_for_context(enabled, t, i, false, et.len())?);
 
-            st += w * signed(rope.entry(enabled, t, i, true)?);
+            st += w * signed(rope.entry_for_context(enabled, t, i, true, et.len())?);
         }
 
         out[2 * i] = ct * lfc[2 * i] + st * lfc[2 * i + 1];
@@ -219,7 +228,7 @@ fn heads(placed: &[PlacedCall], join: &JoinGeometry) -> Result<(Vec<E>, Vec<E>),
 
     let zj = &join.calls[q].columns;
 
-    if zj.len() < 7 || s.positions.len() != 768 {
+    if zj.len() < 7 || s.positions.is_empty() || s.positions.len()%128 != 0 || s.positions.len()/128 > 64 {
         return Err("ROPE: QK geometry".into());
     }
 
@@ -230,7 +239,7 @@ fn heads(placed: &[PlacedCall], join: &JoinGeometry) -> Result<(Vec<E>, Vec<E>),
 
     let mut ah = vec![E::ZERO; 64];
 
-    for (hd, v) in ah.iter_mut().enumerate().take(6) {
+    for (hd, v) in ah.iter_mut().enumerate().take(s.positions.len()/128) {
         let start = 128 * hd;
         let pos = s.positions[start];
 
@@ -259,19 +268,20 @@ pub fn embedding_claim(
     ze: &[E],
     tkh: &[E],
 ) -> Result<Claim, String> {
-    if tokens.len() != 64 || ze.len() != 8 || tkh.len() != 7 {
+    if !tokens.len().is_power_of_two() || ze.len() <= tokens.len().trailing_zeros() as usize || tkh.is_empty() {
         return Err("EMBEDDING: reference point shape".into());
     }
 
     let ui = layout.unit(12, layer)?;
     let u = &layout.units[ui];
 
-    let et = eq_table(&ze[2..])?;
+    let split = ze.len() - tokens.len().trailing_zeros() as usize;
+    let et = eq_table(&ze[split..])?;
 
     let mut point = tkh.to_vec();
-    point.extend_from_slice(&ze[..2]);
+    point.extend_from_slice(&ze[..split]);
 
-    if point.len() != 9 {
+    if point.len() != u.groups.iter().find(|g| g.name == "x").ok_or("EMBEDDING: feature group")?.r.next_power_of_two().trailing_zeros() as usize {
         return Err("EMBEDDING: feature dimension".into());
     }
 
@@ -386,7 +396,7 @@ pub fn run_group(
     if projection.claims.len() != 28
         || projection.missing != expected_missing
         || merge.coefficients.len() != total_claims
-        || tokens.tt.point.len() != 6
+        || !matches!(tokens.tt.point.len(), 6 | 10)
     {
         return Err("DENSE: initial claim geometry".into());
     }
@@ -426,7 +436,7 @@ pub fn run_group(
             factors.push(match g.name {
                 "hd" => Factor::A(ah.clone()),
                 "cd" => Factor::A(k.clone()),
-                "kk" => fr(g, &stack.point, 0, 9)?,
+                "kk" => fr(g, &stack.point, 0, stack.geometry.d.next_power_of_two().trailing_zeros() as usize)?,
                 _ => return Err("ROPE: unknown QK group".into()),
             });
         }
