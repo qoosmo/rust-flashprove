@@ -817,11 +817,10 @@ pub fn run(
         weight_factors.gamma.len()
     );
 
-    let embedding_unit = weight_factors.layout.unit(12, 8)?;
-
+    let embedding_unit = weight_factors.layout.unit(12, stack.geometry.layers as u32)?;
     let vocabulary = weight_factors.layout.units[embedding_unit].groups[0].r;
-
-    let request_tokens = crate::model_embedding::RequestTokens::decode(request, vocabulary)?;
+    let request_tokens = crate::model_embedding::RequestTokens::decode_for_context(
+        request, vocabulary, tokens.tt.point.len() as u32)?;
 
     request_tokens.bind_statement(request, statement, vocabulary)?;
 
