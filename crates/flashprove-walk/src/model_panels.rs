@@ -9,7 +9,7 @@ use flashprove_iop::lookup_join::JoinGeometry;
 use flashprove_iop::model_access::LayerScales;
 
 use crate::lookup_public::PlacedCall;
-use crate::model_stack::StackState;
+use crate::model_stack::{StackGeometry, StackState};
 use crate::model_token::TokenState;
 
 fn e(n: u64) -> E {
@@ -68,13 +68,9 @@ impl Builder {
     }
 
     fn push(&mut self, mut p: Panel, weight_count: usize) -> Result<(), String> {
-        if !p.ni.is_power_of_two() || !p.ny.is_power_of_two() {
-            return Err("PANEL: invalid domain".into());
-        }
-
-        p.wy = p.ny.trailing_zeros() as usize;
-
-        p.w = p.wy + p.ni.trailing_zeros() as usize;
+        if p.ni==0 || p.ny==0 {return Err("PANEL: invalid domain".into());}
+        p.wy = p.ny.checked_next_power_of_two().ok_or("PANEL: column padding overflow")?.trailing_zeros() as usize;
+        p.w = p.wy + p.ni.checked_next_power_of_two().ok_or("PANEL: row padding overflow")?.trailing_zeros() as usize;
 
         p.list_no = self.panels.len();
 
@@ -180,6 +176,7 @@ fn build(
     scales: &LayerScales,
     tokens: &TokenState,
     layer_base: usize,
+    geo:StackGeometry,
 ) -> Result<Vec<Panel>, String> {
     let mut b = Builder::new();
 
@@ -195,12 +192,12 @@ fn build(
             let sn = seg.name.as_str();
 
             let (ny, word, layers, is_moe) = match sn {
-                "G" => (512, 4, &dense, false),
-                "U" => (512, 5, &dense, false),
-                "V" => (512, 2, &dense, false),
-                "O" => (512, 3, &dense, false),
-                "D" => (1024, 6, &dense, false),
-                "LR" => (512, 0, &moe, true),
+                "G" => (geo.d, 4, &dense, false),
+                "U" => (geo.d, 5, &dense, false),
+                "V" => (geo.d, 2, &dense, false),
+                "O" => (geo.dq, 3, &dense, false),
+                "D" => (geo.f, 6, &dense, false),
+                "LR" => (geo.d, 0, &moe, true),
                 _ => continue,
             };
 
@@ -237,7 +234,7 @@ fn build(
                 "QK" => {
                     let wt = shifted_weights(scales, &el, &dense, 0, false, layer_base)?;
 
-                    b.push(panel(sn, q, 1, dense.clone(), 512, wt), 4)?;
+                    b.push(panel(sn, q, 1, dense.clone(), geo.d, wt), 4)?;
                 }
 
                 "XR" => {
@@ -258,7 +255,7 @@ fn build(
                     };
 
                     b.push(
-                        panel(sn, q, 1, moe.clone(), 4, vec![el[1] * w, el[3] * w]),
+                        panel(sn, q, 1, moe.clone(), geo.ne, vec![el[1] * w, el[3] * w]),
                         0,
                     )?;
                 }
@@ -274,12 +271,13 @@ fn build(
                             _ => unreachable!(),
                         };
 
-                        let mut p = panel(sn, q, 1, vec![lam], 512, vec![el[lam] * lift(k)]);
+                        let mut p = panel(sn, q, 1, vec![lam], if sn=="D" {geo.fe} else {geo.d}, vec![el[lam] * lift(k)]);
 
-                        p.ni = 4;
+                        p.ni = geo.ne;
                         p.tri = true;
 
-                        p.selectors = tokens.tt.ends[10 + 4 * lm..14 + 4 * lm].to_vec();
+                        let start=10+geo.ne*lm;
+                        p.selectors=tokens.tt.ends.get(start..start+geo.ne).ok_or("PANEL: selector range")?.to_vec();
 
                         if sn == "D" {
                             p.virtual_index = Some(1 + lm);
@@ -316,17 +314,8 @@ fn build(
         off += size;
     }
 
-    if off > 32768 || off <= 16384 {
-        return Err(format!("PANEL: stack size {off}"));
-    }
-
-    // Stronger reference geometry gate.
-    if b.panels.len() != 18 || off != 27674 {
-        return Err(format!(
-            "PANEL: exact allocation mismatch: panels={} cells={}",
-            b.panels.len(),
-            off
-        ));
+    if b.panels.len()!=18 || off!=geo.cells || off.checked_next_power_of_two().ok_or("PANEL: domain overflow")?.trailing_zeros() as usize!=geo.bits {
+        return Err(format!("PANEL: allocation mismatch panels={} cells={} expected={}",b.panels.len(),off,geo.cells));
     }
 
     let mut mr = b.panels.iter().filter(|p| p.name == "MR");
@@ -337,16 +326,17 @@ fn build(
         || p.claim != 1
         || p.call != 5
         || p.ni != 2
-        || p.ny != 4
+        || p.ny != geo.ne
         || p.weight_first.is_some()
     {
         return Err("PANEL: invalid MR geometry".into());
     }
 
     println!(
-        "MODEL_PANEL_LAYOUT count={} cells={} domain=32768 weight_claims={}",
+        "MODEL_PANEL_LAYOUT count={} cells={} domain={} weight_claims={}",
         b.panels.len(),
         off,
+        1usize<<geo.bits,
         b.next_weight
     );
 
@@ -373,13 +363,14 @@ pub fn run_group(
     stack: &mut StackState,
     model_group: usize,
 ) -> Result<PanelResult, String> {
-    if model_group >= 2 {
+    let geo=stack.geometry;
+    if model_group >= geo.layers/4 || scales.layers()!=geo.layers {
         return Err("PANEL: unsupported model group".into());
     }
 
     let layer_base = 4 * model_group;
 
-    let panels = build(placed, join, scales, tokens, layer_base)?;
+    let panels = build(placed, join, scales, tokens, layer_base,geo)?;
 
     println!(
         "FF_PANEL_GROUP model_group={} layer_base={} panels={}",
@@ -388,7 +379,7 @@ pub fn run_group(
         panels.len(),
     );
 
-    if stack.point.len() != 15 || stack.ends.len() != 37 {
+    if stack.point.len() != geo.bits || stack.ends.len() != 37 {
         return Err("PANEL: stack endpoint shape".into());
     }
 
@@ -418,7 +409,7 @@ pub fn run_group(
                 .fold(E::ZERO, |a, (&v, &w)| a + v * w);
 
             if let Some(v) = p.virtual_index {
-                if p.wy != 9 {
+                if p.wy != geo.fe.next_power_of_two().trailing_zeros() as usize {
                     return Err("PANEL: H2 dimension".into());
                 }
 
@@ -466,7 +457,7 @@ pub fn run_group(
         );
     }
 
-    if w_d != 12 {
+    if w_d != 2+geo.f.next_power_of_two().trailing_zeros() as usize {
         return Err("PANEL: H1 point dimension".into());
     }
 
@@ -476,6 +467,11 @@ pub fn run_group(
 
     stack.pending.hidden.constant += correction;
 
+    if std::env::var_os("FP_MIG01_STACK_TRACE").is_some() {
+        crate::model_stack::trace_value("As",0,a);
+        crate::model_stack::trace_value("Bs",0,b);
+        crate::model_stack::trace_form("row",&stack.pending);
+    }
     println!("MODEL_STACK_AS={a:?}");
     println!("MODEL_STACK_BS={b:?}");
     println!("MODEL_STACK_SUMMAND={summand:?}");

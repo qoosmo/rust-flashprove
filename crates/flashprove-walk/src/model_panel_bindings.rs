@@ -80,7 +80,7 @@ fn segment_weights(
         .collect()
 }
 
-fn high_weights(placed: &[PlacedCall], join: &JoinGeometry, p: &Panel) -> Result<Vec<E>, String> {
+fn high_weights(placed: &[PlacedCall], join: &JoinGeometry, p: &Panel, s2:usize) -> Result<Vec<E>, String> {
     let seg = placed[p.call]
         .segments
         .iter()
@@ -89,20 +89,22 @@ fn high_weights(placed: &[PlacedCall], join: &JoinGeometry, p: &Panel) -> Result
 
     let z = &join.calls[p.call].columns;
 
-    if z.len() < 2 || seg.positions.len() % 4 != 0 {
+    if !s2.is_power_of_two(){return Err("BIND: block size".into());}
+    let bits=s2.trailing_zeros() as usize;
+    if z.len()<bits || seg.positions.len()%s2!=0 {
         return Err("BIND: high weight geometry".into());
     }
 
-    let eh = eq_table(&z[..z.len() - 2])?;
+    let eh = eq_table(&z[..z.len() - bits])?;
 
     seg.positions
-        .chunks_exact(4)
+        .chunks_exact(s2)
         .map(|q| {
-            if q[0] % 4 != 0 || q.iter().enumerate().any(|(i, &j)| j != q[0] + i) {
+            if q[0] % s2 != 0 || q.iter().enumerate().any(|(i, &j)| j != q[0] + i) {
                 return Err("BIND: feature alignment".into());
             }
 
-            eh.get(q[0] / 4)
+            eh.get(q[0] / s2)
                 .copied()
                 .ok_or_else(|| "BIND: high weight index".into())
         })
@@ -110,7 +112,7 @@ fn high_weights(placed: &[PlacedCall], join: &JoinGeometry, p: &Panel) -> Result
 }
 
 fn stream_y(plan: &ModelPlan, sg: usize, weights: &[E]) -> Result<A, String> {
-    if weights.len() != 128 || sg > 8 {
+    if plan.s2==0 || weights.len() as u64 != plan.xb.width/plan.s2 || sg > 8 {
         return Err("BIND: stream geometry".into());
     }
 
@@ -152,6 +154,7 @@ fn a_plain(
     p: &Panel,
     i: usize,
     y: usize,
+    ne:usize,
 ) -> Result<A, String> {
     let lam = p.layers[i];
 
@@ -168,7 +171,7 @@ fn a_plain(
 
         (1, "XR") => shown(tokens, 8 + lam / 2),
 
-        (1, "DD" | "MR") => shown(tokens, 10 + 4 * (lam / 2) + y),
+        (1, "DD" | "MR") => shown(tokens, 10 + ne * (lam / 2) + y),
 
         _ => Err(format!("BIND: unsupported A panel {}:{}", p.claim, p.name)),
     }
@@ -186,7 +189,7 @@ fn b_plain(
 
     match p.name.as_str() {
         "N1" | "N2" => {
-            let wh = high_weights(placed, join, p)?;
+            let wh = high_weights(placed, join, p,plan.s2 as usize)?;
 
             stream_y(plan, 2 * lam + usize::from(p.name == "N2"), &wh)
         }
@@ -194,7 +197,7 @@ fn b_plain(
         "XR" => {
             let ew = segment_weights(placed, join, p)?;
 
-            if ew.len() != 512 {
+            if ew.len() as u64 != plan.xb.width {
                 return Err("BIND: XR width".into());
             }
 
@@ -227,7 +230,8 @@ pub fn run(
     stack: &StackState,
     result: &PanelResult,
 ) -> Result<EndpointBindings, String> {
-    if result.panels.len() != 18 || stack.point.len() != 15 || tokens.tt.ends.len() != 18 {
+    let geo=stack.geometry;
+    if result.panels.len()!=18 || stack.point.len()!=geo.bits || tokens.tt.ends.len()!=10+2*geo.ne {
         return Err("BIND: reference geometry".into());
     }
 
@@ -258,7 +262,7 @@ pub fn run(
         let mut pb = zero();
 
         if p.tri {
-            if p.layers.len() != 1 || p.selectors.len() != ei.len() || p.wt.len() != 1 {
+            if p.layers.len() != 1 || p.selectors.len() != p.ni || p.ni>ei.len() || p.wt.len() != 1 {
                 return Err("BIND: tri geometry".into());
             }
 
@@ -270,13 +274,13 @@ pub fn run(
 
             let lm = p.layers[0] / 2;
 
-            for (y, &wy) in ey.iter().enumerate() {
+            for (y, &wy) in ey.iter().take(p.ny).enumerate() {
                 pa.add_scaled(&short(plan, "xr", "rt", lm, y)?, co * p.wt[0] * s1 * wy);
             }
         } else {
-            for (i, &wi) in ei.iter().enumerate() {
-                for (y, &wy) in ey.iter().enumerate() {
-                    pa.add_scaled(&a_plain(plan, tokens, p, i, y)?, co * p.wt[i] * wi * wy);
+            for (i, &wi) in ei.iter().take(p.ni).enumerate() {
+                for (y, &wy) in ey.iter().take(p.ny).enumerate() {
+                    pa.add_scaled(&a_plain(plan, tokens, p, i, y,geo.ne)?, co * p.wt[i] * wi * wy);
 
                     if p.weight_first.is_none() {
                         pb.add_scaled(&b_plain(plan, placed, join, p, i, y)?, sb * wi * wy);
@@ -341,6 +345,10 @@ pub fn run(
         }
     }
 
+    if std::env::var_os("FP_MIG01_STACK_TRACE").is_some() {
+        crate::model_stack::trace_form("Alin",&a);
+        crate::model_stack::trace_form("Blin",&b);
+    }
     println!(
         "MODEL_PANEL_BINDINGS_OK a_panels={} b_panels={} virtual_panels={} a_terms={} b_terms={}",
         a_panels,
