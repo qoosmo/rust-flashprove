@@ -441,40 +441,30 @@ impl MergeCore {
 
 impl MergeView<'_> {
     pub fn validate_group(&self, group: usize) -> Result<(), String> {
-        if group >= 2 {
-            return Err("MERGE_VIEW: unsupported group".into());
-        }
-
         let has_embedding = group == 0;
         let expected = 32 + usize::from(has_embedding);
-
-        if self.claim_slots.len() != expected
-            || self.coefficients.len() != expected
-            || self.rm.len() != 11
-            || self.beta == E::ZERO
+        if self.claim_slots.len() != expected || self.coefficients.len() != expected
+            || !(1..=32).contains(&self.rm.len()) || self.beta == E::ZERO
             || self.embedding_slot.is_some() != has_embedding
-        {
+            || self.coefficients.first() != Some(&E::ONE) {
             return Err("MERGE_VIEW: invalid geometry".into());
         }
-
+        let first = self.claim_slots[0];
         for (i, &slot) in self.claim_slots[..32].iter().enumerate() {
-            if slot != 1870 + i as u32 {
+            if first.checked_add(i as u32) != Some(slot) {
                 return Err("MERGE_VIEW: ordinary slot order".into());
             }
         }
-
+        let hp = (2 * self.rm.len() + 2) as u32;
+        let first_hp = self.outgoing_slot.checked_sub(hp).ok_or("MERGE_VIEW: outgoing slot underflow")?;
+        if self.claim_slots[31] >= first_hp || self.row.slots.contains_key(&self.outgoing_slot) {
+            return Err("MERGE_VIEW: invalid outgoing slot".into());
+        }
         if let Some(slot) = self.embedding_slot {
-            if slot != 1980 || self.claim_slots[32] != slot {
+            if slot.checked_add(1) != Some(first_hp) || self.claim_slots[32] != slot || slot <= self.claim_slots[31] {
                 return Err("MERGE_VIEW: embedding slot order".into());
             }
         }
-
-        if self.outgoing_slot != if has_embedding { 2005 } else { 2004 }
-            || self.row.slots.contains_key(&self.outgoing_slot)
-        {
-            return Err("MERGE_VIEW: invalid outgoing slot".into());
-        }
-
         Ok(())
     }
 }
