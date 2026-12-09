@@ -186,10 +186,6 @@ pub fn run(
     policy: &[u8],
     b_columns: usize,
 ) -> Result<SmallnessState, String> {
-    if state.at != 988 {
-        return Err("SMALLNESS: G0 transcript boundary".into());
-    }
-
     run_group(proof, chain, state, model, policy, b_columns, 0)
 }
 
@@ -206,20 +202,8 @@ pub fn run_group(
     b_columns: usize,
     model_group: usize,
 ) -> Result<SmallnessState, String> {
-    if model_group >= 2 {
-        return Err("SMALLNESS: invalid model group".into());
-    }
-
-    let expected_slot = 2006_u32 - model_group as u32;
-
-    let expected_u3 = 167328_u64 - 640 * model_group as u64;
-
-    if chain.label != 0x46524d01
-        || state.next_slot != expected_slot
-        || state.equations.len() != 77
-        || model.total != expected_u3
-    {
-        return Err("SMALLNESS: initial segment geometry".into());
+    if chain.label != 0x46524d01 {
+        return Err("SMALLNESS: expected inference FIRST chain".into());
     }
 
     let has_embedding = model.table("xbI@Z_E").is_ok();
@@ -235,19 +219,6 @@ pub fn run_group(
 
     let (plan, names) = geometry(model, policy, b_columns)?;
 
-    if plan.matrices.len() != 9
-        || plan.matrix_rows != 65536
-        || plan.matrix_columns != 3099
-        || plan.zz_columns() != 131072
-    {
-        return Err(format!(
-            "SMALLNESS: fold geometry matrices={} rows={} columns={}",
-            plan.matrices.len(),
-            plan.matrix_rows,
-            plan.matrix_columns
-        ));
-    }
-
     for (i, m) in plan.matrices.iter().enumerate() {
         println!(
             "MODEL_SMALLNESS_MATRIX index={} name={} rows={} columns={} row_first={} column_first={} equation_first={}",
@@ -260,7 +231,8 @@ pub fn run_group(
     }
 
     println!(
-        "MODEL_SMALLNESS_PLAN_OK matrices=9 rows={} columns={} tau={} zz_columns={}",
+        "MODEL_SMALLNESS_PLAN_OK matrices={} rows={} columns={} tau={} zz_columns={}",
+        plan.matrices.len(),
         plan.matrix_rows,
         plan.matrix_columns,
         plan.tau,
@@ -272,8 +244,6 @@ pub fn run_group(
     if state.at != start_at + 5
         || state.next_slot != start_slot
         || result.first_slot != start_slot
-        || state.equations.len() != 77
-        || result.trits.len() != 396672
     {
         return Err("SMALLNESS: relative accounting mismatch".into());
     }

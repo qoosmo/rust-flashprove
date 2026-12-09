@@ -145,6 +145,16 @@ pub fn digit_term(
         _ => return Err("MODEL PHYSICAL: unknown digit array"),
     };
 
+    digit_term_for_shape(t, born, batching, rows, cols)
+}
+
+fn digit_term_for_shape(
+    t: &crate::model_smallness_claims::ArrayTerm,
+    born: usize,
+    batching: E,
+    rows: usize,
+    cols: usize,
+) -> Result<ReqTerm, &'static str> {
     if t.rows.len() != rows || t.columns.is_empty() {
         return Err("MODEL PHYSICAL: digit term shape");
     }
@@ -196,11 +206,12 @@ pub fn append_digit_bindings(
         return Err("MODEL PHYSICAL: digit claim inventory");
     }
 
-    let first = match (born, claims.plan.total) {
-        (0, 1549) => 345,
-        (2, 1516) => 344,
-        _ => return Err("MODEL PHYSICAL: digit segment geometry"),
-    };
+    let first = claims.plan.ordinary.checked_sub(4)
+        .and_then(|n| n.checked_add(claims.plan.forest))
+        .ok_or("MODEL PHYSICAL: digit exponent overflow")?;
+    let zz_columns = claims.ties.iter().try_fold(0_usize, |n, tie| {
+        n.checked_add(tie.low_weights.len())
+    }).and_then(|n| n.checked_mul(2)).ok_or("MODEL PHYSICAL: ZZ width overflow")?;
 
     let mut power = E::ONE;
 
@@ -218,7 +229,11 @@ pub fn append_digit_bindings(
         }
 
         for t in &claim.terms {
-            terms.push(digit_term(t, born, power)?);
+            terms.push(if t.array == "ZZ" {
+                digit_term_for_shape(t, born, power, ZZ_ROWS, zz_columns)?
+            } else {
+                digit_term(t, born, power)?
+            });
         }
 
         power *= claims.chi;
@@ -269,7 +284,7 @@ fn zz_virtual_row(
     combination: &[E],
     columns: Vec<E>,
 ) -> Result<ReqTerm, &'static str> {
-    if combination.len() != ZZ_ROWS || columns.len() != ZZ_COLS {
+    if combination.len() != ZZ_ROWS || columns.is_empty() || columns.len() % 2 != 0 {
         return Err("MODEL PHYSICAL: ZZ virtual row shape");
     }
 
@@ -298,24 +313,15 @@ pub fn append_smallness_zz(
     reads: &flashprove_iop::smallness_reads::Reads,
     born: usize,
 ) -> Result<(), &'static str> {
-    let (expected_reads, expected_entries) = match born {
-        0 => (1187, 167328),
-        2 => (1155, 166688),
-        _ => return Err("MODEL PHYSICAL: invalid ZZ origin"),
-    };
-
-    if ties.len() != 9
-        || reads.rows.len() != expected_reads
-        || reads.covered_entries != expected_entries
-        || reads.combination_weights.len() != ZZ_ROWS
-    {
+    if ties.is_empty() || reads.rows.is_empty() || reads.combination_weights.len() != ZZ_ROWS {
         return Err("MODEL PHYSICAL: smallness inventory");
     }
-
+    let half = ties.iter().try_fold(0_usize, |n, tie| n.checked_add(tie.low_weights.len()))
+        .ok_or("MODEL PHYSICAL: ZZ half-width overflow")?;
+    let columns = half.checked_mul(2).ok_or("MODEL PHYSICAL: ZZ width overflow")?;
     let combination = &reads.combination_weights;
-
-    let mut tie_columns = vec![E::ZERO; ZZ_COLS];
-    let mut read_columns = vec![E::ZERO; ZZ_COLS];
+    let mut tie_columns = vec![E::ZERO; columns];
+    let mut read_columns = vec![E::ZERO; columns];
 
     let mut next = 0_usize;
 
@@ -326,7 +332,7 @@ pub fn append_smallness_zz(
 
         add_digit_window(
             &mut tie_columns,
-            ZZ_HALF,
+            half,
             tie.zz_first,
             &tie.low_weights,
             &tie.high_weights,
@@ -337,7 +343,7 @@ pub fn append_smallness_zz(
             .ok_or("MODEL PHYSICAL: tie length overflow")?;
     }
 
-    if next != ZZ_HALF {
+    if next != half {
         return Err("MODEL PHYSICAL: incomplete tie coverage");
     }
 
@@ -372,7 +378,7 @@ pub fn append_smallness_zz(
 
         add_digit_window(
             &mut read_columns,
-            ZZ_HALF,
+            half,
             read.zz_first,
             &read.zz_low,
             &read.zz_high,
@@ -444,6 +450,20 @@ fn symbol_term(
         .get(tie.matrix)
         .ok_or("MODEL PHYSICAL: symbol matrix bounds")?;
 
+    symbol_term_for_shape(tie, chi, born, name, logical_rows, logical_columns)
+}
+
+fn symbol_term_for_shape(
+    tie: &flashprove_iop::smallness_ties::MatrixTie,
+    chi: E,
+    born: usize,
+    name: &str,
+    logical_rows: usize,
+    logical_columns: usize,
+) -> Result<ReqTerm, &'static str> {
+    if logical_rows == 0 || logical_columns == 0 {
+        return Err("MODEL PHYSICAL: empty symbol geometry");
+    }
     let packed_rows = logical_rows.div_ceil(3);
 
     if chi == E::ZERO
@@ -521,6 +541,26 @@ pub fn append_symbol_ties(
     Ok(())
 }
 
+/// Append the first group's symbol terms using its native smallness matrix inventory.
+pub fn append_native_symbol_ties(
+    equation: &mut ReqEquation,
+    small: &crate::model_smallness::SmallnessState,
+    ties: &[flashprove_iop::smallness_ties::MatrixTie],
+    chi: E,
+) -> Result<(), &'static str> {
+    if ties.len() != small.plan.matrices.len() {
+        return Err("MODEL PHYSICAL: symbol inventory");
+    }
+    let terms = ties.iter().zip(&small.plan.matrices).enumerate().map(|(index, (tie, matrix))| {
+        if tie.matrix != index {
+            return Err("MODEL PHYSICAL: symbol order");
+        }
+        symbol_term_for_shape(tie, chi, 0, &format!("M{index}"), matrix.rows, matrix.columns)
+    }).collect::<Result<Vec<_>, _>>()?;
+    equation.terms.extend(terms);
+    Ok(())
+}
+
 /// Diagnostic-only physical coefficient export.
 ///
 /// Absorb the scalar into the row weights.
@@ -575,6 +615,14 @@ pub fn export_physical(equation: &ReqEquation) -> Result<(), &'static str> {
 /// equation. This is not authenticated layout validation,
 /// oracle admission, or a proof verdict.
 pub fn validate_g0_handoff(equation: &ReqEquation) -> Result<(), &'static str> {
+    validate_g0_inventory(equation)?;
+    if equation.on_masks.len() != 3204 {
+        return Err("G0 HANDOFF: incorrect mask inventory");
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_g0_inventory(equation: &ReqEquation) -> Result<(), &'static str> {
     use std::collections::BTreeMap;
 
     let expected = BTreeMap::from([
@@ -606,8 +654,8 @@ pub fn validate_g0_handoff(equation: &ReqEquation) -> Result<(), &'static str> {
         return Err("G0 HANDOFF: incomplete physical inventory");
     }
 
-    if equation.on_masks.len() != 3204 {
-        return Err("G0 HANDOFF: incorrect mask inventory");
+    if equation.on_masks.is_empty() {
+        return Err("G0 HANDOFF: empty mask inventory");
     }
 
     Ok(())

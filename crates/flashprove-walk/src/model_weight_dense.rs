@@ -82,12 +82,14 @@ impl Rope {
     }
 
     pub fn entry(&self, enabled: bool, t: usize, i: usize, sine: bool) -> Result<i64, String> {
-        if self.theta0 == 0
-            || self.cs > 12
-            || self.dh == 0
-            || self.dh % 2 != 0
-            || t >= 64
-            || i >= self.dh / 2
+        if t >= 64 {
+            return Err("ROPE: invalid table coordinate".into());
+        }
+        self.entry_at(enabled, t, i, sine)
+    }
+
+    fn entry_at(&self, enabled: bool, t: usize, i: usize, sine: bool) -> Result<i64, String> {
+        if self.theta0 == 0 || self.cs > 12 || self.dh == 0 || self.dh % 2 != 0 || i >= self.dh / 2
         {
             return Err("ROPE: invalid table coordinate".into());
         }
@@ -115,6 +117,14 @@ impl Rope {
 /// Reconstruct the public table and compare its
 /// digest against all eight statement words.
 pub fn verify_rope_digest(policy: &[u8], rope: &Rope) -> Result<[u32; 8], String> {
+    verify_rope_digest_for_context(policy, rope, 64)
+}
+
+fn verify_rope_digest_for_context(
+    policy: &[u8],
+    rope: &Rope,
+    tokens: usize,
+) -> Result<[u32; 8], String> {
     let text = std::str::from_utf8(policy).map_err(|_| "ROPE_HASH: policy encoding")?;
 
     let mut expected = [None; 8];
@@ -155,20 +165,16 @@ pub fn verify_rope_digest(policy: &[u8], rope: &Rope) -> Result<[u32; 8], String
         target[i] = x.ok_or("ROPE_HASH: incomplete public digest")?;
     }
 
-    let mut words = Vec::with_capacity(8192);
+    let mut words = Vec::with_capacity(tokens * rope.dh);
 
     for sine in [false, true] {
-        for t in 0..64 {
+        for t in 0..tokens {
             for i in 0..rope.dh / 2 {
-                let x = rope.entry(true, t, i, sine)?;
+                let x = rope.entry_at(true, t, i, sine)?;
 
                 words.push(u32::try_from(x + 4096).map_err(|_| "ROPE_HASH: coefficient bounds")?);
             }
         }
-    }
-
-    if words.len() != 8192 {
-        return Err("ROPE_HASH: table length".into());
     }
 
     let actual = flashprove_transcript::earlier_hash::digest(72, &words)?;
@@ -180,13 +186,17 @@ pub fn verify_rope_digest(policy: &[u8], rope: &Rope) -> Result<[u32; 8], String
         return Err("ROPE_HASH: public digest mismatch".into());
     }
 
-    println!("MODEL_ROPE_DIGEST_OK domain=72 words=8192 bytes=32768 digest_words=8");
+    println!(
+        "MODEL_ROPE_DIGEST_OK domain=72 words={} bytes={} digest_words=8",
+        words.len(),
+        words.len() * 4
+    );
 
     Ok(actual)
 }
 
 pub fn kap(rope: &Rope, enabled: bool, et: &[E], lfc: &[E]) -> Result<Vec<E>, String> {
-    if et.len() != 64 || lfc.len() != rope.dh {
+    if !et.len().is_power_of_two() || lfc.len() != rope.dh {
         return Err("ROPE: factor geometry".into());
     }
 
@@ -197,9 +207,9 @@ pub fn kap(rope: &Rope, enabled: bool, et: &[E], lfc: &[E]) -> Result<Vec<E>, St
         let mut st = E::ZERO;
 
         for (t, &w) in et.iter().enumerate() {
-            ct += w * signed(rope.entry(enabled, t, i, false)?);
+            ct += w * signed(rope.entry_at(enabled, t, i, false)?);
 
-            st += w * signed(rope.entry(enabled, t, i, true)?);
+            st += w * signed(rope.entry_at(enabled, t, i, true)?);
         }
 
         out[2 * i] = ct * lfc[2 * i] + st * lfc[2 * i + 1];
@@ -219,7 +229,8 @@ fn heads(placed: &[PlacedCall], join: &JoinGeometry) -> Result<(Vec<E>, Vec<E>),
 
     let zj = &join.calls[q].columns;
 
-    if zj.len() < 7 || s.positions.len() != 768 {
+    let head_count = s.positions.len() / 128;
+    if zj.len() < 7 || s.positions.len() % 128 != 0 || !(1..=64).contains(&head_count) {
         return Err("ROPE: QK geometry".into());
     }
 
@@ -230,7 +241,7 @@ fn heads(placed: &[PlacedCall], join: &JoinGeometry) -> Result<(Vec<E>, Vec<E>),
 
     let mut ah = vec![E::ZERO; 64];
 
-    for (hd, v) in ah.iter_mut().enumerate().take(6) {
+    for (hd, v) in ah.iter_mut().enumerate().take(head_count) {
         let start = 128 * hd;
         let pos = s.positions[start];
 
@@ -259,19 +270,22 @@ pub fn embedding_claim(
     ze: &[E],
     tkh: &[E],
 ) -> Result<Claim, String> {
-    if tokens.len() != 64 || ze.len() != 8 || tkh.len() != 7 {
-        return Err("EMBEDDING: reference point shape".into());
+    let lt = tokens.len().trailing_zeros() as usize;
+    if !tokens.len().is_power_of_two() || ze.len() < lt {
+        return Err("EMBEDDING: token point shape".into());
     }
-
     let ui = layout.unit(12, layer)?;
     let u = &layout.units[ui];
-
-    let et = eq_table(&ze[2..])?;
-
+    let feature = u
+        .groups
+        .iter()
+        .find(|g| g.name == "x")
+        .ok_or("EMBEDDING: feature group")?;
+    let (ze_features, ze_tokens) = ze.split_at(ze.len() - lt);
+    let et = eq_table(ze_tokens)?;
     let mut point = tkh.to_vec();
-    point.extend_from_slice(&ze[..2]);
-
-    if point.len() != 9 {
+    point.extend_from_slice(ze_features);
+    if point.len() != feature.r.next_power_of_two().trailing_zeros() as usize {
         return Err("EMBEDDING: feature dimension".into());
     }
 
@@ -375,7 +389,9 @@ pub fn run_group(
         model_group,
     } = inputs;
 
-    merge.validate_group(model_group)?;
+    let number = |key| crate::native_model_smallness::policy_number(policy, key);
+    let lt = number("lt")?;
+    let width_bits = number("d")?.next_power_of_two().trailing_zeros() as usize;
 
     let has_embedding = model_group == 0;
     let total_claims = 32 + usize::from(has_embedding);
@@ -386,13 +402,15 @@ pub fn run_group(
     if projection.claims.len() != 28
         || projection.missing != expected_missing
         || merge.coefficients.len() != total_claims
-        || tokens.tt.point.len() != 6
+        || tokens.tt.point.len() != lt
+        || merge.rm.len() != projection.layout.lk
+        || merge.claim_slots.len() != total_claims
     {
         return Err("DENSE: initial claim geometry".into());
     }
 
     let rope = Rope::from_policy(policy)?;
-    verify_rope_digest(policy, &rope)?;
+    verify_rope_digest_for_context(policy, &rope, 1_usize << lt)?;
     let (ah, lfc) = heads(placed, join)?;
 
     let et = eq_table(&tokens.tt.point)?;
@@ -426,7 +444,7 @@ pub fn run_group(
             factors.push(match g.name {
                 "hd" => Factor::A(ah.clone()),
                 "cd" => Factor::A(k.clone()),
-                "kk" => fr(g, &stack.point, 0, 9)?,
+                "kk" => fr(g, &stack.point, 0, width_bits)?,
                 _ => return Err("ROPE: unknown QK group".into()),
             });
         }

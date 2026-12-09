@@ -319,6 +319,7 @@ fn batch_g0(
     proof: &[u8],
     chain: &ChainWalk,
     fresh_mask: flashprove_iop::relation::OracleId,
+    bat_round: usize,
 ) -> Result<
     (
         flashprove_iop::fold::FoldShape,
@@ -328,8 +329,6 @@ fn batch_g0(
 > {
     use flashprove_iop::relation::RowKind;
     use flashprove_iop::{bat, fold};
-
-    let bat_round = 1654_usize;
 
     let raw = message(proof, chain, bat_round, "BAT", RoundKind::Algebraic)?;
 
@@ -600,21 +599,16 @@ impl RequestState {
         chain: &ChainWalk,
         equation: &ReqEquation,
     ) -> Result<G0Bat, String> {
-        crate::model_physical_req::validate_g0_handoff(equation)?;
-
-        let send_rounds: Vec<_> = chain
-            .rounds
-            .iter()
-            .take(1653)
-            .filter(|r| r.name == "SEND seed")
-            .map(|r| r.round)
-            .collect();
-
-        if send_rounds != [1, 989, 992] {
-            return Err(format!(
-                "G0 ADMISSION: unexpected SEND sequence {send_rounds:?}"
-            ));
-        }
+        crate::model_physical_req::validate_g0_inventory(equation)?;
+        // The native FIRST parameter stream fixes the order of SEND and REQ rounds.
+        let bat_round = chain.rounds.iter().position(|r| r.name == "BAT")
+            .ok_or("G0 ADMISSION: missing REQ BAT")? + 1;
+        let send_rounds: Vec<_> = chain.rounds[..bat_round - 1]
+            .iter().filter(|r| r.name == "SEND seed")
+            .map(|r| r.round as usize).collect();
+        let [1, u3_send, digits_send] = send_rounds.as_slice() else {
+            return Err(format!("G0 ADMISSION: unexpected SEND sequence {send_rounds:?}"));
+        };
 
         let last_moment = self.request.request.links[0]
             .messages
@@ -626,46 +620,24 @@ impl RequestState {
             return Err("G0 ADMISSION: wrong moment count".into());
         }
 
-        self.later(proof, chain, 1, 989)?;
-        self.later(proof, chain, 2, 992)?;
+        self.later(proof, chain, 1, *u3_send)?;
+        self.later(proof, chain, 2, *digits_send)?;
 
         self.layout
             .validate(&self.request.request, self.statement.codes())?;
 
-        // Reference-scope geometry check:
-        // actual array sizes are obtained from ReqLayout.
-        let expected = [
-            ("U3", 1, 167328, 1),
-            ("ZZ", 128, 131072, 2),
-            ("BZ", 32, 2048, 2),
-            ("M0", 2731, 247, 0),
-            ("M1", 2731, 247, 0),
-            ("M2", 2731, 247, 0),
-            ("M3", 1366, 160, 0),
-            ("M4", 1366, 14, 0),
-            ("M5", 2731, 2048, 0),
-            ("M6", 2731, 96, 0),
-            ("M7", 2731, 20, 0),
-            ("M8", 2731, 20, 0),
-        ];
-
-        if self.layout.links[0].len() != expected.len() {
-            return Err("G0 ADMISSION: layout inventory".into());
-        }
-
-        for (name, nr, nc, moment) in expected {
-            let a = self
-                .layout
-                .find(0, name)
-                .ok_or("G0 ADMISSION: missing layout array")?;
-
-            if a.matrix.size_i != nr || a.matrix.size_c != nc {
-                return Err(format!("G0 ADMISSION: layout geometry {name}"));
-            }
-
+        let arrays = &self.layout.links[0];
+        for a in arrays {
+            let name = &a.name;
+            let nr = a.matrix.size_i;
+            let nc = a.matrix.size_c;
             let m = &self.request.request.links[0].messages[a.message];
-
-            if m.moment != moment {
+            let expected_moment = match name.as_str() {
+                "U3" => 1,
+                "ZZ" | "BZ" => 2,
+                _ => 0,
+            };
+            if m.moment != expected_moment {
                 return Err("G0 ADMISSION: array moment mismatch".into());
             }
 
@@ -833,6 +805,7 @@ impl RequestState {
             proof,
             chain,
             fresh_mask,
+            bat_round,
         )?;
 
         println!("G0_REQ_DISCHARGE=PENDING");
@@ -847,7 +820,7 @@ impl RequestState {
             fold_shape,
             row,
             fresh_mask,
-            next_round: 1655,
+            next_round: bat_round + 1,
         })
     }
 }
@@ -874,8 +847,8 @@ impl G0Bat {
 
         let first = self.next_round;
 
-        if k != 9 || h != 0 || first != 1655 {
-            return Err("G0 FOLD: unexpected reference geometry".into());
+        if k == 0 || h != 0 {
+            return Err("G0 FOLD: unsupported geometry".into());
         }
 
         // The FOLD mask was committed during initial SEND.
@@ -1062,7 +1035,7 @@ impl G0Bat {
         // deterministic boundary positions.
         let kept_factor = gamma.iter().fold(eps, |x, &g| x * (E::ONE - g));
 
-        if single.kept.len() != kept_before.len() || single.kept.len() != 2 {
+        if single.kept.len() != kept_before.len() {
             return Err("G0 FOLD: kept oracle inventory".into());
         }
 
@@ -1361,10 +1334,6 @@ impl G0Fold {
         let seed_round = self.next_round;
         let loc_round = seed_round + 1;
 
-        if seed_round != 1665 || loc_round != 1666 {
-            return Err("G0 CS: reference boundary".into());
-        }
-
         let seed = message(proof, chain, seed_round, "SEND seed", RoundKind::Seed)?;
 
         if seed.is_empty() || seed.len() % 32 != 0 {
@@ -1383,10 +1352,8 @@ impl G0Fold {
         let st = self.session.statement();
         let layout = &self.single.layout;
 
-        if layout.k != 9
-            || layout.h != 0
-            || self.single.gamma.len() != 9
-            || self.single.kept_rows != 4
+        if layout.h != 0
+            || self.single.gamma.len() != layout.k as usize
             || self.single.masks != 2
         {
             return Err("G0 CS: folded relation geometry".into());
@@ -1405,10 +1372,6 @@ impl G0Fold {
                 .ok_or("G0 CS: missing old tree placement")?;
 
             trees.insert(place.tree);
-        }
-
-        if trees.iter().copied().collect::<Vec<_>>() != [0, 2, 3] {
-            return Err("G0 CS: unexpected old tree set".into());
         }
 
         let records: Vec<_> = chain
@@ -1463,6 +1426,8 @@ impl G0Fold {
             );
         }
 
+        let old_mask = 1 + self.single.kept_rows as usize;
+        let per_draw = old_mask + 2;
         let mut symbols = Vec::with_capacity(draws.len());
 
         for (i, &x) in draws.iter().enumerate() {
@@ -1515,7 +1480,7 @@ impl G0Fold {
 
             y.push(fold::fold_low(fresh_mask, &self.single.gamma, layout.h)[0]);
 
-            if y.len() != 7 {
+            if y.len() != per_draw {
                 return Err("G0 CS: wrong symbol inventory".into());
             }
 
@@ -1555,7 +1520,7 @@ impl G0Fold {
 
         println!("G0_CS_UNKNOWN_ORACLE_REJECTED=PASS");
 
-        for (name, j) in [("MAIN", 0_usize), ("OLD_MASK", 5), ("FRESH_MASK", 6)] {
+        for (name, j) in [("MAIN", 0_usize), ("OLD_MASK", old_mask), ("FRESH_MASK", old_mask + 1)] {
             let v = symbols[0][j];
 
             println!(
@@ -1568,10 +1533,10 @@ impl G0Fold {
         }
 
         println!(
-            "G0_CS_SYMBOL_INVENTORY draws={} distinct={} per_draw=7 total={}",
+            "G0_CS_SYMBOL_INVENTORY draws={} distinct={} per_draw={per_draw} total={}",
             draws.len(),
             distinct.len(),
-            7 * draws.len(),
+            per_draw * draws.len(),
         );
 
         println!("G0_CS_SYMBOL_RECONSTRUCTION=PASS");

@@ -35,56 +35,51 @@ pub struct ClaimPlan {
     pub total: usize,
 }
 
-
 /// Pure functional-read count from native evaluation
 /// table geometry. No proof or transcript is required.
-pub fn functional_read_count(
-    model: &ModelPlan,
-) -> Result<usize, String> {
-        let mut reads = 0_usize;
+pub fn functional_read_count(model: &ModelPlan) -> Result<usize, String> {
+    let mut reads = 0_usize;
 
-        // Each table's length divided by the
-        // physical matrix width gives the total
-        // number of its row-segment reads.
-        //
-        // For af this includes every part.
-        for name in &model.order {
-            let table = model.table(name)?;
+    // Each table's length divided by the
+    // physical matrix width gives the total
+    // number of its row-segment reads.
+    //
+    // For af this includes every part.
+    for name in &model.order {
+        let table = model.table(name)?;
 
-            let k = if name.starts_with("af@") {
-                model.matrices[0].columns
-            } else if name.starts_with("ad@") {
-                model.matrices[1].columns
-            } else if name.starts_with("ar@") {
-                model.matrices[2].columns
-            } else if name.starts_with("qa@") {
-                model.matrices[3].columns
-            } else if name.starts_with("xbI@") || name.starts_with("xbO@") {
-                model.border.columns
-            } else if name == "b-bits-0" || name == "b-bits-1" || name == "b-pin" {
-                table.len // one full-row functional for each plane
-            } else {
-                return Err(format!("SMALLNESS_CLAIMS: unknown table {name}"));
-            };
+        let k = if name.starts_with("af@") {
+            model.matrices[0].columns
+        } else if name.starts_with("ad@") {
+            model.matrices[1].columns
+        } else if name.starts_with("ar@") {
+            model.matrices[2].columns
+        } else if name.starts_with("qa@") {
+            model.matrices[3].columns
+        } else if name.starts_with("xbI@") || name.starts_with("xbO@") {
+            model.border.columns
+        } else if name == "b-bits-0" || name == "b-bits-1" || name == "b-pin" {
+            table.len // one full-row functional for each plane
+        } else {
+            return Err(format!("SMALLNESS_CLAIMS: unknown table {name}"));
+        };
 
-            if k == 0 || table.len % k != 0 {
-                return Err(format!("SMALLNESS_CLAIMS: read shape {name}"));
-            }
-
-            let n = (table.len / k) as usize;
-
-            reads = reads.checked_add(n)
-                .ok_or("SMALLNESS_CLAIMS: read overflow")?;
-
-
+        if k == 0 || table.len % k != 0 {
+            return Err(format!("SMALLNESS_CLAIMS: read shape {name}"));
         }
 
+        let n = (table.len / k) as usize;
+
+        reads = reads
+            .checked_add(n)
+            .ok_or("SMALLNESS_CLAIMS: read overflow")?;
+    }
 
     Ok(reads)
 }
 
 impl ClaimPlan {
-    pub fn reference(
+    pub fn from_geometry(
         model: &ModelPlan,
         small: &SmallnessState,
         forest: &DigitForest,
@@ -93,49 +88,29 @@ impl ClaimPlan {
 
         let reads = functional_read_count(model)?;
 
-        // vf_layers_plan.inc, lin:
-        //
-        // Main forest: 75
-        // Norm product and two bindings: 3
-        // Norm TSC: 2
-        // Per instance:
-        //   shown reads: 4
-        //   carries: 9
-        //   ledger: 8
-        //   instances: 8
-        // Second TSC shown reads: 18
-        // Dense gated: 3
-        // Routed gated: 3
-        // Selectors: 2
-        // Main multiplicity planes: 3
-        // Embedding stream: 1
-        // Stack and endpoints: 3
-        // Weight merge: 1
-        let ordinary =
-            75 + 3 + 2 + (4 + 9 + 8) * 8 + 18 + 3 + 3 + 2 + 3 + usize::from(has_embedding) + 3 + 1;
+        // The lookup forest precedes the two token/norm reduction rows.
+        let main_forest = forest
+            .first_equation
+            .checked_sub(2)
+            .ok_or("SMALLNESS_CLAIMS: missing token and norm rows")?;
+        let experts = model.tensor("sel")?.tensor.width as usize;
+        let ordinary = main_forest
+            + 3
+            + 2
+            + (4 + 9 + 8) * 8
+            + (10 + 2 * experts)
+            + 3
+            + 3
+            + 2
+            + 3
+            + usize::from(has_embedding)
+            + 3
+            + 1;
 
         let forest = forest.geometry.equations();
         let bindings = 4;
         let ties = small.plan.matrices.len();
-
         let total = ordinary + forest + bindings + ties + reads;
-
-        let (expected_ordinary, expected_reads, expected_total) = if has_embedding {
-            (282, 1187, 1549)
-        } else {
-            (281, 1155, 1516)
-        };
-
-        if ordinary != expected_ordinary
-            || forest != 67
-            || ties != 9
-            || reads != expected_reads
-            || total != expected_total
-        {
-            return Err(format!(
-                "SMALLNESS_CLAIMS: planned counts ordinary={ordinary} forest={forest} ties={ties} reads={reads} total={total}"
-            ));
-        }
 
         println!(
             "FF_CLAIM_PLAN embedding={} ordinary={} forest={} bindings={} ties={} reads={} total={}",
@@ -222,7 +197,7 @@ pub fn digit_bindings(
     rows: usize,
     tau: usize,
 ) -> Result<Vec<ArrayEquation>, String> {
-    if !matches!(rows, 65536 | 30720 | 40960)
+    if rows == 0
         || tau != 128
         || forest.leaves.pending_leaf.point.len() != 16
         || forest.leaves.bit_point.len() != 16
@@ -337,10 +312,6 @@ pub fn run(
     small: &SmallnessState,
     forest: &DigitForest,
 ) -> Result<SmallnessClaims, String> {
-    if state.at != 1652 {
-        return Err("SMALLNESS_CLAIMS: G0 transcript boundary".into());
-    }
-
     run_group(chain, state, model, small, forest, 0)
 }
 
@@ -354,15 +325,11 @@ pub fn run_group(
     forest: &DigitForest,
     model_group: usize,
 ) -> Result<SmallnessClaims, String> {
-    if model_group >= 2 {
-        return Err("SMALLNESS_CLAIMS: invalid group".into());
-    }
-
-    let expected_slots = 3204_u32 - model_group as u32;
+    let expected_slots = forest.first_slot + forest.geometry.slots() as u32;
+    let expected_equations = forest.first_equation + forest.geometry.equations();
 
     if state.next_slot != expected_slots
-        || state.equations.len() != 144
-        || forest.first_slot + forest.geometry.slots() as u32 != expected_slots
+        || state.equations.len() != expected_equations
         || model.table("xbI@Z_E").is_ok() != (model_group == 0)
     {
         return Err("SMALLNESS_CLAIMS: segment geometry".into());
@@ -370,7 +337,7 @@ pub fn run_group(
 
     let start_at = state.at;
 
-    let plan = ClaimPlan::reference(model, small, forest)?;
+    let plan = ClaimPlan::from_geometry(model, small, forest)?;
 
     let chi = draw_point(chain, state.at, "BAT-sigma", 1)?[0];
 
@@ -456,9 +423,10 @@ pub fn run_group(
         ties.push(tie);
     }
 
-    if digit_cells != 65536
-        || symbol_columns != 3099
-        || packed_rows != 21849
+    let expected_packed = small.plan.matrices.iter().map(|m| m.rows.div_ceil(3)).sum();
+    if digit_cells != small.plan.matrix_rows
+        || symbol_columns != small.plan.matrix_columns
+        || packed_rows != expected_packed
         || bindings.len() != 4
         || array_terms != 5
     {
@@ -468,8 +436,8 @@ pub fn run_group(
     }
 
     println!(
-        "MODEL_SMALLNESS_TIES_OK matrices=9 radix=1048576 digit_cells={} packed_rows={} symbol_columns={}",
-        digit_cells,packed_rows,symbol_columns
+        "MODEL_SMALLNESS_TIES_OK matrices={} radix=1048576 digit_cells={} packed_rows={} symbol_columns={}",
+        ties.len(),digit_cells,packed_rows,symbol_columns
     );
 
     println!("MODEL_SMALLNESS_BINDINGS_OK equations=4 array_terms=5");
@@ -478,7 +446,9 @@ pub fn run_group(
         "MODEL_SMALLNESS_CLAIMS_SCOPE=TIES_PREBATCHED_BINDINGS_UNBATCHED_ORACLE_PLACEMENT_PENDING"
     );
 
-    if state.at != start_at + 1 || state.next_slot != expected_slots || state.equations.len() != 144
+    if state.at != start_at + 1
+        || state.next_slot != expected_slots
+        || state.equations.len() != expected_equations
     {
         return Err("SMALLNESS_CLAIMS: cursor accounting".into());
     }

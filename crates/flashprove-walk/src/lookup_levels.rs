@@ -817,15 +817,16 @@ pub fn run(
         weight_factors.gamma.len()
     );
 
-    let embedding_unit = weight_factors.layout.unit(12, 8)?;
+    let embedding_layer = scales.layers() as u32;
+    let embedding_unit = weight_factors.layout.unit(12, embedding_layer)?;
 
     let vocabulary = weight_factors.layout.units[embedding_unit].groups[0].r;
 
-    let request_tokens = crate::model_embedding::RequestTokens::decode(request, vocabulary)?;
+    let request_tokens = crate::model_embedding::RequestTokens::decode_for_context(request, vocabulary, context as u32)?;
 
     request_tokens.bind_statement(request, statement, vocabulary)?;
 
-    crate::model_embedding::complete(&request_tokens, &tokens, &weight_merge, &mut weight_factors)?;
+    crate::model_embedding::complete(&request_tokens, &tokens, embedding_layer, &weight_merge, &mut weight_factors)?;
 
     let embedding_row =
         crate::model_embedding::stream_binding(&model_plan, &tokens, weight_merge.embedding_slot)?;
@@ -853,7 +854,7 @@ pub fn run(
     );
 
     let smallness =
-        crate::model_smallness::run(proof, chain, &mut state, &model_plan, policy, 2048)?;
+        crate::model_smallness::run(proof, chain, &mut state, &model_plan, policy, model_plan.table("b-bits-0")?.len as usize)?;
 
     println!(
         "MODEL_SMALLNESS_NATIVE_READY matrices={} trits={} next_round={} first_slot={}",
@@ -896,6 +897,7 @@ pub fn run(
         &smallness_claims,
         crate::model_smallness_reads::Points {
             key: &key.rho,
+            key_tree_bits: forest.dt as usize,
             tokens: &tokens,
             gated: &gated,
             bits0: &rows0,
@@ -946,12 +948,14 @@ pub fn run(
     // through the complete native ReqLayout.
     let physical_masks = state.slots.materialize(&segment_batch.row.hidden)?;
 
+    let u3_length = model_plan.total as usize;
+    let u3_capacity = u3_length.next_power_of_two();
     let mut physical = crate::model_physical_req::partial_equation(
         &segment_batch.row,
         &physical_masks,
         0,
-        167328,
-        262144,
+        u3_length,
+        u3_capacity,
         state.next_slot as usize,
     )?;
 
@@ -966,7 +970,7 @@ pub fn run(
 
     let mut nonzero = 0_usize;
 
-    for j in 0..262144_u64 {
+    for j in 0..u3_capacity as u64 {
         let v = u3.on_columns.at(j)?;
 
         let expected = segment_batch
@@ -986,7 +990,7 @@ pub fn run(
     }
 
     println!(
-        "MODEL_PHYSICAL_U3_OK logical=167328 capacity=262144 nonzero={}",
+        "MODEL_PHYSICAL_U3_OK logical={u3_length} capacity={u3_capacity} nonzero={}",
         nonzero
     );
 
@@ -1009,11 +1013,8 @@ pub fn run(
 
     println!("MODEL_PHYSICAL_ZZ_SMALLNESS_OK ties=9 reads=1187 terms=2");
 
-    crate::model_physical_req::append_symbol_ties(
-        &mut physical,
-        &smallness_claims.ties,
-        smallness_claims.chi,
-        0,
+    crate::model_physical_req::append_native_symbol_ties(
+        &mut physical, &smallness, &smallness_claims.ties, smallness_claims.chi,
     )?;
 
     if physical.terms.len() != 17 {
@@ -1022,7 +1023,9 @@ pub fn run(
 
     println!("MODEL_PHYSICAL_SYMBOLS_OK pk=7 px=2 packed_rows=21849");
 
-    crate::model_physical_req::export_physical(&physical)?;
+    if u3_length == 167328 {
+        crate::model_physical_req::export_physical(&physical)?;
+    }
 
     for (i, t) in physical.terms.iter().enumerate() {
         println!(

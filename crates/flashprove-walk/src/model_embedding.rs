@@ -81,7 +81,9 @@ impl RequestTokens {
         if !(3..=20).contains(&log_t) || vocabulary == 0 {
             return Err("EMBEDDING: request context or vocabulary".into());
         }
-        let t = 1usize.checked_shl(log_t).ok_or("EMBEDDING: context overflow")?;
+        let t = 1usize
+            .checked_shl(log_t)
+            .ok_or("EMBEDDING: context overflow")?;
         if bytes.len() != (t + 2) * 4 {
             return Err("EMBEDDING: request length or vocabulary".into());
         }
@@ -90,7 +92,12 @@ impl RequestTokens {
         if req.tokens.len() != t || req.tokens.iter().any(|&v| v as usize >= vocabulary) {
             return Err("EMBEDDING: token outside vocabulary or context mismatch".into());
         }
-        Ok(Self { tokens: req.tokens, start: req.r, end: req.e, digest: tree_hash(&words(bytes)?)? })
+        Ok(Self {
+            tokens: req.tokens,
+            start: req.r,
+            end: req.e,
+            digest: tree_hash(&words(bytes)?)?,
+        })
     }
 
     pub fn bind_statement(
@@ -127,7 +134,11 @@ impl RequestTokens {
             words(header)?
         };
 
-        if h.len() < 28 || h[0] != 0x4d363100 || h[3] != 6 || h[13] as usize != vocabulary {
+        if h.len() < 28
+            || h[0] != 0x4d363100
+            || h[3] != self.tokens.len().trailing_zeros()
+            || h[13] as usize != vocabulary
+        {
             return Err("EMBEDDING: statement header geometry".into());
         }
 
@@ -163,7 +174,8 @@ pub fn stream_binding(
 ) -> Result<U3Equation, String> {
     let weights = eq_table(&tokens.tkh)?;
 
-    if weights.len() != 128 || plan.s2 != 4 || plan.xb.limbs != 5 {
+    let width = plan.xb.width as usize / plan.s2 as usize;
+    if weights.len() != width.next_power_of_two() || plan.xb.limbs != 5 {
         return Err("EMBEDDING: stream binding geometry".into());
     }
 
@@ -173,7 +185,7 @@ pub fn stream_binding(
 
     row.hidden.add_scaled(&Affine::slot(slot), E::ZERO - E::ONE);
 
-    for (kh, &w) in weights.iter().enumerate() {
+    for (kh, &w) in weights.iter().take(width).enumerate() {
         let mut scale = E::ONE;
 
         let radix = E::from_base(flashprove_field::Fp::from_canonical(256).unwrap());
@@ -195,6 +207,7 @@ pub fn stream_binding(
 pub fn complete(
     request: &RequestTokens,
     tokens: &TokenState,
+    layers: u32,
     merge: &WeightMerge,
     projection: &mut ProjectionClaims,
 ) -> Result<(), String> {
@@ -208,7 +221,7 @@ pub fn complete(
 
     let claim = embedding_claim(
         &projection.layout,
-        8,
+        layers,
         &request.tokens,
         &tokens.ze,
         &tokens.tkh,

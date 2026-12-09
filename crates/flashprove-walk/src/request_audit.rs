@@ -365,16 +365,17 @@ fn run_audit_core(
         let (equation,lin_g0_pending) =
             crate::lookup_tie::inspect(&proof, first, &policy, &scales, &request, &fs_)?;
 
-        crate::model_physical_req::validate_g0_handoff(&equation)?;
+        crate::model_physical_req::validate_g0_inventory(&equation)?;
 
-        if lin_g0_pending.matrix_rows() != 59392
-            || lin_g0_pending.psi().len() != 11
+        let weight_layout = crate::model_weight_factors::policy_layout(&policy)?;
+        let layer_count = crate::native_model_smallness::policy_number(&policy, "L")? as u32;
+        let embedding = &weight_layout.units[weight_layout.unit(12, layer_count)?];
+        if lin_g0_pending.matrix_rows() != weight_layout.rows
+            || lin_g0_pending.psi().len() != weight_layout.lk
             || lin_g0_pending.first() != 0
-            || lin_g0_pending.last() != 57864
+            || lin_g0_pending.last() != embedding.off + embedding.rows
         {
-            return Err(
-                "LIN: invalid G0 pending handoff".into()
-            );
+            return Err("LIN: invalid G0 pending handoff".into());
         }
 
         let mut lin_pending_rows_live =
@@ -1415,6 +1416,7 @@ fn run_audit_core(
             &smallness_claims,
             crate::model_smallness_reads::Points {
                 key: &products.key.rho,
+                key_tree_bits: lookup.forest.dt as usize,
                 tokens: &tokens,
                 gated: &gated,
                 bits0: &planes.rows0,

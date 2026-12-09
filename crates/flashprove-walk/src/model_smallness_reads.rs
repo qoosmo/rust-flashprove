@@ -48,6 +48,7 @@ pub fn long_phi(point: &[E]) -> Result<Vec<E>, String> {
     Ok(out)
 }
 
+#[cfg(test)]
 fn short_phi(point: &[E]) -> Result<Vec<E>, String> {
     if point.len() != 6 {
         return Err("MODEL_READS: short point length".into());
@@ -70,6 +71,7 @@ pub fn long_point(feature: &[E], token: &[E]) -> Result<Vec<E>, String> {
 
 pub struct Points<'a> {
     pub key: &'a [E],
+    pub key_tree_bits: usize,
     pub tokens: &'a TokenState,
     pub gated: &'a GatedState,
     pub bits0: &'a [E],
@@ -99,46 +101,43 @@ fn family(name: &str) -> Result<(usize, usize), String> {
     }
 }
 
-fn coefficients(name: &str, p: &Points<'_>) -> Result<Vec<E>, String> {
-    if p.key.len() != 24 {
-        return Err("MODEL_READS: forest point shape".into());
-    }
-    let z = &p.key[12..20];
+fn coefficients(name: &str, p: &Points<'_>, block: usize) -> Result<Vec<E>, String> {
+    let ls = block.trailing_zeros() as usize;
+    let lt = p.tokens.pv.len();
+    let la = ls + lt;
+    let key_tree = p
+        .key
+        .get(..p.key_tree_bits)
+        .ok_or("MODEL_READS: key tree shape")?;
+    let z = last(key_tree, la)?;
 
-    match name {
-        "b-bits-0" => Ok(p.bits0.to_vec()),
-        "b-bits-1" => Ok(p.bits1.to_vec()),
-        "b-pin" => Ok(p.pin.to_vec()),
-        _ => {
-            let (_, suffix) = name
-                .split_once('@')
-                .ok_or("MODEL_READS: missing point name")?;
-
-            match suffix {
-                "Z" => long_phi(z),
-
-                "zt" => short_phi(&p.key[14..20]),
-
-                "Z_V" => long_phi(last(&p.tokens.norm.point, 8)?),
-
-                "P_V" => short_phi(&p.tokens.pv),
-
-                "r_tV" => short_phi(&p.tokens.tv.point),
-
-                "rt" => short_phi(&p.tokens.tt.point),
-
-                "Z_E" => long_phi(&p.tokens.ze),
-
-                "Y" => long_phi(&long_point(&z[..2], &p.tokens.tt.point)?),
-
-                "Z_a" => long_phi(last(&p.gated.h1.point, 8)?),
-
-                "Z_b" => long_phi(last(&p.gated.h2.point, 8)?),
-
-                _ => Err(format!("MODEL_READS: unknown point {suffix}")),
+    let point = match name {
+        "b-bits-0" => return Ok(p.bits0.to_vec()),
+        "b-bits-1" => return Ok(p.bits1.to_vec()),
+        "b-pin" => return Ok(p.pin.to_vec()),
+        _ => match name
+            .split_once('@')
+            .ok_or("MODEL_READS: missing point name")?
+            .1
+        {
+            "Z" => z,
+            "zt" => last(z, lt)?,
+            "Z_V" => last(&p.tokens.norm.point, la)?,
+            "P_V" => &p.tokens.pv,
+            "r_tV" => &p.tokens.tv.point,
+            "rt" => &p.tokens.tt.point,
+            "Z_E" => &p.tokens.ze,
+            "Y" => {
+                let mut point = z[..ls].to_vec();
+                point.extend_from_slice(&p.tokens.tt.point);
+                return Ok(eq_table(&point)?);
             }
-        }
-    }
+            "Z_a" => last(&p.gated.h1.point, la)?,
+            "Z_b" => last(&p.gated.h2.point, la)?,
+            suffix => return Err(format!("MODEL_READS: unknown point {suffix}")),
+        },
+    };
+    Ok(eq_table(point)?)
 }
 
 fn add_family(
@@ -203,12 +202,11 @@ pub fn inventory(
 
     let expected_functions = 31 - model_group;
 
-    let expected_entries = 167328_u64 - 640 * model_group as u64;
-
     if model.order.len() != expected_families
-        || model.total != expected_entries
         || small.matrices.len() != 9
-        || (has_embedding && points.tokens.ze.len() != 8)
+        || (has_embedding
+            && points.tokens.ze.len()
+                != points.tokens.pv.len() + model.s2.trailing_zeros() as usize)
         || (!has_embedding && !points.tokens.ze.is_empty())
     {
         return Err("MODEL_READS: reference inventory shape".into());
@@ -228,7 +226,7 @@ pub fn inventory(
             return Err("MODEL_READS: table allocation gap".into());
         }
 
-        let phi = coefficients(name, points)?;
+        let phi = coefficients(name, points, model.s2 as usize)?;
 
         let before = functions.len();
 
@@ -281,8 +279,6 @@ pub fn run(
 
     let model_group = usize::from(!has_embedding);
 
-    let expected_reads = if has_embedding { 1187 } else { 1155 };
-
     let expected_entries = model.total as usize;
 
     let reads = smallness_reads::build(
@@ -320,7 +316,6 @@ pub fn run(
     }
 
     if reads.rows.len() != claims.plan.reads
-        || reads.rows.len() != expected_reads
         || reads.covered_entries != expected_entries
         || entry_count.iter().sum::<usize>() != expected_entries
         || reads.combination_weights.len() != 128

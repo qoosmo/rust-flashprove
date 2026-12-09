@@ -135,9 +135,11 @@ pub fn build_group(
     merge: MergeView<'_>,
     model_group: usize,
 ) -> Result<PendingWeight, String> {
-    merge.validate_group(model_group)?;
-
-    let total_claims = 32 + usize::from(model_group == 0);
+    let has_embedding = model_group == 0;
+    let total_claims = 32 + usize::from(has_embedding);
+    if merge.beta == E::ZERO || merge.embedding_slot.is_some() != has_embedding {
+        return Err("WEIGHT_PENDING: merge geometry".into());
+    }
 
     let layout = &projection.layout;
 
