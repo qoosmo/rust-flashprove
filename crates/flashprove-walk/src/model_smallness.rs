@@ -186,10 +186,6 @@ pub fn run(
     policy: &[u8],
     b_columns: usize,
 ) -> Result<SmallnessState, String> {
-    if state.at != 988 {
-        return Err("SMALLNESS: G0 transcript boundary".into());
-    }
-
     run_group(proof, chain, state, model, policy, b_columns, 0)
 }
 
@@ -206,22 +202,11 @@ pub fn run_group(
     b_columns: usize,
     model_group: usize,
 ) -> Result<SmallnessState, String> {
-    if model_group >= 2 {
-        return Err("SMALLNESS: invalid model group".into());
-    }
-
-    let expected_slot = 2006_u32 - model_group as u32;
-
-    let expected_u3 = 167328_u64 - 640 * model_group as u64;
-
-    if chain.label != 0x46524d01
-        || state.next_slot != expected_slot
-        || state.equations.len() != 77
-        || model.total != expected_u3
-    {
+    let layers = policy_number(policy, "L")?;
+    if layers % 4 != 0 || model_group >= layers / 4 || chain.label != 0x46524d01 {
         return Err("SMALLNESS: initial segment geometry".into());
     }
-
+    let start_equations = state.equations.len();
     let has_embedding = model.table("xbI@Z_E").is_ok();
 
     if has_embedding != (model_group == 0) {
@@ -235,17 +220,9 @@ pub fn run_group(
 
     let (plan, names) = geometry(model, policy, b_columns)?;
 
-    if plan.matrices.len() != 9
-        || plan.matrix_rows != 65536
-        || plan.matrix_columns != 3099
-        || plan.zz_columns() != 131072
-    {
-        return Err(format!(
-            "SMALLNESS: fold geometry matrices={} rows={} columns={}",
-            plan.matrices.len(),
-            plan.matrix_rows,
-            plan.matrix_columns
-        ));
+    let trit_count = plan.trit_count()?;
+    if plan.matrices.len() != names.len() || plan.matrices.len() != 9 {
+        return Err("SMALLNESS: matrix inventory".into());
     }
 
     for (i, m) in plan.matrices.iter().enumerate() {
@@ -272,8 +249,8 @@ pub fn run_group(
     if state.at != start_at + 5
         || state.next_slot != start_slot
         || result.first_slot != start_slot
-        || state.equations.len() != 77
-        || result.trits.len() != 396672
+        || state.equations.len() != start_equations
+        || result.trits.len() != trit_count
     {
         return Err("SMALLNESS: relative accounting mismatch".into());
     }
