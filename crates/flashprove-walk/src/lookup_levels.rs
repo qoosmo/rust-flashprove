@@ -852,7 +852,8 @@ pub fn run(
     );
 
     let smallness =
-        crate::model_smallness::run(proof, chain, &mut state, &model_plan, policy, 2048)?;
+        crate::model_smallness::run(proof, chain, &mut state, &model_plan, policy,
+            usize::try_from(model_plan.table("b-bits-0")?.len).map_err(|_| "SMALLNESS: plane width overflow")?)?;
 
     println!(
         "MODEL_SMALLNESS_NATIVE_READY matrices={} trits={} next_round={} first_slot={}",
