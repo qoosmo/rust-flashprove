@@ -1,6 +1,6 @@
 # FlashProve Rust migration handoff
 
-Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `2015df9c8a4fd4e45df6577eabee08beaef624d5`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
+Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `8a610e4da0f645b900c5226413b664a078b68b18`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
 
 Resume CPU prover work from `migration/mig02-merkle-generation` at `864a50bf8aa0da1907ad1873ff7deab4e413df91`. Its five targeted tests, targeted Clippy and the pinned C++ salt vector passed. The milestones cover CPU row encoding, oracle assembly and openings, and OS-generated per-leaf salts. [Leaf salts and reproduction](https://github.com/qoosmo/rust-flashprove/blob/864a50bf8aa0da1907ad1873ff7deab4e413df91/docs/migration/MIG-02-CPU-LEAF-SALTS.md)
 
@@ -8,7 +8,9 @@ Resume CPU prover work from `migration/mig02-merkle-generation` at `864a50bf8aa0
 
 The release workspace passed 815 tests, with zero failures and five ignored. The authorized CLI differential passed 22/22, including both genuine small profiles and all 20 rejection cases. See the [rejection harness](AUTHORIZED-REJECTION-DIFFERENTIAL.md). The full-size research branch has pinned C++ comparisons for [LINE](FULL-SIZE-LINE-CHECKPOINT.md), [STACK](FULL-SIZE-STACK-CHECKPOINT.md), [GATED](FULL-SIZE-GATED-CHECKPOINT.md), and [SEMANTICS](FULL-SIZE-SEMANTICS-CHECKPOINT.md). Subsequent commits extend G0 physical requests and carry the first relation into A0. Both full-size audits admitted the carried relation at round 1983, then reached score reconstruction at round 3004. The value reduction now reads dimensions from policy geometry and reconstructs all three SC3 passes with 120 endpoints, reaching slot 2285 and round 3056. For each fixture, the public affine constants, first endpoint slots, variable counts and pair counts for E, VPM and VPD matched pinned C++. The comparison covers those four fields per pass.
 
-The maxima replay now reconstructs the attainment SC3, selected-key SCD and index Booleanity SC3. Both profiles reach slot 2884, with 79 equations and next round 3129. Both audits exit 1 with `A0 READS: initial inventory`. The next code path still expects the small fixture's slot 1929 and round 2558 and uses static read dimensions. Endpoint ties and physical settlement remain open. Public full-size verification remains open.
+The maxima replay now reconstructs the attainment SC3, selected-key SCD and index Booleanity SC3. Both profiles reach slot 2884, with 79 equations and next round 3129. Both profiles then reconstruct 24 functional-read families. All 909,312 extension-field coefficients per profile match pinned C++ byte-for-byte. Rust allocates 60,640 entries across 80 reads without gaps or overlap, receives the two commitments, and reconstructs 1,311,744 smallness trits.
+
+Both audits exit 1 with `A0 DIGITS: invalid entry state` at slot 2884 and next round 3134. Digit replay still compares the live cursor and slot to the small reference state. The expanded smallness proof equations, endpoint ties and physical settlement remain open. Public full-size verification remains open.
 
 On the parallel G0 branch, both full-size audits admitted a 17-term physical request with 4,059 mask coefficients, ran FOLD and reconstructed 3,285 code-switch symbols across 219 draws. Both stopped at `G1 CS: unexpected reference boundary` because that branch still enforced the small reference rounds 1665 and 1666. The integration branch takes the continuation from policy-shaped state.
 
@@ -30,7 +32,9 @@ for profile in full-size full-size-clipped-gap; do
   grep -F 'A0_SCORE_STATE planes=4 scores=2 slots=2011 next_round=3004' "$profile-audit.log"
   grep -F 'A0_VALUE_HANDOFF sumchecks=3 endpoints=120 slots=2285 next_round=3056' "$profile-audit.log"
   grep -F 'A0_MAX_STATE slots=2884 equations=79 next_round=3129' "$profile-audit.log"
-  grep -F 'A0 READS: initial inventory' "$profile-audit.log"
+  grep -F 'A0_U3_ALLOCATED functions=24 entries=60640 reads=80 gaps=0 overlaps=0' "$profile-audit.log"
+  grep -F 'A0_SMALL_HANDOFF entries=60640 reads=80 slots=2884 next_round=3134' "$profile-audit.log"
+  grep -F 'A0 DIGITS: invalid entry state' "$profile-audit.log"
 done
 cargo test --workspace --release --offline --locked
 cargo build --release --locked --offline \
@@ -59,9 +63,36 @@ done
 
 Compare the first `e`, `VPM` and `VPD` records to the Rust `A0_VALUE_SC3` lines. On both profiles their variable counts are 13, 16 and 13, their pair counts are all 20, and their first endpoint slots are 2070, 2163 and 2245.
 
+## Functional-read differential
+
+In a separate pinned C++ checkout, add a trace before `seam.tl.closeFuns(fun)` in `vf_attention_check.h`. On its first invocation, write each `fn.phi` in `fun` order to a binary file, using three little-endian 64-bit integers per element from `eC(value, 0..2)`. The native little-endian build used here wrote the integers with `fwrite`. Build and run both profiles using the C++ commands above with the instrumented binary. Call the trace files `full-size-cpp.bin` and `full-size-clipped-gap-cpp.bin`.
+
+```bash
+for profile in full-size full-size-clipped-gap; do
+  FP_MIG01_QUIET_GEOMETRY=1 RUSTFLASH_A0_FUNCTIONAL_DUMP=1 \
+    target/release/mig01_inference_replay "$UPSTREAM/examples/$profile" audit \
+    > "$profile-phi.log" 2>&1 || test "$?" -eq 1
+  python3 - "$profile-phi.log" > "$profile-rust.bin" <<'PYCODE'
+import re
+import struct
+import sys
+
+with open(sys.argv[1]) as trace:
+    for line in trace:
+        if line.startswith("A0_PHI "):
+            limbs = [int(x) for x in re.findall(r"Fp\((\d+)\)", line)]
+            sys.stdout.buffer.write(struct.pack("<QQQ", *limbs))
+PYCODE
+  test "$(wc -c < "$profile-rust.bin")" -eq 21823488
+  cmp "$profile-rust.bin" "$profile-cpp.bin"
+done
+```
+
+The exact and clipped-gap traces have SHA-256 digests `5f3995ee7320f7eb2e6fbf911fce1a57287a578cef2c22c946c1180bd3111c9d` and `c2bafc3e46c4bfbf7f7526424d17b2ce9b9eeace981065c6fb4374f30e420b2a`, respectively.
+
 ## Next implementation steps
 
-1. Derive A0 functional-read points and coefficient inventories from the authenticated state and policy, including score matrix width, tile offsets and embedding width. Finish A0 equations and physical settlement. Compare full-size carried equations and opening bindings against pinned C++.
+1. Derive the A0 digit forest entry state, two call geometries and round boundaries from the live smallness state. Replay the digit lookup and its sample equations, then finish the remaining A0 endpoint equations and physical settlement. Compare full-size carried equations and opening bindings against pinned C++.
 2. Replay the remaining layer and attention groups, then the output head and terminal IOPP, BATT and LIN checks. Discharge every pending relation in transcript order.
 3. Validate both full-size profiles through the public authorized verifier. Expand the differential corpus and clear CI failures before closing MIG-01.
 4. Complete the shared CPU prover's field masks and tails, session randomness and draw order, then sumcheck and protocol integration. Native model commitment and native inference generation depend on that engine.
