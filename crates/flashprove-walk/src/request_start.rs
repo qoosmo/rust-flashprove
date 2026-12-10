@@ -2537,7 +2537,7 @@ impl G1Start {
         use flashprove_iop::relation::{Row, RowKind};
         use flashprove_iop::{bat, fold};
 
-        if self.group != 1 || self.next_round != 3196 {
+        if self.group != 1 {
             return Err("A0 BAT: invalid entry state".into());
         }
 
@@ -2553,6 +2553,12 @@ impl G1Start {
 
         let plan = plans.get(1).ok_or("A0 BAT: missing group plan")?;
 
+        let existing = &self.session.statement().checked_group(self.group)?.rows;
+        let prior_plain = existing
+            .iter()
+            .filter(|r| r.kind != RowKind::Generator)
+            .count();
+        let generators = existing.len() - prior_plain;
         let input = self.session.begin_run(self.group)?;
 
         if input.layout.k != plan.k || input.layout.h != plan.h {
@@ -2561,34 +2567,19 @@ impl G1Start {
 
         let members = &input.layout.members;
 
-        if members != &[7, 8, 9, 10, 12, 13] {
-            return Err(format!("A0 BAT: member inventory {members:?}"));
-        }
-
         let sample_count: usize = members
             .iter()
             .map(|&id| self.session.statement().oracle(id).sample_rows.len())
             .sum();
-
-        if sample_count != 6 {
-            return Err("A0 BAT: SEND sample count".into());
-        }
-
-        let non_generators = 4 + sample_count;
-
-        if input.rows.len() != 1536 {
-            return Err(format!("A0 BAT: row inventory {}", input.rows.len(),));
-        }
-
-        // begin_run ordering:
-        // carried relation, old samples, REQ,
-        // new SEND samples, CS generators.
-        if input.rows[0].kind != RowKind::Plain
-            || input.rows[3].kind != RowKind::Plain
-            || input.rows[1..3]
+        let non_generators = prior_plain + sample_count;
+        if prior_plain < 2
+            || input.rows.len() != non_generators + generators
+            || input.rows[0].kind != RowKind::Plain
+            || input.rows[prior_plain - 1].kind != RowKind::Plain
+            || input.rows[..prior_plain]
                 .iter()
                 .any(|r| r.kind == RowKind::Generator)
-            || input.rows[4..non_generators]
+            || input.rows[prior_plain..non_generators]
                 .iter()
                 .any(|r| r.kind != RowKind::Sample)
             || input.rows[non_generators..]
@@ -2596,10 +2587,6 @@ impl G1Start {
                 .any(|r| r.kind != RowKind::Generator)
         {
             return Err("A0 BAT: row ordering".into());
-        }
-
-        if input.rows[non_generators..].len() != 1526 {
-            return Err("A0 BAT: generator inventory".into());
         }
 
         println!(
@@ -2627,8 +2614,10 @@ impl G1Start {
         println!("A0_BAT_CHALLENGE={theta:?}");
 
         println!(
-            "A0_BAT_INVENTORY carried=1 old_samples=2 req=1 send_samples={} generators=1526 total={}",
+            "A0_BAT_INVENTORY carried=1 old_samples={} req=1 send_samples={} generators={} total={}",
+            prior_plain - 2,
             sample_count,
+            generators,
             input.rows.len(),
         );
 
@@ -2749,8 +2738,8 @@ impl A0Bat {
 
         let first = self.next_round;
 
-        if k != 7 || h != 0 || first != 3197 {
-            return Err("A0 FOLD: unexpected reference geometry".into());
+        if k == 0 || h != 0 {
+            return Err("A0 FOLD: unsupported fold geometry".into());
         }
 
         // The FOLD mask was committed during initial SEND.
@@ -2832,10 +2821,6 @@ impl A0Bat {
 
         let next = first + k as usize + 1;
 
-        if next != 3205 {
-            return Err("A0 FOLD: wrong CS boundary".into());
-        }
-
         // Validate that reduction ends precisely
         // at the next SEND/CS commitment boundary.
         let next_record = chain
@@ -2869,9 +2854,6 @@ impl A0Bat {
 
         let kept_before = self.row.kept.clone();
 
-        if kept_before.len() != 1 || kept_before[0].oracle != 9 || self.fresh_mask != 11 {
-            return Err("A0 FOLD: unexpected oracle identity".into());
-        }
         let main_before = self.row.c.clone();
 
         let single = fold::fold_output(
@@ -2945,7 +2927,7 @@ impl A0Bat {
         // deterministic boundary positions.
         let kept_factor = gamma.iter().fold(eps, |x, &g| x * (E::ONE - g));
 
-        if single.kept.len() != kept_before.len() || single.kept.len() != 1 {
+        if single.kept.len() != kept_before.len() {
             return Err("A0 FOLD: kept oracle inventory".into());
         }
 
@@ -3053,7 +3035,11 @@ impl A0Bat {
 
         println!("A0_FOLD_MUTATION_PROPAGATED=PASS");
 
-        if single.kept_rows != 1 || col != 15 {
+        let expected_kept_rows: u64 = kept_before
+            .iter()
+            .map(|row| st.oracle(row.oracle).shape.main_rows)
+            .sum();
+        if single.kept_rows != expected_kept_rows {
             return Err("A0 FOLD: output inventory".into());
         }
 
@@ -3111,10 +3097,6 @@ impl A0Fold {
         let seed_round = self.next_round;
         let loc_round = seed_round + 1;
 
-        if seed_round != 3205 || loc_round != 3206 {
-            return Err("A0 CS: reference boundary".into());
-        }
-
         let seed = message(proof, chain, seed_round, "SEND seed", RoundKind::Seed)?;
 
         if seed.is_empty() || seed.len() % 32 != 0 {
@@ -3133,25 +3115,10 @@ impl A0Fold {
         let st = self.session.statement();
         let layout = &self.single.layout;
 
-        if layout.k != 7
-            || layout.h != 0
-            || self.single.gamma.len() != 7
-            || self.single.kept_rows != 1
-            || self.single.masks != 2
-        {
+        if self.single.gamma.len() != layout.k as usize || self.single.masks != 2 {
             return Err("A0 CS: folded relation geometry".into());
         }
-
-        let retained: Vec<_> = layout
-            .members
-            .iter()
-            .zip(&layout.kept)
-            .filter_map(|(&id, &keep)| keep.then_some(id))
-            .collect();
-
-        if retained != [9] || self.single.fresh != 11 {
-            return Err("A0 CS: incorrect retained or fresh identity".into());
-        }
+        let per_draw = 1 + self.single.kept_rows as usize + self.single.masks as usize;
 
         let mut trees = std::collections::BTreeSet::new();
 
@@ -3166,10 +3133,6 @@ impl A0Fold {
                 .ok_or("A0 CS: missing old tree placement")?;
 
             trees.insert(place.tree);
-        }
-
-        if trees.iter().copied().collect::<Vec<_>>() != [4, 5, 6] {
-            return Err("A0 CS: unexpected old tree set".into());
         }
 
         let records: Vec<_> = chain
@@ -3276,7 +3239,7 @@ impl A0Fold {
 
             y.push(fold::fold_low(fresh_mask, &self.single.gamma, layout.h)[0]);
 
-            if y.len() != 4 {
+            if y.len() != per_draw {
                 return Err("A0 CS: wrong symbol inventory".into());
             }
 
@@ -3333,28 +3296,12 @@ impl A0Fold {
 
         println!("A0_CS_BAD_POSITION_REJECTED=PASS");
 
-        for (name, j) in [
-            ("MAIN", 0_usize),
-            ("KEPT", 1),
-            ("OLD_MASK", 2),
-            ("FRESH_MASK", 3),
-        ] {
-            let v = symbols[0][j];
-
-            println!(
-                "A0_CS_FIRST_{}={},{},{}",
-                name,
-                v.0[0].value(),
-                v.0[1].value(),
-                v.0[2].value(),
-            );
-        }
-
         println!(
-            "A0_CS_SYMBOL_INVENTORY draws={} distinct={} per_draw=4 total={}",
+            "A0_CS_SYMBOL_INVENTORY draws={} distinct={} per_draw={} total={}",
             draws.len(),
             distinct.len(),
-            4 * draws.len(),
+            per_draw,
+            per_draw * draws.len(),
         );
 
         println!("A0_CS_SYMBOL_RECONSTRUCTION=PASS");
@@ -3407,8 +3354,8 @@ impl A0CsSymbols {
             ..
         } = folded;
 
-        if seed_round != 3205 || loc_round != 3206 {
-            return Err("GROUP2 CS: unexpected reference boundary".into());
+        if loc_round != seed_round + 1 {
+            return Err("GROUP2 CS: unexpected CS boundary".into());
         }
 
         let groups = request.groups().map_err(|e| e.to_string())?;
@@ -3427,7 +3374,7 @@ impl A0CsSymbols {
 
         let carrying_shape = plan.carrying.ok_or("GROUP2 CS: missing carrying shape")?;
 
-        if carrying_shape.main_rows != 2 || carrying_shape.mask_rows != 0 || plan.kept.len() != 1 {
+        if carrying_shape.main_rows != 2 || carrying_shape.mask_rows != 0 {
             return Err("GROUP2 CS: unexpected target geometry".into());
         }
 
@@ -3465,7 +3412,9 @@ impl A0CsSymbols {
             parts.old_pad_at.len(),
         );
 
-        if parts.kept_tail_at.len() != 1 || parts.old_pad_at.len() != 1 {
+        if parts.kept_tail_at.len() != single.kept_rows as usize
+            || parts.old_pad_at.len() != plan.kept.len()
+        {
             return Err("GROUP2 CS: rest inventory mismatch".into());
         }
 
@@ -3480,7 +3429,7 @@ impl A0CsSymbols {
             planned_old.push(id);
         }
 
-        if planned_old != old_kept || old_kept != [9] {
+        if planned_old != old_kept {
             return Err("GROUP2 CS: kept origin order mismatch".into());
         }
 
@@ -3635,10 +3584,6 @@ impl A0CsSymbols {
 
         let carrying = ids[0];
 
-        if carrying != 14 {
-            return Err("GROUP2 CS: carrying identity".into());
-        }
-
         let mut transfers = Vec::new();
 
         // A new binding map for the current segment.
@@ -3713,6 +3658,9 @@ impl A0CsSymbols {
             return Err("GROUP2 CS: fresh mask is a group member".into());
         }
 
+        if transfers.is_empty() {
+            return Err("GROUP2 CS: expected retained request oracle".into());
+        }
         // Negative test: missing kept transfer.
         if cs::switch_rows_kept(
             session.statement(),
@@ -3759,10 +3707,8 @@ impl A0CsSymbols {
             &symbols,
         )?;
 
-        if draws.len() != 218
-            || symbols.len() != draws.len()
-            || symbols.iter().any(|y| y.len() != 4)
-        {
+        let per_draw = 1 + single.kept_rows as usize + single.masks as usize;
+        if symbols.len() != draws.len() || symbols.iter().any(|y| y.len() != per_draw) {
             return Err("GROUP2 CS: opened symbol inventory".into());
         }
 
@@ -3773,9 +3719,9 @@ impl A0CsSymbols {
 
         let plain_count = 1 + sample_count;
 
-        let generator_count = draws.len() * 4;
+        let generator_count = draws.len() * per_draw;
 
-        if sample_count != 1 || rows.len() != plain_count + generator_count || rows.len() != 874 {
+        if rows.len() != plain_count + generator_count {
             return Err("GROUP2 CS: carried row inventory mismatch".into());
         }
 
@@ -3808,7 +3754,7 @@ impl A0CsSymbols {
         // the reconstructed opened symbol.
         for (i, y) in symbols.iter().enumerate() {
             for (j, &v) in y.iter().enumerate() {
-                let at = plain_count + i * 4 + j;
+                let at = plain_count + i * per_draw + j;
 
                 if rows[at].target != v {
                     return Err("GROUP2 CS: generator target mismatch".into());
@@ -3823,6 +3769,13 @@ impl A0CsSymbols {
             generator_count,
             rows.len(),
         );
+
+        if std::env::var_os("FP_A0_CARRY_TRACE").is_some() {
+            for (i, row) in rows.iter().enumerate() {
+                let [a, b, c] = row.target.0.map(|x| x.value());
+                println!("A0_CARRY_RUST carry {i} {a} {b} {c}");
+            }
+        }
 
         // Statement::add_row validates coefficient
         // geometry and group membership.
@@ -3852,7 +3805,7 @@ impl A0CsSymbols {
             generator_count, generator_count,
         );
 
-        println!("GROUP2_CS_OLD_SAMPLE_TARGETS=1/1");
+        println!("GROUP2_CS_OLD_SAMPLE_TARGETS={sample_count}/{sample_count}");
         println!("GROUP2_CS_UNTESTED_REJECTED=PASS");
         println!("GROUP2_CS_ADMISSION=PASS");
         println!("GROUP2_REQ_EQUATION=PENDING");

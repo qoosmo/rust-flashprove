@@ -1,0 +1,103 @@
+diff --git a/blocks/iop/cs.h b/blocks/iop/cs.h
+index 977345ad..a3abb39b 100644
+--- a/blocks/iop/cs.h
++++ b/blocks/iop/cs.h
+@@ -705,7 +705,20 @@ inline bool switch_verify(VerifierContext &V, const SingleRows &in, const Switch
+     for (unsigned j = 0; j < in.masks; j++) V.note(j ? "CS: y_1 at the first draw" : "CS: y_0 at the first draw", first[in.mask_row(j)]);
+   }
+
++  if (fp_a0_carry_trace) {
++    size_t i = 0;
++    for (const auto x : out.at.draws()) {
++      fprintf(stderr, "A0_CARRY_CPP_DRAW %zu %llu\n", i, (unsigned long long)x);
++      const auto first = out.at.index_of(x) * in.rows();
++      for (size_t j = 0; j < in.rows(); ++j) fp_a0_carry_value("symbol", i * in.rows() + j, y[first + j]);
++      ++i;
++    }
++  }
+   switch_admit(SwitchAccess(), V.st, in, T, to, out, y);
++  if (fp_a0_carry_trace) {
++    size_t i = 0;
++    for (const auto &r : V.st.group(to).rows) fp_a0_carry_value("carry", i++, r.target);
++  }
+   return true;
+ }
+
+diff --git a/blocks/iop/fold.h b/blocks/iop/fold.h
+index 4326bfa6..d4771212 100644
+--- a/blocks/iop/fold.h
++++ b/blocks/iop/fold.h
+@@ -471,6 +471,7 @@ inline bool fold_rounds_verify(VerifierContext &V, const FoldShape &S, GroupRow
+     const E g = V.ch.close_algebraic(R_FOLD_ROUND).draw();
+     V.ch.require_group(start.group_);  // as the prover's side
+     claim.round(c0, c2, g);
++    if (fp_a0_carry_trace) fp_a0_carry_value("fold", j, claim.claim());
+     gamma.push_back(g);
+   }
+   out = fold_output(V.st, S, std::move(row), start.mask_.id(), start.eps_, gamma, claim.claim());
+diff --git a/blocks/iop/req.h b/blocks/iop/req.h
+index abe23bbc..117d197c 100644
+--- a/blocks/iop/req.h
++++ b/blocks/iop/req.h
+@@ -673,7 +673,10 @@ class ReqVerifier : public ReqFrame {
+       if (!send_verify(V_, with, ids)) return false;
+     } else {
+       Switched s;
+-      if (!cs_sigma_verify(V_, rows_, groups_[link_].target, group_, with, s)) return false;
++      fp_a0_carry_trace = link_ == 2 && getenv("FP_A0_CARRY_TRACE");
++      const bool switched = cs_sigma_verify(V_, rows_, groups_[link_].target, group_, with, s);
++      fp_a0_carry_trace = false;
++      if (!switched) return false;
+       kept_before_ = s.kept;
+       ids = s.with;
+     }
+@@ -701,9 +704,19 @@ class ReqVerifier : public ReqFrame {
+     const FoldShape F = fold_shape(link_, in.layout);
+     const E theta = V_.ch.close_algebraic(R_BAT).draw();
+     V_.ch.require_rows(in.rows().size());
++    fp_a0_carry_trace = link_ == 1 && getenv("FP_A0_CARRY_TRACE");
++    if (fp_a0_carry_trace) {
++      fp_a0_carry_value("theta", 0, theta);
++      size_t i = 0;
++      for (const auto &r : in.rows()) fp_a0_carry_value("bat-input", i++, r.target);
++    }
+     GroupRow row = Bat::combine(V_.st, group_, std::move(in), theta);
++    if (fp_a0_carry_trace) fp_a0_carry_value("bat", 0, row.target);
+     V_.note("REQ: the group row's target", row.target);  // for comparing verifiers; changes nothing
+-    if (!fold_verify(V_, F, std::move(row), std::move(mask_), rows_)) return false;
++    const bool folded = fold_verify(V_, F, std::move(row), std::move(mask_), rows_);
++    if (fp_a0_carry_trace && folded) fp_a0_carry_value("fold-final", 0, rows_.target);
++    fp_a0_carry_trace = false;
++    if (!folded) return false;
+     V_.note("REQ: FOLD's target", rows_.target);
+     mask_ = FoldMask();
+     link_++;
+diff --git a/blocks/iop/single_rows.h b/blocks/iop/single_rows.h
+index 31746689..ddabab2d 100644
+--- a/blocks/iop/single_rows.h
++++ b/blocks/iop/single_rows.h
+@@ -23,6 +23,7 @@
+ #pragma once
+ #include <utility>
+ #include <vector>
++#include <cstdio>
+
+ #include "base.h"
+ #include "iop/context.h"
+@@ -32,6 +33,16 @@
+
+ namespace blk {
+
++inline thread_local bool fp_a0_carry_trace = false;
++
++inline void fp_a0_carry_value(const char *kind, size_t index, E value) {
++  fprintf(stderr, "A0_CARRY_CPP %s %zu %llu %llu %llu\n", kind, index,
++          (unsigned long long)value.c[0].v, (unsigned long long)value.c[1].v,
++          (unsigned long long)value.c[2].v);
++}
++
++
++
+ // Public. Prover and verifier hold the same values; a `Form` (a structured coefficient vector,
+ // tensor.h) may be represented differently.
+ struct SingleRows {
