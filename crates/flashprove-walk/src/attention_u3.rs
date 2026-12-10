@@ -18,6 +18,7 @@ use flashprove_iop::hidden::Affine;
 use flashprove_iop::lookup_tables::eq_table;
 use flashprove_iop::lookup_u3::U3Equation;
 
+use crate::attention_lookup::PublicAttention;
 use crate::attention_settlement::A0Settlement;
 use crate::attention_smallness::Allocation;
 
@@ -39,10 +40,91 @@ pub struct Table {
 pub struct Tables {
     entries: BTreeMap<String, Table>,
     total: usize,
+    geometry: ProjectionGeometry,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ProjectionGeometry {
+    layers: usize,
+    heads: usize,
+    kv_heads: usize,
+    lt: usize,
+    lgk: usize,
+    ldh: usize,
+    lb: usize,
+    score_bits: usize,
+    feature_bits: usize,
+}
+
+impl ProjectionGeometry {
+    fn from_attention(public: &PublicAttention) -> Result<Self, String> {
+        let g = &public.geometry;
+        let feature_bits = public
+            .read_bits
+            .checked_sub(g.lt as usize)
+            .ok_or("A0 U3: feature block width")?;
+        if feature_bits > g.ldh as usize {
+            return Err("A0 U3: feature block exceeds head".into());
+        }
+        Ok(Self {
+            layers: g.shifts.len(),
+            heads: g.heads as usize,
+            kv_heads: 1 << g.lgk,
+            lt: g.lt as usize,
+            lgk: g.lgk as usize,
+            ldh: g.ldh as usize,
+            lb: g.lb as usize,
+            score_bits: public.score_bits,
+            feature_bits,
+        })
+    }
+
+    fn tensors(self) -> [Tensor; 6] {
+        let dq = self.heads << self.ldh;
+        let dkv = self.kv_heads << self.ldh;
+        let q_end = 2 * self.layers * dq;
+        let k_end = q_end + 2 * self.layers * dkv;
+        let v_end = k_end + 2 * self.layers * dkv;
+        [
+            Tensor {
+                offset: 0,
+                limbs: 2,
+                features: dq,
+            },
+            Tensor {
+                offset: q_end,
+                limbs: 2,
+                features: dkv,
+            },
+            Tensor {
+                offset: k_end,
+                limbs: 2,
+                features: dkv,
+            },
+            Tensor {
+                offset: v_end,
+                limbs: 2,
+                features: dq,
+            },
+            Tensor {
+                offset: 0,
+                limbs: 1,
+                features: dq,
+            },
+            Tensor {
+                offset: self.layers * dq,
+                limbs: 1,
+                features: dq,
+            },
+        ]
+    }
 }
 
 impl Tables {
-    pub fn from_allocation(allocation: &Allocation) -> Result<Self, String> {
+    fn from_allocation(
+        allocation: &Allocation,
+        geometry: ProjectionGeometry,
+    ) -> Result<Self, String> {
         if allocation.functions.is_empty() || allocation.total == 0 {
             return Err("A0 U3: empty allocation".into());
         }
@@ -79,6 +161,7 @@ impl Tables {
         Ok(Self {
             entries,
             total: next,
+            geometry,
         })
     }
 
@@ -113,9 +196,6 @@ impl Tables {
     }
 }
 
-/// H821 attention score-record geometry:
-/// Lam=4, HA=2, nM=12, nD=11, lmS=11.
-///
 /// Mirrors upstream plane().
 pub fn plane(
     tables: &Tables,
@@ -126,16 +206,16 @@ pub fn plane(
     point: &[E],
     diagonal: bool,
 ) -> Result<U3Equation, String> {
-    let layers = 4;
-    let ha = 2;
-
-    let nm = 12;
-    let nd = 11;
-    let lms = 11;
+    let g = tables.geometry;
+    let layers = g.layers;
+    let ha = g.heads / g.kv_heads;
+    let nm = g.lgk + 2 * g.lt - 1;
+    let nd = g.lgk + g.lt + g.lb;
+    let lms = g.score_bits;
 
     let nb = if diagonal { nd } else { nm };
 
-    if x >= 5 || layer >= layers || head >= ha || point.len() != nb {
+    if x >= 5 || layer >= layers || head >= ha || point.len() != nb || lms > nb {
         return Err("A0 U3: plane geometry".into());
     }
 
@@ -172,15 +252,9 @@ pub fn shv(
     layer: usize,
     feature: usize,
 ) -> Result<U3Equation, String> {
-    const LAYERS: usize = 4;
+    let layers = tables.geometry.layers;
 
-    if !(1..=4).contains(&limbs)
-        || features == 0
-        || features > 24
-        || layer >= LAYERS
-        || feature >= features
-        || offset >= 256
-    {
+    if !(1..=4).contains(&limbs) || features == 0 || layer >= layers || feature >= features {
         return Err("A0 U3: shV geometry".into());
     }
 
@@ -189,7 +263,7 @@ pub fn shv(
     let mut scale = E::ONE;
 
     for limb in 0..limbs {
-        let index = offset + (limb * LAYERS + layer) * features + feature;
+        let index = offset + (limb * layers + layer) * features + feature;
 
         out.add_scaled(&tables.entry(name, index)?, scale);
 
@@ -244,8 +318,7 @@ pub const RHP: Tensor = Tensor {
 
 /// Long projection on feature blocks.
 ///
-/// dh=128, ls=2, S2=4.
-/// The low two feature coordinates were
+/// The low feature-block coordinates were
 /// already absorbed into the functional phi.
 pub fn xl(
     tables: &Tables,
@@ -255,25 +328,24 @@ pub fn xl(
     head: usize,
     zc: &[E],
 ) -> Result<U3Equation, String> {
-    let dh = 128;
-    let s2 = 4;
-    let layers = 4;
+    let g = tables.geometry;
+    let dh = 1 << g.ldh;
+    let s2 = 1 << g.feature_bits;
+    let layers = g.layers;
 
     if layer >= layers
         || tensor.limbs == 0
         || tensor.limbs > 2
         || tensor.features == 0
-        || tensor.features > 512
         || tensor.features % dh != 0
-        || tensor.offset > 8192
         || tensor.offset % s2 != 0
         || head >= tensor.features / dh
-        || zc.len() != 7
+        || zc.len() != g.ldh
     {
         return Err("A0 U3: XL geometry".into());
     }
 
-    let high = eq_table(&zc[..5])?;
+    let high = eq_table(&zc[..g.ldh - g.feature_bits])?;
 
     let j0 = head * dh;
 
@@ -346,9 +418,11 @@ pub fn run(settlement: A0Settlement) -> Result<A0U3, String> {
 
     let small = &settlement.bound.digits.small;
 
-    let tables = Tables::from_allocation(&small.allocation)?;
+    let scores = &small.reads.maxima.values.scores;
+    let geometry = ProjectionGeometry::from_attention(&scores.attention.lookup.public)?;
+    let tables = Tables::from_allocation(&small.allocation, geometry)?;
 
-    if tables.total != 34152 || tables.entries.len() != 24 {
+    if tables.entries.len() != 24 {
         return Err("A0 U3: reference table inventory".into());
     }
 
@@ -358,9 +432,8 @@ pub fn run(settlement: A0Settlement) -> Result<A0U3, String> {
     //
     // Their hidden values were received
     // before the score sumchecks.
-    let scores = &small.reads.maxima.values.scores;
-
     let mut plane_rows = Vec::new();
+    let trace_planes = std::env::var_os("FP_MIG01_A0_U3_TRACE").is_some();
 
     for pc in &scores.planes {
         use flashprove_iop::attention_forest::Segment;
@@ -371,7 +444,7 @@ pub fn run(settlement: A0Settlement) -> Result<A0U3, String> {
             _ => return Err("A0 U3: unexpected plane segment".into()),
         };
 
-        if pc.pieces.len() != 8 {
+        if pc.pieces.len() != geometry.layers * geometry.heads / geometry.kv_heads {
             return Err("A0 U3: plane piece inventory".into());
         }
 
@@ -405,6 +478,19 @@ pub fn run(settlement: A0Settlement) -> Result<A0U3, String> {
                 row.entries.len(),
             );
 
+            if trace_planes {
+                let slot = pc.first_slot + x as u32;
+                println!("{}_U3_TRACE_ROW {slot}", context.name());
+                for (&index, value) in &row.entries {
+                    println!(
+                        "{}_U3_TRACE {slot} {index} {} {} {}",
+                        context.name(),
+                        value.0[0].value(),
+                        value.0[1].value(),
+                        value.0[2].value(),
+                    );
+                }
+            }
             plane_rows.push(row);
         }
     }
@@ -430,9 +516,9 @@ pub fn run(settlement: A0Settlement) -> Result<A0U3, String> {
     let mut short_checks = 0;
 
     for name in ["ah@phiM-KFD-M", "ah@phiM-KFD-D", "ah@ti"] {
-        for layer in 0..4 {
-            for head in 0..4 {
-                shv(&tables, name, 0, 4, 4, layer, head)?;
+        for layer in 0..geometry.layers {
+            for head in 0..geometry.heads {
+                shv(&tables, name, 0, 4, geometry.heads, layer, head)?;
 
                 short_checks += 1;
             }
@@ -440,19 +526,36 @@ pub fn run(settlement: A0Settlement) -> Result<A0U3, String> {
     }
 
     for name in ["ah@ziW", "ah@riE"] {
-        for layer in 0..4 {
-            for head in 0..4 {
-                shv(&tables, name, 64, 4, 4, layer, head)?;
+        for layer in 0..geometry.layers {
+            for head in 0..geometry.heads {
+                shv(
+                    &tables,
+                    name,
+                    4 * geometry.layers * geometry.heads,
+                    4,
+                    geometry.heads,
+                    layer,
+                    head,
+                )?;
 
                 short_checks += 1;
             }
         }
     }
 
+    let index_features = geometry.lt * geometry.heads;
     for name in ["ah@ziX", "ah@pi", "ah@ri2"] {
-        for layer in 0..4 {
-            for feature in 0..24 {
-                shv(&tables, name, 128, 1, 24, layer, feature)?;
+        for layer in 0..geometry.layers {
+            for feature in 0..index_features {
+                shv(
+                    &tables,
+                    name,
+                    8 * geometry.layers * geometry.heads,
+                    1,
+                    index_features,
+                    layer,
+                    feature,
+                )?;
 
                 short_checks += 1;
             }
@@ -463,26 +566,29 @@ pub fn run(settlement: A0Settlement) -> Result<A0U3, String> {
     // actual output feature point.
     let zc = &small.reads.maxima.values.zcw;
 
+    let [q, k, v, o, rh, rhp] = geometry.tensors();
     let mut long_checks = 0;
 
     for (name, tensor) in [
-        ("qa@phiQ-KFD-M", Q),
-        ("qa@phiK-KFD-M", K),
-        ("qa@phiQ-KFD-D", Q),
-        ("qa@phiK-KFD-D", K),
-        ("qa@o", O),
-        ("qa@VPM", V),
-        ("qa@VPD", V),
-        ("qa@f-q", Q),
-        ("qa@f-kx", K),
-        ("ao@zx", RH),
-        ("ao@zx", RHP),
+        ("qa@phiQ-KFD-M", q),
+        ("qa@phiK-KFD-M", k),
+        ("qa@phiQ-KFD-D", q),
+        ("qa@phiK-KFD-D", k),
+        ("qa@o", o),
+        ("qa@VPM", v),
+        ("qa@VPD", v),
+        ("qa@f-q", q),
+        ("qa@f-kx", k),
+        ("ao@zx", rh),
+        ("ao@zx", rhp),
     ] {
-        for layer in 0..4 {
-            for head in 0..tensor.features / 128 {
+        for layer in 0..geometry.layers {
+            for head in 0..tensor.features >> geometry.ldh {
                 let form = xl(&tables, name, tensor, layer, head, zc)?;
 
-                if form.entries.len() != 32 * tensor.limbs {
+                if form.entries.len()
+                    != (1 << (geometry.ldh - geometry.feature_bits)) * tensor.limbs
+                {
                     return Err("A0 U3: long support".into());
                 }
 
@@ -560,6 +666,17 @@ mod tests {
         Tables {
             entries,
             total: 3448,
+            geometry: ProjectionGeometry {
+                layers: 4,
+                heads: 4,
+                kv_heads: 2,
+                lt: 6,
+                lgk: 1,
+                ldh: 7,
+                lb: 4,
+                score_bits: 11,
+                feature_bits: 2,
+            },
         }
     }
 
