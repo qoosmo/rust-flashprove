@@ -1,6 +1,6 @@
 # FlashProve Rust migration handoff
 
-Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `4291912ef485d13a57257936679f40ea5e5c1ea1`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
+Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `42dc81beb95259dc0148864384803eb02f1b00ba`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
 
 Resume CPU prover work from `migration/mig02-merkle-generation` at `864a50bf8aa0da1907ad1873ff7deab4e413df91`. Its five targeted tests, targeted Clippy and the pinned C++ salt vector passed. The milestones cover CPU row encoding, oracle assembly and openings, and OS-generated per-leaf salts. [Leaf salts and reproduction](https://github.com/qoosmo/rust-flashprove/blob/864a50bf8aa0da1907ad1873ff7deab4e413df91/docs/migration/MIG-02-CPU-LEAF-SALTS.md)
 
@@ -20,7 +20,9 @@ Both full-size audits construct all 609 ordinary A0 equations, including the loo
 
 Pinned C++ matched the BAT challenge and all 3,295 input targets, the BAT target, each FOLD round target and the final folded target, all 219 positions and 1,314 symbols, and all 1,316 destination row targets on each fixture. Full destination row coefficient parity and full-size public verification remain open.
 
-Both audits exit 1 with `G1 product reduction inventory mismatch`. The next feed-forward group still expects small-model slot, equation, round and product widths immediately after its product-forest reduction.
+Both full-size profiles complete G1's 30 key-product and 19 table-product levels at slot 1834 and round 4855. The leaf and multiplicity reductions finish at slot 1930 and next round 4908. The live layout has 407,226 U3 entries and the forest accounts for 847,800,320 real keys.
+
+On each profile, pinned C++ matched 102 point coordinates, 84 affine constants, 1,928 nonzero hidden-slot coefficients and 768 U3 coefficients, including the three multiplicity relations. The audits exit 1 with `PAD JOIN: column geometry`. The next G1 path splits its key point with a six-bit token coordinate, which gives the wrong column width for the full-size ten-bit token coordinate. The padding join, physical settlement and full-size public verification remain open.
 
 On the parallel G0 branch, both full-size audits admitted a 17-term physical request with 4,059 mask coefficients, ran FOLD and reconstructed 3,285 code-switch symbols across 219 draws. Both stopped at `G1 CS: unexpected reference boundary` because that branch still enforced the small reference rounds 1665 and 1666. The integration branch takes the continuation from policy-shaped state.
 
@@ -53,7 +55,9 @@ for profile in full-size full-size-clipped-gap; do
   grep -F 'A0_BAT_INVENTORY carried=1 old_samples=2 req=1 send_samples=6 generators=3285 total=3295' "$profile-audit.log"
   grep -F 'GROUP2_CS_ROWS plain=2 old_samples=1 generators=1314 total=1316' "$profile-audit.log"
   grep -F 'GROUP2_START_HANDOFF group=2 carrying=14 fresh=19 next_round=3862' "$profile-audit.log"
-  grep -F 'G1 product reduction inventory mismatch' "$profile-audit.log"
+  grep -F 'G1_PRODUCT_HANDOFF group=2 key_bits=30 table_bits=24 slots=1834 equations=80 next_round=4855' "$profile-audit.log"
+  grep -F 'G1_PLANE_HANDOFF group=2 slots=1930 equations=81 bit_slot=1929 u3_length=407226 next_round=4908' "$profile-audit.log"
+  grep -F 'PAD JOIN: column geometry' "$profile-audit.log"
 done
 cargo test --workspace --release --offline --locked
 cargo build --release --locked --offline \
@@ -158,9 +162,31 @@ for profile in full-size full-size-clipped-gap; do
 done
 ```
 
+## G1 forest and leaf differential
+
+Apply `scripts/g1_forest_cpp_trace.patch` to a separate pinned C++ checkout and build using the same instructions and SDK flags as above. Set `CP_VERIFY_G1_FOREST` to the instrumented binary.
+
+```bash
+for profile in full-size full-size-clipped-gap; do
+  p="$UPSTREAM/examples/$profile"
+  args=(-id "$(cat "$p/ID.txt")" -q)
+  if [[ $profile == full-size-clipped-gap ]]; then
+    args+=(-policy clipped-gap,25856,512,1,15,8)
+  fi
+  FP_MIG01_G1_FOREST_TRACE=1 "$CP_VERIFY_G1_FOREST" "$p/config" "$p/ivk" \
+    "$p/example.req" "$p/example.y" "$p/example.proof" "${args[@]}" \
+    > "$profile-g1-cpp.log" 2>&1
+  status=0
+  FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_G1_FOREST_TRACE=1 target/release/mig01_inference_replay \
+    "$p" audit > "$profile-g1-rust.log" 2>&1 || status=$?
+  test "$status" -eq 1
+  python3 scripts/compare_g1_forest.py "$profile-g1-rust.log" "$profile-g1-cpp.log"
+done
+```
+
 ## Next implementation steps
 
-1. Generalize G1 product-forest accounting from the live policy-shaped state, then advance its leaf reduction and remaining feed-forward equations.
+1. Split the G1 key point using policy-derived token and layer dimensions. Validate the padding join before advancing the remaining G1 feed-forward equations.
 2. Replay the remaining layer and attention groups, then the output head and terminal IOPP, BATT and LIN checks. Discharge every pending relation in transcript order.
 3. Validate both full-size profiles through the public authorized verifier. Expand the differential corpus and clear CI failures before closing MIG-01.
 4. Complete the shared CPU prover's field masks and tails, session randomness and draw order, then sumcheck and protocol integration. Native model commitment and native inference generation depend on that engine.
