@@ -99,16 +99,8 @@ pub fn run(
         .lookup
         .state;
 
-    if state.at != context.arithmetic_at(3195)?
-        || state.next_slot != 3076
-        || state.equations.len() != 138
-        || endpoints.ordered.rows.len() != 278
-        || !endpoints.ordered.missing().is_empty()
-        || a.claims.total != 1191
-        || a.bound.bindings.len() != 4
-        || a.ties.len() != 5
-        || a.reads.rows.len() != 838
-        || a.bound.digits.forest.first_equation != 72
+    let total = endpoints.u3.tables.total;
+    if endpoints.ordered.rows.len() != a.claims.ordinary || !endpoints.ordered.missing().is_empty()
     {
         return Err("A0 BATCH: invalid initial inventory".into());
     }
@@ -123,7 +115,7 @@ pub fn run(
         batch.equation(row, E::ONE);
     }
 
-    batch.boundary(278, &format!("{}-ordinary", context.name()))?;
+    batch.boundary(a.claims.ordinary, &format!("{}-ordinary", context.name()))?;
 
     // Claims 278..344:
     // Range-check digit forest.
@@ -131,7 +123,10 @@ pub fn run(
         batch.affine(row);
     }
 
-    batch.boundary(344, &format!("{}-digit-forest", context.name()))?;
+    batch.boundary(
+        a.claims.section("digit-forest")?.end(),
+        &format!("{}-digit-forest", context.name()),
+    )?;
 
     // Claims 344..348:
     // ZZ and BZ binding affine parts.
@@ -140,7 +135,10 @@ pub fn run(
         batch.affine(&row.affine);
     }
 
-    batch.boundary(348, &format!("{}-digit-bindings", context.name()))?;
+    batch.boundary(
+        a.claims.section("digit-bindings")?.end(),
+        &format!("{}-digit-bindings", context.name()),
+    )?;
 
     // Claims 348..353:
     // Matrix-fold relations already carry
@@ -149,7 +147,10 @@ pub fn run(
         batch.prebatched_constant(tie.constant);
     }
 
-    batch.boundary(353, &format!("{}-matrix-ties", context.name()))?;
+    batch.boundary(
+        a.claims.section("matrix-ties")?.end(),
+        &format!("{}-matrix-ties", context.name()),
+    )?;
 
     // Claims 353..1191:
     // Functional reads already contain
@@ -158,7 +159,10 @@ pub fn run(
         batch.prebatched_read(read);
     }
 
-    batch.boundary(1191, &format!("{}-functional-reads", context.name()))?;
+    batch.boundary(
+        a.claims.section("functional-reads")?.end(),
+        &format!("{}-functional-reads", context.name()),
+    )?;
 
     if batch.next != a.claims.total {
         return Err("A0 BATCH: claim count".into());
@@ -166,13 +170,13 @@ pub fn run(
 
     // Independently recompute the final
     // ordinary batching power.
-    let expected_power = (0..1191).fold(E::ONE, |p, _| p * a.chi);
+    let expected_power = (0..a.claims.total).fold(E::ONE, |p, _| p * a.chi);
 
     if batch.power != expected_power {
         return Err("A0 BATCH: final power mismatch".into());
     }
 
-    if batch.row.entries.keys().any(|&j| j >= 34152) {
+    if batch.row.entries.keys().any(|&j| j >= total as u64) {
         return Err("A0 BATCH: U3 address bounds".into());
     }
 
@@ -205,7 +209,7 @@ pub fn run(
 
         // Export the entire logical U3 vector,
         // including any zero coefficients.
-        for j in 0..34152_u64 {
+        for j in 0..total as u64 {
             let coefficient = batch.row.entries.get(&j).copied().unwrap_or(E::ZERO);
 
             println!("{}_DIFF u3 {} {:?}", context.name(), j, coefficient,);
@@ -223,7 +227,7 @@ pub fn run(
         state.next_slot,
         masks.coefficients.len(),
         batch.row.entries.len(),
-        34152,
+        total,
     );
 
     println!(
@@ -259,7 +263,7 @@ pub fn run(
     };
 
     if context.request_group() == 1 {
-        crate::model_physical_req::export_a0_physical(&eq)?;
+        crate::model_physical_req::export_a0_physical(&eq, &result.endpoints.u3.settlement)?;
     } else {
         crate::model_physical_req::export_a1_physical(&eq)?;
     }

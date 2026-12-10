@@ -39,19 +39,19 @@ pub struct Table {
 #[derive(Debug)]
 pub struct Tables {
     entries: BTreeMap<String, Table>,
-    total: usize,
-    geometry: ProjectionGeometry,
+    pub(crate) total: usize,
+    pub(crate) geometry: ProjectionGeometry,
 }
 
 #[derive(Debug, Clone, Copy)]
-struct ProjectionGeometry {
-    layers: usize,
-    heads: usize,
-    kv_heads: usize,
-    lt: usize,
-    lgk: usize,
-    ldh: usize,
-    lb: usize,
+pub(crate) struct ProjectionGeometry {
+    pub(crate) layers: usize,
+    pub(crate) heads: usize,
+    pub(crate) kv_heads: usize,
+    pub(crate) lt: usize,
+    pub(crate) lgk: usize,
+    pub(crate) ldh: usize,
+    pub(crate) lb: usize,
     score_bits: usize,
     feature_bits: usize,
 }
@@ -79,7 +79,7 @@ impl ProjectionGeometry {
         })
     }
 
-    fn tensors(self) -> [Tensor; 6] {
+    pub(crate) fn tensors(self) -> [Tensor; 6] {
         let dq = self.heads << self.ldh;
         let dkv = self.kv_heads << self.ldh;
         let q_end = 2 * self.layers * dq;

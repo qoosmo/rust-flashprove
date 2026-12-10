@@ -20,9 +20,7 @@ use flashprove_iop::lookup_tables::eq_table;
 use flashprove_iop::lookup_u3::U3Equation;
 
 use crate::attention_scores::PieceWeight;
-use crate::attention_u3::{
-    bind, over_g, plane, shv, xl, Tables, Tensor, A0U3, K, O, Q, RH, RHP, V,
-};
+use crate::attention_u3::{bind, plane, shv, xl, Tables, Tensor, A0U3};
 
 fn e(x: u64) -> E {
     E::from_base(Fp::from_canonical(x).unwrap())
@@ -97,7 +95,7 @@ fn weighted<F>(pieces: &[PieceWeight], mut form: F) -> Result<U3Equation, String
 where
     F: FnMut(&PieceWeight) -> Result<U3Equation, String>,
 {
-    if pieces.len() != 8 {
+    if pieces.is_empty() {
         return Err("A0 END: piece inventory".into());
     }
 
@@ -110,6 +108,21 @@ where
     Ok(out)
 }
 
+fn over_g(
+    tables: &Tables,
+    point: &[E],
+    mut form: impl FnMut(usize) -> Result<U3Equation, String>,
+) -> Result<U3Equation, String> {
+    if point.len() != tables.geometry.lgk {
+        return Err("A0 END: head point width".into());
+    }
+    let mut row = empty();
+    for (g, weight) in eq_table(point)?.into_iter().enumerate() {
+        row.add_scaled(&form(g)?, weight);
+    }
+    Ok(row)
+}
+
 fn short_head(
     tables: &Tables,
     name: &str,
@@ -118,8 +131,16 @@ fn short_head(
     layer: usize,
     head: usize,
 ) -> Result<U3Equation, String> {
-    over_g(point, |g| {
-        shv(tables, name, offset, 4, 4, layer, g * 2 + head)
+    over_g(tables, point, |g| {
+        shv(
+            tables,
+            name,
+            offset,
+            4,
+            tables.geometry.heads,
+            layer,
+            g * (tables.geometry.heads / tables.geometry.kv_heads) + head,
+        )
     })
 }
 
@@ -131,12 +152,21 @@ fn bit_head(
     head: usize,
     bit: usize,
 ) -> Result<U3Equation, String> {
-    if bit >= 6 {
+    let geo = tables.geometry;
+    if bit >= geo.lt {
         return Err("A0 END: invalid bit".into());
     }
 
-    over_g(point, |g| {
-        shv(tables, name, 128, 1, 24, layer, bit * 4 + g * 2 + head)
+    over_g(tables, point, |g| {
+        shv(
+            tables,
+            name,
+            8 * geo.layers * geo.heads,
+            1,
+            geo.lt * geo.heads,
+            layer,
+            bit * geo.heads + g * (geo.heads / geo.kv_heads) + head,
+        )
     })
 }
 
@@ -150,8 +180,12 @@ struct LongRead<'a> {
 
 impl LongRead<'_> {
     fn form(&self, tables: &Tables, layer: usize, head: usize) -> Result<U3Equation, String> {
-        over_g(self.head_point, |g| {
-            let hd = if self.query_head { g * 2 + head } else { g };
+        over_g(tables, self.head_point, |g| {
+            let hd = if self.query_head {
+                g * (tables.geometry.heads / tables.geometry.kv_heads) + head
+            } else {
+                g
+            };
 
             xl(
                 tables,
@@ -204,35 +238,36 @@ pub fn run(u3: A0U3) -> Result<A0Endpoints, String> {
 
     let t = &u3.tables;
 
-    if state.at != context.arithmetic_at(3195)?
-        || state.next_slot != 3076
-        || state.equations.len() != 138
-        || s.scores.len() != 2
-        || u3.plane_rows.len() != 16
-        || v.wl.pieces.len() != 8
-        || u3.settlement.claims.total != 1191
-    {
+    let geo = t.geometry;
+    let (lt, lgk, ldh, lb, layers) = (geo.lt, geo.lgk, geo.ldh, geo.lb, geo.layers);
+    let ha = geo.heads / geo.kv_heads;
+    let pairs = layers * ha;
+    let lnt = lt - lb;
+    let remainder_offset = 4 * layers * geo.heads;
+    let [query_tensor, key_tensor, value_tensor, output_tensor, rh, rhp] = geo.tensors();
+    let claims = &u3.settlement.claims;
+    let end = |section: &str| claims.section(section).map(|s| s.end());
+    if s.scores.len() != 2 || u3.plane_rows.len() != 16 || v.wl.pieces.len() != pairs {
         return Err("A0 END: initial inventory".into());
     }
-
-    let mut out = OrderedRows::new(278);
+    let mut out = OrderedRows::new(claims.ordinary);
 
     let mut at = 0_usize;
 
     // Claims 1 and 2:
     // main lookup forest.
-    for row in &state.equations[..72] {
+    for row in &state.equations[..end("main-forest")?] {
         out.append(&mut at, affine(row.clone()))?;
     }
 
-    check_end(at, 72, "main-forest")?;
+    check_end(at, end("main-forest")?, "main-forest")?;
 
     // Claim 3: KR planes.
     for row in &u3.plane_rows[..6] {
         out.append(&mut at, row.clone())?;
     }
 
-    check_end(at, 78, "KR-planes")?;
+    check_end(at, end("KR-planes")?, "KR-planes")?;
 
     // Claim 4: KFD score relations.
     for (q, k) in s.scores.iter().enumerate() {
@@ -247,7 +282,11 @@ pub fn run(u3: A0U3) -> Result<A0Endpoints, String> {
             .get(k.plane_claim)
             .ok_or("A0 END: score plane index")?;
 
-        if pc.pieces.len() != 8 || pc.planes != 5 || k.sc.pairs != 8 || k.sc.point.len() < 8 {
+        if pc.pieces.len() != pairs
+            || pc.planes != 5
+            || k.sc.pairs != pairs
+            || k.sc.point.len() < lgk + ldh
+        {
             return Err("A0 END: KFD inventory".into());
         }
 
@@ -265,9 +304,9 @@ pub fn run(u3: A0U3) -> Result<A0Endpoints, String> {
 
         out.append(&mut at, affine(k.sc.row.clone()))?;
 
-        let rg = &k.sc.point[..1];
+        let rg = &k.sc.point[..lgk];
 
-        let rc = &k.sc.point[k.sc.point.len() - 7..];
+        let rc = &k.sc.point[k.sc.point.len() - ldh..];
 
         let q_name = format!("qa@phiQ-KFD-{suffix}");
 
@@ -275,7 +314,7 @@ pub fn run(u3: A0U3) -> Result<A0Endpoints, String> {
 
         let qr = LongRead {
             name: &q_name,
-            tensor: Q,
+            tensor: query_tensor,
             head_point: rg,
             feature_point: rc,
             query_head: true,
@@ -283,7 +322,7 @@ pub fn run(u3: A0U3) -> Result<A0Endpoints, String> {
 
         let kr = LongRead {
             name: &k_name,
-            tensor: K,
+            tensor: key_tensor,
             head_point: rg,
             feature_point: rc,
             query_head: false,
@@ -299,17 +338,29 @@ pub fn run(u3: A0U3) -> Result<A0Endpoints, String> {
             out.append(&mut at, bind(&k.sc.b(b)?, &b_form))?;
         }
 
-        check_end(at, 101 + q * 23, &format!("KFD-{suffix}"))?;
+        let section = if k.segment == Segment::FM {
+            "KFD-FM"
+        } else {
+            "KFD-FD"
+        };
+        check_end(at, end(section)?, section)?;
     }
 
     // Claim 5: division and output.
     let zc = weighted(&v.wl.pieces, |w| {
-        short_head(t, "ah@ziW", &v.zgw, 64, w.layer, w.head as usize)
+        short_head(
+            t,
+            "ah@ziW",
+            &v.zgw,
+            remainder_offset,
+            w.layer,
+            w.head as usize,
+        )
     })?;
 
     out.append(&mut at, bind(&Affine::slot(v.zc), &zc))?;
 
-    for (s0, tensor) in [(v.rh, RH), (v.rhp, RHP)] {
+    for (s0, tensor) in [(v.rh, rh), (v.rhp, rhp)] {
         let r = LongRead {
             name: "ao@zx",
             tensor,
@@ -323,7 +374,7 @@ pub fn run(u3: A0U3) -> Result<A0Endpoints, String> {
         out.append(&mut at, bind(&Affine::slot(s0), &form))?;
     }
 
-    for bit in 0..6 {
+    for bit in 0..lt {
         let form = weighted(&v.ix.pieces, |w| {
             bit_head(t, "ah@ziX", &v.zgx, w.layer, w.head as usize, bit)
         })?;
@@ -331,7 +382,7 @@ pub fn run(u3: A0U3) -> Result<A0Endpoints, String> {
         out.append(&mut at, bind(&Affine::slot(v.ib + bit as u32), &form))?;
     }
 
-    for (s0, tensor) in [(v.rh2, RH), (v.rhp2, RHP)] {
+    for (s0, tensor) in [(v.rh2, rh), (v.rhp2, rhp)] {
         let r = LongRead {
             name: "ao@zx",
             tensor,
@@ -347,18 +398,25 @@ pub fn run(u3: A0U3) -> Result<A0Endpoints, String> {
 
     out.append(&mut at, affine(v.output.row.clone()))?;
 
-    let rg_e = &v.output.point[..1];
+    let rg_e = &v.output.point[..lgk];
 
     let output_read = LongRead {
         name: "qa@o",
-        tensor: O,
+        tensor: output_tensor,
         head_point: rg_e,
         feature_point: &v.zcw,
         query_head: true,
     };
 
     for (b, w) in v.wl.pieces.iter().enumerate() {
-        let a = short_head(t, "ah@riE", rg_e, 64, w.layer, w.head as usize)?;
+        let a = short_head(
+            t,
+            "ah@riE",
+            rg_e,
+            remainder_offset,
+            w.layer,
+            w.head as usize,
+        )?;
 
         let b_form = output_read.form(t, w.layer, w.head as usize)?;
 
@@ -367,9 +425,9 @@ pub fn run(u3: A0U3) -> Result<A0Endpoints, String> {
         out.append(&mut at, bind(&v.output.b(b)?, &b_form))?;
     }
 
-    check_end(at, 152, "division-output")?;
+    check_end(at, end("division-output")?, "division-output")?;
 
-    // Claim 152: main forest key join.
+    // Main forest key join.
     // Leave an explicit hole, never a zero row.
     at += 1;
 
@@ -384,18 +442,18 @@ pub fn run(u3: A0U3) -> Result<A0Endpoints, String> {
 
     out.append(&mut at, balance)?;
 
-    check_end(at, 154, "value-balance")?;
+    check_end(at, end("value-balance")?, "value-balance")?;
 
     // Value products VPM and VPD.
-    let mut pt_m = v.vpm.point[..4].to_vec();
+    let mut pt_m = v.vpm.point[..lgk + 2 * lnt - 1].to_vec();
 
-    pt_m.extend_from_slice(&v.ziw[2..]);
-    pt_m.extend_from_slice(&v.vpm.point[v.vpm.point.len() - 4..]);
+    pt_m.extend_from_slice(&v.ziw[lnt..]);
+    pt_m.extend_from_slice(&v.vpm.point[v.vpm.point.len() - lb..]);
 
-    let mut pt_d = v.vpd.point[..3].to_vec();
+    let mut pt_d = v.vpd.point[..lgk + lnt].to_vec();
 
-    pt_d.extend_from_slice(&v.ziw[2..]);
-    pt_d.extend_from_slice(&v.vpd.point[v.vpd.point.len() - 4..]);
+    pt_d.extend_from_slice(&v.ziw[lnt..]);
+    pt_d.extend_from_slice(&v.vpd.point[v.vpd.point.len() - lb..]);
 
     for (q, (sc, point, as_name, qa_name)) in [
         (&v.vpm, pt_m.as_slice(), "as@VPM", "qa@VPM"),
@@ -408,8 +466,8 @@ pub fn run(u3: A0U3) -> Result<A0Endpoints, String> {
 
         let r = LongRead {
             name: qa_name,
-            tensor: V,
-            head_point: &sc.point[..1],
+            tensor: value_tensor,
+            head_point: &sc.point[..lgk],
             feature_point: &v.zcw,
             query_head: false,
         };
@@ -435,14 +493,14 @@ pub fn run(u3: A0U3) -> Result<A0Endpoints, String> {
 
         check_end(
             at,
-            171 + q * 17,
+            end(if q == 0 { "value-VPM" } else { "value-VPD" })?,
             if q == 0 { "value-VPM" } else { "value-VPD" },
         )?;
     }
 
     // Claim 7: maximum values.
-    for b in 0..8 {
-        let form = short_head(t, "ah@ti", &m.tg, 0, b / 2, b % 2)?;
+    for b in 0..pairs {
+        let form = short_head(t, "ah@ti", &m.tg, 0, b / ha, b % ha)?;
 
         out.append(
             &mut at,
@@ -450,65 +508,68 @@ pub fn run(u3: A0U3) -> Result<A0Endpoints, String> {
         )?;
     }
 
-    check_end(at, 196, "maximum-values")?;
+    check_end(at, end("maximum-values")?, "maximum-values")?;
 
     // Maximum-attainment SC3.
     out.append(&mut at, affine(m.attained.row.clone()))?;
 
-    let rg = &m.attained.point[6..7];
-    let rc = &m.attained.point[7..];
+    let rg = &m.attained.point[lt..lt + lgk];
+    let rc = &m.attained.point[lt + lgk..];
 
     let query = LongRead {
         name: "qa@f-q",
-        tensor: Q,
+        tensor: query_tensor,
         head_point: rg,
         feature_point: rc,
         query_head: true,
     };
 
-    for b in 0..8 {
-        let form = query.form(t, b / 2, b % 2)?;
+    for b in 0..pairs {
+        let form = query.form(t, b / ha, b % ha)?;
 
         out.append(&mut at, bind(&m.attained.a(b)?, &form))?;
     }
 
-    check_end(at, 205, "maximum-SC3")?;
+    check_end(at, end("maximum-SC3")?, "maximum-SC3")?;
 
     // Selected key SCD.
     out.append(&mut at, affine(m.selected.row.clone()))?;
 
-    let pg = &m.selected.point[6..7];
+    let pg = &m.selected.point[lt..lt + lgk];
 
     let key = LongRead {
         name: "qa@f-kx",
-        tensor: K,
+        tensor: key_tensor,
         head_point: pg,
         feature_point: rc,
         query_head: false,
     };
 
-    for layer in 0..4 {
+    for layer in 0..layers {
         let form = key.form(t, layer, 0)?;
 
-        out.append(&mut at, bind(&m.selected.key(layer, 4)?, &form))?;
+        out.append(&mut at, bind(&m.selected.key(layer, layers)?, &form))?;
     }
 
-    for b in 0..8 {
-        for bit in 0..6 {
-            let form = bit_head(t, "ah@pi", pg, b / 2, b % 2, bit)?;
+    for b in 0..pairs {
+        for bit in 0..lt {
+            let form = bit_head(t, "ah@pi", pg, b / ha, b % ha, bit)?;
 
-            out.append(&mut at, bind(&m.selected.index_bit(b, bit, 6, 4)?, &form))?;
+            out.append(
+                &mut at,
+                bind(&m.selected.index_bit(b, bit, lt, layers)?, &form),
+            )?;
         }
     }
 
-    check_end(at, 258, "selected-key-SCD")?;
+    check_end(at, end("selected-key-SCD")?, "selected-key-SCD")?;
 
     // Claim 8: index Booleanity.
     out.append(&mut at, affine(m.bits.row.clone()))?;
 
-    let rg2 = &m.bits.point[6..7];
+    let rg2 = &m.bits.point[lt..lt + lgk];
 
-    let rk = &m.bits.point[7..];
+    let rk = &m.bits.point[lt + lgk..];
 
     let ek = eq_table(rk)?;
 
@@ -516,7 +577,7 @@ pub fn run(u3: A0U3) -> Result<A0Endpoints, String> {
         return Err("A0 END: bit-domain shape".into());
     }
 
-    for b in 0..8 {
+    for b in 0..pairs {
         let mut relation = affine(m.bits.b(b)?);
 
         relation.add_scaled(&affine(m.bits.a(b)?), E::ZERO - E::ONE);
@@ -527,23 +588,29 @@ pub fn run(u3: A0U3) -> Result<A0Endpoints, String> {
 
         let mut form = empty();
 
-        for (bit, &w) in ek.iter().take(6).enumerate() {
-            form.add_scaled(&bit_head(t, "ah@ri2", rg2, b / 2, b % 2, bit)?, w);
+        for (bit, &w) in ek.iter().take(lt).enumerate() {
+            form.add_scaled(&bit_head(t, "ah@ri2", rg2, b / ha, b % ha, bit)?, w);
         }
 
         out.append(&mut at, bind(&m.bits.a(b)?, &form))?;
     }
 
-    check_end(at, 275, "index-Booleanity")?;
+    check_end(at, end("index-Booleanity")?, "index-Booleanity")?;
 
-    // Claims 275..278:
-    // main multiplicity-plane equations.
+    // Main multiplicity-plane equations.
     //
     // These are intentionally not populated yet.
 
     let missing = out.missing();
 
-    if missing != [152, 275, 276, 277] {
+    if missing
+        != [
+            claims.section("main-key-join")?.first,
+            end("index-Booleanity")?,
+            end("index-Booleanity")? + 1,
+            end("index-Booleanity")? + 2,
+        ]
+    {
         return Err(format!("A0 END: missing claim inventory {missing:?}"));
     }
 
@@ -556,7 +623,7 @@ pub fn run(u3: A0U3) -> Result<A0Endpoints, String> {
             continue;
         };
 
-        if row.entries.keys().any(|&i| i >= 34152) {
+        if row.entries.keys().any(|&i| i >= t.total as u64) {
             return Err("A0 END: U3 bounds".into());
         }
 

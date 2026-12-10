@@ -1148,15 +1148,16 @@ pub(crate) const A0_SYMBOLS: [(&str, usize, usize, usize); 5] = [
     ("M6", 0, 8192, 96),
 ];
 
-const A0_ZZ_HALF: usize = 30720;
+#[cfg(test)]
 const A0_ZZ_COLS: usize = 61440;
 
 fn a0_digit_term(
     t: &crate::model_smallness_claims::ArrayTerm,
     batching: E,
+    zz_cols: usize,
 ) -> Result<ReqTerm, &'static str> {
     let (rows, cols) = match t.array {
-        "ZZ" => (128, A0_ZZ_COLS),
+        "ZZ" => (128, zz_cols),
         "BZ" => (32, 2048),
         _ => return Err("A0 PHYSICAL: digit array"),
     };
@@ -1189,14 +1190,14 @@ fn a0_digit_term(
     })
 }
 
-fn a0_zz_row(combination: &[E], mut columns: Vec<E>) -> Result<ReqTerm, &'static str> {
-    if combination.len() != ZZ_ROWS || columns.len() != A0_ZZ_COLS {
+fn a0_zz_row(combination: &[E], mut columns: Vec<E>, zz_cols: usize) -> Result<ReqTerm, &'static str> {
+    if combination.len() != ZZ_ROWS || columns.len() != zz_cols {
         return Err("A0 PHYSICAL: ZZ geometry");
     }
 
     let (scale, on_rows) = factor_rows(combination)?;
 
-    columns.resize(A0_ZZ_COLS.next_power_of_two(), E::ZERO);
+    columns.resize(zz_cols.next_power_of_two(), E::ZERO);
 
     Ok(ReqTerm {
         born: 1,
@@ -1210,11 +1211,13 @@ fn a0_zz_row(combination: &[E], mut columns: Vec<E>) -> Result<ReqTerm, &'static
 fn a0_symbol_term(
     tie: &flashprove_iop::smallness_ties::MatrixTie,
     chi: E,
+    matrix: &flashprove_iop::smallness::Matrix,
 ) -> Result<ReqTerm, &'static str> {
-    let &(name, born, logical_rows, logical_columns) = A0_SYMBOLS
+    let &(name, born, _, _) = A0_SYMBOLS
         .get(tie.matrix)
         .ok_or("A0 PHYSICAL: symbol index")?;
 
+    let (logical_rows, logical_columns) = (matrix.rows, matrix.columns);
     let packed = logical_rows.div_ceil(3);
 
     if chi == E::ZERO
@@ -1255,19 +1258,21 @@ fn a0_symbol_term(
 pub fn assemble_a0(a: &crate::attention_batch::A0Batch) -> Result<ReqEquation, &'static str> {
     let s = &a.endpoints.u3.settlement;
 
+    let plan = &s.bound.digits.small.smallness.plan;
+    let total = s.bound.digits.small.allocation.total;
+    let zz_cols = plan.zz_columns();
     if s.chi == E::ZERO
-        || s.claims.total != 1191
-        || a.batch.next != 1191
+        || a.batch.next != s.claims.total
         || s.bound.bindings.len() != 4
         || s.ties.len() != 5
-        || s.reads.rows.len() != 838
-        || s.reads.covered_entries != 34152
+        || s.reads.rows.len() != s.bound.digits.small.allocation.reads
+        || s.reads.covered_entries != total
         || s.reads.combination_weights.len() != ZZ_ROWS
     {
         return Err("A0 PHYSICAL: initial inventory");
     }
 
-    let mut eq = partial_equation(&a.batch.row, &a.masks, 1, 34152, 65536, 3076)?;
+    let mut eq = partial_equation(&a.batch.row, &a.masks, 1, total, total.next_power_of_two(), a.endpoints.u3.settlement.bound.digits.forest.first_slot as usize + a.endpoints.u3.settlement.bound.digits.forest.geometry.slots())?;
 
     if eq.target != a.target {
         return Err("A0 PHYSICAL: target mismatch");
@@ -1283,7 +1288,7 @@ pub fn assemble_a0(a: &crate::attention_batch::A0Batch) -> Result<ReqEquation, &
         ("BZ count", 1),
     ];
 
-    let mut w = power(s.chi, 344);
+    let mut w = power(s.chi, s.claims.section("digit-bindings").map_err(|_| "A0 PHYSICAL: digit section")?.first);
 
     for (claim, (name, count)) in s.bound.bindings.iter().zip(expected) {
         if claim.name != name || claim.terms.len() != count {
@@ -1291,7 +1296,7 @@ pub fn assemble_a0(a: &crate::attention_batch::A0Batch) -> Result<ReqEquation, &
         }
 
         for t in &claim.terms {
-            eq.terms.push(a0_digit_term(t, w)?);
+            eq.terms.push(a0_digit_term(t, w, zz_cols)?);
         }
 
         w *= s.chi;
@@ -1301,9 +1306,9 @@ pub fn assemble_a0(a: &crate::attention_batch::A0Batch) -> Result<ReqEquation, &
     // contain their leadF batching powers.
     let combination = &s.reads.combination_weights;
 
-    let mut tie_columns = vec![E::ZERO; A0_ZZ_COLS];
+    let mut tie_columns = vec![E::ZERO; zz_cols];
 
-    let mut read_columns = vec![E::ZERO; A0_ZZ_COLS];
+    let mut read_columns = vec![E::ZERO; zz_cols];
 
     let mut next = 0_usize;
 
@@ -1314,7 +1319,7 @@ pub fn assemble_a0(a: &crate::attention_batch::A0Batch) -> Result<ReqEquation, &
 
         add_digit_window(
             &mut tie_columns,
-            A0_ZZ_HALF,
+            plan.matrix_rows,
             tie.zz_first,
             &tie.low_weights,
             &tie.high_weights,
@@ -1324,10 +1329,10 @@ pub fn assemble_a0(a: &crate::attention_batch::A0Batch) -> Result<ReqEquation, &
             .checked_add(tie.low_weights.len())
             .ok_or("A0 PHYSICAL: tie overflow")?;
 
-        eq.terms.push(a0_symbol_term(tie, s.chi)?);
+        eq.terms.push(a0_symbol_term(tie, s.chi, &plan.matrices[mu])?);
     }
 
-    if next != A0_ZZ_HALF {
+    if next != plan.matrix_rows {
         return Err("A0 PHYSICAL: incomplete tie coverage");
     }
 
@@ -1363,7 +1368,7 @@ pub fn assemble_a0(a: &crate::attention_batch::A0Batch) -> Result<ReqEquation, &
 
         add_digit_window(
             &mut read_columns,
-            A0_ZZ_HALF,
+            plan.matrix_rows,
             read.zz_first,
             &read.zz_low,
             &read.zz_high,
@@ -1374,11 +1379,13 @@ pub fn assemble_a0(a: &crate::attention_batch::A0Batch) -> Result<ReqEquation, &
         return Err("A0 PHYSICAL: final read exponent");
     }
 
-    eq.terms.push(a0_zz_row(combination, tie_columns)?);
+    eq.terms.push(a0_zz_row(combination, tie_columns, zz_cols)?);
 
-    eq.terms.push(a0_zz_row(combination, read_columns)?);
+    eq.terms.push(a0_zz_row(combination, read_columns, zz_cols)?);
 
-    validate_a0_handoff(&eq)?;
+    if eq.terms.len() != 13 || eq.on_masks.contains(&E::ZERO) {
+        return Err("A0 PHYSICAL: incomplete equation");
+    }
 
     Ok(eq)
 }
@@ -1545,15 +1552,26 @@ pub fn export_a1_physical(eq: &ReqEquation) -> Result<(), &'static str> {
 
 /// Diagnostic-only factor export.
 /// Never imports reference coefficients.
-pub fn export_a0_physical(eq: &ReqEquation) -> Result<(), &'static str> {
+pub fn export_a0_physical(eq: &ReqEquation, settlement: &crate::attention_settlement::A0Settlement) -> Result<(), &'static str> {
     if std::env::var_os("RUSTFLASH_A0_DUMP").is_none() {
         return Ok(());
     }
 
-    validate_a0_handoff(eq)?;
+    let small = &settlement.bound.digits.small;
+    let plan = &small.smallness.plan;
 
     for (id, t) in eq.terms.iter().enumerate() {
-        let (r, c) = a0_shape(t.born, &t.array)?;
+        let (r, c) = match (t.born, t.array.as_str()) {
+            (1, "U3") => (1, small.allocation.total),
+            (1, "ZZ") => (plan.tau, plan.zz_columns()),
+            (1, "BZ") => (32, 2048),
+            (born, name) => {
+                let mu = A0_SYMBOLS.iter().position(|&(n, b, _, _)| (b, n) == (born, name))
+                    .ok_or("A0 PHYSICAL: array identity")?;
+                let m = &plan.matrices[mu];
+                (m.rows.div_ceil(3), m.columns)
+            }
+        };
 
         println!(
             "A0_PHYS_RUST_TERM {} {} {} {} {}",
@@ -1615,10 +1633,10 @@ mod a0_physical_tests {
         let mut cols = vec![E::ZERO; A0_ZZ_COLS];
 
         cols[0] = E::ONE;
-        cols[A0_ZZ_HALF] = E::ONE;
+        cols[A0_ZZ_COLS / 2] = E::ONE;
         cols[A0_ZZ_COLS - 1] = E::ONE;
 
-        let t = a0_zz_row(&combination, cols).unwrap();
+        let t = a0_zz_row(&combination, cols, A0_ZZ_COLS).unwrap();
 
         assert_eq!(t.born, 1);
         assert_eq!(t.on_columns.at(0), Ok(E::ONE));
@@ -1630,9 +1648,9 @@ mod a0_physical_tests {
 
     #[test]
     fn invalid_a0_zz_geometry_rejected() {
-        assert!(a0_zz_row(&[E::ONE; 64], vec![E::ZERO; A0_ZZ_COLS],).is_err());
+        assert!(a0_zz_row(&[E::ONE; 64], vec![E::ZERO; A0_ZZ_COLS], A0_ZZ_COLS).is_err());
 
-        assert!(a0_zz_row(&[E::ONE; 128], vec![E::ZERO; A0_ZZ_COLS - 1],).is_err());
+        assert!(a0_zz_row(&[E::ONE; 128], vec![E::ZERO; A0_ZZ_COLS - 1], A0_ZZ_COLS).is_err());
     }
 }
 

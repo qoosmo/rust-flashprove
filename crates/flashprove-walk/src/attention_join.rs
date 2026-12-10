@@ -66,11 +66,22 @@ pub fn forest_join(
     keys: &[Affine],
     endpoint: &Affine,
 ) -> Result<Affine, String> {
-    if weights.len() != 4 || keys.len() != 4 || sum(weights) != E::ONE {
+    forest_join_with_padding(alpha, theta, weights, keys, endpoint, E::ZERO)
+}
+
+fn forest_join_with_padding(
+    alpha: E,
+    theta: E,
+    weights: &[E],
+    keys: &[Affine],
+    endpoint: &Affine,
+    empty_weight: E,
+) -> Result<Affine, String> {
+    if weights.len() != 4 || keys.len() != 4 || sum(weights) + empty_weight != E::ONE {
         return Err("A0 JOIN: forest partition".into());
     }
 
-    let mut out = Affine::default();
+    let mut out = Affine::constant(empty_weight * alpha);
 
     for (q, (&w, k)) in weights.iter().zip(keys).enumerate() {
         out.constant += w * (alpha - e(q as u64) * theta);
@@ -240,7 +251,8 @@ pub fn key_join(endpoints: &A0Endpoints) -> Result<Affine, String> {
 
     tw1.add_scaled(&rem, E::ZERO - E::ONE);
 
-    if v.wl.call != 2 || v.ix.call != 2 || v.wh.call != 3 || v.zix.len() != 6 {
+    let lt = public.geometry.lt as usize;
+    if v.wl.call != 2 || v.ix.call != 2 || v.wh.call != 3 || v.zix.len() != lt {
         return Err("A0 JOIN: division call geometry".into());
     }
 
@@ -252,11 +264,11 @@ pub fn key_join(endpoints: &A0Endpoints) -> Result<Affine, String> {
     // 2^(16-lt) * (LWX*id(ziX)-IB).
     let mut ix = Affine::constant(v.ix.sum * identity(&v.zix));
 
-    for k in 0..6 {
+    for k in 0..lt {
         add(&mut ix, v.ib + k as u32, E::ZERO - e(1 << k));
     }
 
-    keys[2].add_scaled(&ix, e(1 << 10));
+    keys[2].add_scaled(&ix, e(1 << (16 - lt)));
 
     // WH:
     // (RH2+128*LWH)
@@ -288,12 +300,19 @@ pub fn key_join(endpoints: &A0Endpoints) -> Result<Affine, String> {
         );
     }
 
-    forest_join(
+    let forest = &public.forest;
+    let trees = flashprove_iop::lookup_tables::eq_table(&a.lookup.key.rho[forest.dt as usize..])?;
+    if padding_key == 0 || public.tables.first().and_then(|table| table.first()) != Some(&0) {
+        return Err("A0 JOIN: unexpected padding key".into());
+    }
+    let empty_weight = sum(trees.get(forest.nt..).ok_or("A0 JOIN: tree inventory")?);
+    forest_join_with_padding(
         a.lookup.alpha,
         a.lookup.theta,
         &weights,
         &keys,
         &a.lookup.key.claim,
+        empty_weight,
     )
 }
 
@@ -310,21 +329,10 @@ pub fn multiplicities(endpoints: &A0Endpoints) -> Result<[U3Equation; 3], String
         .scores
         .attention;
 
-    if a.real_keys != 492544
-        || a.column_weights.len() != 1024
-        || a.bit_column_weights.len() != 1024
-        || a.row_weights.len() != 8192
-        || a.bit_row_weights.len() != 8192
-        || a.count_weights.len() != 8192
-    {
-        return Err("A0 JOIN: multiplicity geometry".into());
-    }
-
-    let offsets = PlaneOffsets::from_tail(34152, 1024)?;
-
-    if (offsets.tb0, offsets.tb1, offsets.tp) != (31080, 32104, 33128) {
-        return Err("A0 JOIN: multiplicity offsets".into());
-    }
+    let offsets = PlaneOffsets::from_tail(
+        endpoints.u3.tables.total as u64,
+        a.column_weights.len() as u64,
+    )?;
 
     let c = lookup_u3::claims(
         &offsets,
@@ -354,7 +362,10 @@ pub fn run(mut endpoints: A0Endpoints) -> Result<A0Endpoints, String> {
         .lookup
         .context;
 
-    if endpoints.ordered.missing() != [152, 275, 276, 277] {
+    let claims = &endpoints.u3.settlement.claims;
+    let join_index = claims.section("main-key-join")?.first;
+    let mult = claims.section("main-multiplicities")?.first;
+    if endpoints.ordered.missing() != [join_index, mult, mult + 1, mult + 2] {
         return Err("A0 JOIN: pending inventory".into());
     }
 
@@ -362,10 +373,10 @@ pub fn run(mut endpoints: A0Endpoints) -> Result<A0Endpoints, String> {
 
     let planes = multiplicities(&endpoints)?;
 
-    endpoints.ordered.put(152, U3Equation::new(join))?;
+    endpoints.ordered.put(join_index, U3Equation::new(join))?;
 
     for (q, row) in planes.into_iter().enumerate() {
-        endpoints.ordered.put(275 + q, row)?;
+        endpoints.ordered.put(mult + q, row)?;
     }
 
     if !endpoints.ordered.missing().is_empty() {
@@ -374,7 +385,11 @@ pub fn run(mut endpoints: A0Endpoints) -> Result<A0Endpoints, String> {
 
     println!("{}_KEY_JOIN_NATIVE=PASS", context.name());
     println!("{}_MULTIPLICITY_BINDINGS_NATIVE=PASS", context.name());
-    println!("{}_ORDINARY_CLAIMS_CONSTRUCTED=278", context.name());
+    println!(
+        "{}_ORDINARY_CLAIMS_CONSTRUCTED={}",
+        context.name(),
+        claims.ordinary
+    );
 
     Ok(endpoints)
 }

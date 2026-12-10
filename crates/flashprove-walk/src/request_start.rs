@@ -2223,22 +2223,26 @@ impl G1Start {
         chain: &ChainWalk,
         equation: &ReqEquation,
     ) -> Result<Self, String> {
-        crate::model_physical_req::validate_a0_handoff(equation)?;
-
-        if self.group != 1 || self.next_round != 1667 || self.carrying != 7 || self.fresh_mask != 11
-        {
+        if self.group != 1 {
             return Err("A0 REQ: invalid entry state".into());
         }
-
-        let send_rounds: Vec<_> = chain
-            .rounds
-            .iter()
-            .filter(|r| r.round >= 1667 && r.round < 3196 && r.name == "SEND seed")
-            .map(|r| r.round)
-            .collect();
-
-        if send_rounds != [2558, 2561] {
+        let reference = self.next_round == 1667;
+        if reference {
+            crate::model_physical_req::validate_a0_handoff(equation)?;
+            if self.carrying != 7 || self.fresh_mask != 11 {
+                return Err("A0 REQ: invalid reference entry state".into());
+            }
+        }
+        let rounds = chain.rounds.get(self.next_round - 1..).ok_or("A0 REQ: missing rounds")?;
+        let bat = rounds.iter().position(|r| r.name == "BAT").ok_or("A0 REQ: missing BAT")?;
+        let bat_round = self.next_round + bat;
+        let send_rounds = rounds[..bat].iter().filter(|r| r.name == "SEND seed")
+            .map(|r| r.round as usize).collect::<Vec<_>>();
+        let [u3_send, digit_send] = send_rounds.as_slice() else {
             return Err(format!("A0 REQ: unexpected SEND rounds {send_rounds:?}"));
+        };
+        if reference && (*u3_send, *digit_send, bat_round) != (2558, 2561, 3196) {
+            return Err("A0 REQ: unexpected reference boundary".into());
         }
 
         let previous_rows = self
@@ -2248,7 +2252,7 @@ impl G1Start {
             .rows
             .len();
 
-        if previous_rows != 1529 {
+        if reference && previous_rows != 1529 {
             return Err("A0 REQ: carried CS inventory".into());
         }
 
@@ -2262,8 +2266,8 @@ impl G1Start {
             return Err("A0 REQ: invalid moment count".into());
         }
 
-        self.later_a0(proof, chain, 1, 2558)?;
-        self.later_a0(proof, chain, 2, 2561)?;
+        self.later_a0(proof, chain, 1, *u3_send)?;
+        self.later_a0(proof, chain, 2, *digit_send)?;
 
         self.layout
             .validate(&self.request.request, self.session.statement().codes())?;
@@ -2285,7 +2289,7 @@ impl G1Start {
                 .find(born, name)
                 .ok_or("A0 REQ: missing array")?;
 
-            if a.matrix.size_i != nr || a.matrix.size_c != nc {
+            if reference && (a.matrix.size_i != nr || a.matrix.size_c != nc) {
                 return Err(format!("A0 REQ: geometry {born}/{name}"));
             }
 
@@ -2307,13 +2311,13 @@ impl G1Start {
                 return Err("A0 REQ: inaccessible oracle".into());
             }
 
-            if born == 0 && name == "M6" && oracle != 8 {
+            if reference && born == 0 && name == "M6" && oracle != 8 {
                 return Err("A0 REQ: incorrect inherited M6".into());
             }
 
             println!(
                 "A0_ARRAY_BOUND born={} name={} rows={} cols={} message={} oracle={} tree={} part={}",
-                born, name, nr, nc, a.message,
+                born, name, a.matrix.size_i, a.matrix.size_c, a.message,
                 oracle, place.tree, place.part,
             );
         }
@@ -2335,7 +2339,7 @@ impl G1Start {
 
         let before = self.session.left(mask_oracle)?;
 
-        if mask_oracle != 10 || before != 8191 {
+        if reference && (mask_oracle != 10 || before != 8191) {
             return Err("A0 REQ: invalid mask ledger".into());
         }
 
@@ -2436,7 +2440,7 @@ impl G1Start {
 
         let after = self.session.left(mask_oracle)?;
 
-        if before.checked_sub(after) != Some(3076) || after != 5115 {
+        if before.checked_sub(after).map(|n| n as usize) != Some(equation.on_masks.len()) || (reference && after != 5115) {
             return Err("A0 REQ: mask accounting".into());
         }
 
@@ -2504,7 +2508,7 @@ impl G1Start {
 
         println!("A0_UNTESTED_SESSION_REJECTED=PASS");
 
-        self.next_round = 3196;
+        self.next_round = bat_round;
 
         println!("A0_REQ_ADMISSION=PASS");
         println!("A0_REQ_DISCHARGE=PENDING");

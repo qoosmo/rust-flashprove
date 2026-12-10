@@ -33,6 +33,18 @@ EXPECTED = {
 }
 
 
+FULL_SIZE = {
+    (1, "U3"): (1, 60640, 1),
+    (1, "ZZ"): (128, 442368, 4),
+    (1, "BZ"): (32, 2048, 3),
+    (1, "M0"): (21846, 7200, 1),
+    (1, "M1"): (2731, 360, 1),
+    (1, "M2"): (21846, 640, 1),
+    (1, "M3"): (5462, 512, 1),
+    (0, "M6"): (21846, 1536, 1),
+}
+
+
 def canonical(value):
     assert len(value) == 3, value
     assert all(0 <= v < P for v in value), value
@@ -46,14 +58,14 @@ def put(data, key, value):
     data[key] = canonical(value)
 
 
-def read_rust(path):
+def read_rust(path, expected):
     arrays = defaultdict(list)
 
     inventory = {}
     factors = {}
     ends = []
 
-    for line in Path(path).read_text().splitlines():
+    for line in Path(path).open():
         p = line.split()
 
         if not p:
@@ -72,8 +84,8 @@ def read_rust(path):
             key = born, name
 
             assert t not in inventory
-            assert key in EXPECTED
-            assert (nr, nc) == EXPECTED[key][:2]
+            assert key in expected
+            assert (nr, nc) == expected[key][:2]
 
             inventory[t] = key, nr, nc
 
@@ -106,18 +118,16 @@ def read_rust(path):
 
             ends.append(int(p[1]))
 
-        else:
-            raise AssertionError(
-                ("unknown Rust record", line)
-            )
+        elif p[0].startswith("A0_PHYS_RUST"):
+            raise AssertionError(("unknown Rust record", line))
 
     assert ends == [13], ends
     assert set(inventory) == set(range(13))
-    assert set(arrays) == set(EXPECTED)
+    assert set(arrays) == set(expected)
 
     count = 0
 
-    for key, (nr, nc, nt) in EXPECTED.items():
+    for key, (nr, nc, nt) in expected.items():
         assert len(arrays[key]) == nt
 
         count += nt * (nr + nc)
@@ -139,14 +149,14 @@ def read_rust(path):
     return arrays, factors
 
 
-def read_cpp(path):
+def read_cpp(path, expected):
     arrays = defaultdict(list)
 
     inventory = {}
     factors = {}
     ends = []
 
-    for line in Path(path).read_text().splitlines():
+    for line in Path(path).open():
         p = line.split()
 
         if not p:
@@ -166,9 +176,9 @@ def read_cpp(path):
             key = born, name
 
             assert t not in inventory
-            assert key in EXPECTED
+            assert key in expected
 
-            assert (nr, nc, nt) == EXPECTED[key]
+            assert (nr, nc, nt) == expected[key]
 
             inventory[t] = key, nr, nc, nt
 
@@ -205,20 +215,20 @@ def read_cpp(path):
         elif p[0] == "A0_PHYS_CPP_END":
             ends.append(p[1:])
 
-        else:
-            raise AssertionError(
-                ("unknown C++ record", line)
-            )
+        elif p[0].startswith("A0_PHYS_CPP") and p[0] not in (
+            "A0_PHYS_CPP_MASK", "A0_PHYS_CPP_TARGET",
+        ):
+            raise AssertionError(("unknown C++ record", line))
 
     assert len(ends) == 1, ends
 
     assert len(inventory) == 8
 
-    assert set(arrays) == set(EXPECTED)
+    assert set(arrays) == set(expected)
 
     count = 0
 
-    for key, (nr, nc, nt) in EXPECTED.items():
+    for key, (nr, nc, nt) in expected.items():
         assert len(arrays[key]) == nt
 
         count += nt * (nr + nc)
@@ -236,11 +246,41 @@ def read_cpp(path):
                     )
 
     assert len(factors) == count
-    assert count == 298183
 
     print("A0_CPP_FACTOR_RECORDS", count)
 
     return arrays, factors
+
+
+def compare_full_size_masks(rust_path, cpp_path):
+    masks = {}
+    target = None
+    with Path(rust_path).open() as trace:
+        for line in trace:
+            fields = line.split()
+            if fields[:2] == ["A0_DIFF", "mask"]:
+                put(masks, int(fields[2]), tuple(map(int, re.findall(r"Fp\((\d+)\)", line))))
+            if fields[:2] == ["A0_DIFF", "target"]:
+                assert target is None
+                target = canonical(tuple(map(int, re.findall(r"Fp\((\d+)\)", line))))
+    seen = set()
+    cpp_target = None
+    with Path(cpp_path).open() as trace:
+        for line in trace:
+            fields = line.split()
+            if fields[:1] == ["A0_PHYS_CPP_MASK"]:
+                index = int(fields[1])
+                assert index not in seen
+                seen.add(index)
+                value = canonical(tuple(map(int, fields[2:])))
+                assert masks[index] == value, ("mask mismatch", index, masks[index], value)
+            if fields[:1] == ["A0_PHYS_CPP_TARGET"]:
+                assert cpp_target is None
+                cpp_target = canonical(tuple(map(int, fields[1:])))
+    assert seen == set(masks) == set(range(4190))
+    assert target is not None and target == cpp_target, (target, cpp_target)
+    print("A0_EXACT_MASKS=4190/4190")
+    print("A0_EXACT_TARGET=PASS")
 
 
 def main():
@@ -249,12 +289,18 @@ def main():
     if sys.argv[1:] == ["--self-test"]:
         return 0
 
-    assert len(sys.argv) == 3
+    args = sys.argv[1:]
+    full = args[:1] == ["--full-size"]
+    if full:
+        args = args[1:]
+    assert len(args) == 2
+    expected = FULL_SIZE if full else EXPECTED
+    if full:
+        compare_full_size_masks(*args)
+    R, rust = read_rust(args[0], expected)
+    C, cpp = read_cpp(args[1], expected)
 
-    R, rust = read_rust(sys.argv[1])
-    C, cpp = read_cpp(sys.argv[2])
-
-    assert set(R) == set(C) == set(EXPECTED)
+    assert set(R) == set(C) == set(expected)
 
     passed = 0
     logical = 0
@@ -262,11 +308,11 @@ def main():
 
     expected_logical = sum(
         nr * nc
-        for nr, nc, _ in EXPECTED.values()
+        for nr, nc, _ in expected.values()
     )
 
-    for key in sorted(EXPECTED):
-        nr, nc, nt = EXPECTED[key]
+    for key in sorted(expected):
+        nr, nc, nt = expected[key]
 
         ct = C[key]
         rt = R[key]
@@ -329,7 +375,7 @@ def main():
             )
 
     print(
-        f"A0_EXACT_ARRAYS={passed}/{len(EXPECTED)}"
+        f"A0_EXACT_ARRAYS={passed}/{len(expected)}"
     )
 
     print(
@@ -348,7 +394,7 @@ def main():
     )
 
     ok = (
-        passed == len(EXPECTED)
+        passed == len(expected)
         and logical == expected_logical
     )
 
