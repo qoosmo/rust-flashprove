@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Instrument disposable pinned C++ sources and compare first-group SEMANTICS traces."""
+"""Instrument disposable pinned C++ sources and compare feed-forward SEMANTICS traces."""
 
 import argparse
 from pathlib import Path
 
 
-def instrument(root):
+def instrument(root, g1=False):
     path = root / "verifier/src/vf_layers_check.inc"
     source = path.read_text()
     if "SEMANTICS_CPP" in source:
@@ -44,13 +44,20 @@ def instrument(root):
       F.lin(form);
     };
 """
+    if g1:
+        helper = helper.replace('if (g == 0)', 'if (g == 1)')
     path.write_text(source[:start] + helper + norms + source[gated:selectors] + one_hot + source[end:])
 
 
-def read_trace(path, side):
+def read_trace(path, side, g1=False):
     records = {}
+    active = side != "RUST" or not g1
     with path.open() as stream:
         for line in stream:
+            if side == "RUST" and line.startswith("G1_ROOT_TIE_HANDOFF "):
+                active = g1
+            if not active:
+                continue
             if not line.startswith(f"SEMANTICS_{side} "):
                 continue
             _, row, kind, index, *values = line.split()
@@ -61,8 +68,8 @@ def read_trace(path, side):
     return records
 
 
-def compare(rust, cpp):
-    actual, expected = read_trace(rust, "RUST"), read_trace(cpp, "CPP")
+def compare(rust, cpp, g1=False):
+    actual, expected = read_trace(rust, "RUST", g1), read_trace(cpp, "CPP")
     for records in (actual, expected):
         rows = {row for row, kind, _ in records if kind == "constant"}
         if rows != set(range(439)):
@@ -79,12 +86,15 @@ def compare(rust, cpp):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
-    modes.add_parser("instrument").add_argument("source", type=Path)
+    installer = modes.add_parser("instrument")
+    installer.add_argument("source", type=Path)
+    installer.add_argument("--g1", action="store_true")
     comparer = modes.add_parser("compare")
     comparer.add_argument("rust", type=Path)
     comparer.add_argument("cpp", type=Path)
+    comparer.add_argument("--g1", action="store_true")
     args = parser.parse_args()
     if args.mode == "instrument":
-        instrument(args.source)
+        instrument(args.source, args.g1)
     else:
-        compare(args.rust, args.cpp)
+        compare(args.rust, args.cpp, args.g1)

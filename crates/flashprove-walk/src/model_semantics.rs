@@ -430,7 +430,7 @@ pub fn run_group(
             return Err("SEMANTICS: U3 address overflow".into());
         }
 
-        if model_group == 0 && std::env::var_os("FP_MIG01_SEMANTICS_TRACE").is_some() {
+        if std::env::var_os("FP_MIG01_SEMANTICS_TRACE").is_some() {
             let emit = |kind: &str, j: u64, value: E| {
                 let [a, b, c] = value.0.map(|x| x.value());
                 println!("SEMANTICS_RUST {i} {kind} {j} {a} {b} {c}");

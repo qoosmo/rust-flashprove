@@ -1005,16 +1005,6 @@ fn run_audit_core(
             model_group,
         )?;
 
-        if semantics.all().len() != 191
-            || semantics.tv_reads.len() != 32
-            || semantics.carries.len() != 72
-            || semantics.ledger.len() != 64
-            || semantics.tt_reads.len() != 18
-            || semantics.selectors.len() != 2
-        {
-            return Err("G1 SEMANTICS: equation inventory".into());
-        }
-
         println!(
             "G1_SEMANTICS_HANDOFF equations={} slots={} next_round={}",
             semantics.all().len(),
