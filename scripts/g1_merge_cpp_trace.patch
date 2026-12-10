@@ -1,0 +1,51 @@
+diff --git a/verifier/src/vf_weights_merge.h b/verifier/src/vf_weights_merge.h
+index 192305ab..27b5d8f6 100644
+--- a/verifier/src/vf_weights_merge.h
++++ b/verifier/src/vf_weights_merge.h
+@@ -35,6 +35,11 @@ struct WsMerged {
+ };
+ // sv[a]: the slot of v_a, already received (else pscBegin() rejects with `internal-slot-order`).
+ // Output: rho[a] = rho_a.
++static void traceG1Merge(const char *name, u64 index, const Ex &value) {
++  fprintf(stderr, "MERGE_CPP %s %llu %llu %llu %llu\n", name,
++          (unsigned long long)index, (unsigned long long)eC(value,0),
++          (unsigned long long)eC(value,1), (unsigned long long)eC(value,2));
++}
+ static WsMerged wsForkMerge(HFork &F, Tr &tr, u32 &slot, int lk, const vector<u32> &sv,
+                               vector<Ex> &rho) {
+   WsMerged o;
+@@ -47,11 +52,33 @@ static WsMerged wsForkMerge(HFork &F, Tr &tr, u32 &slot, int lk, const vector<u3
+   o.sFv = pscEnds(F, tr, slot, o.p, 1, 1);
+   o.fvp = F.shown(o.sFv);
+   o.beta = o.p.r.back().v;
++  if (F.G_ == "G1:" && getenv("FP_MIG01_MERGE_TRACE")) {
++    traceG1Merge("fvp", 0, o.fvp);
++    traceG1Merge("beta", 0, o.beta);
++    fprintf(stderr, "MERGE_SLOT %u\n", o.sFv);
++    for (size_t i = 0; i < o.rm.size(); ++i) traceG1Merge("point", i, o.rm[i]);
++    for (size_t i = 0; i < rho.size(); ++i) {
++      traceG1Merge("coefficient", i, rho[i]);
++      fprintf(stderr, "MERGE_CLAIM %zu %u\n", i, sv[i]);
++    }
++  }
+   return o;
+ }
+ // Adds PSC's one remaining claim, the sub-proof's last, on the sub-proof's mask entries only.
+ static void wsForkLin(HFork &F, WsMerged &o) {
+-  F.lin(pscRow(F, o.p, o.fvp));
++  const Aff row = pscRow(F, o.p, o.fvp);
++  if (F.G_ == "G1:" && getenv("FP_MIG01_MERGE_TRACE")) {
++    if (!row.e.empty()) refuse("trace-merge-array");
++    traceG1Merge("row_constant", 0, row.c);
++    std::map<u64, Ex> weights;
++    for (const auto &term : row.s) {
++      auto it = weights.emplace(term.first, eZ()).first;
++      it->second = it->second + term.second;
++    }
++    for (const auto &term : weights)
++      if (!isZ(term.second)) traceG1Merge("row_slot", term.first, term.second);
++  }
++  F.lin(row);
+ }
+ // How many slots wsForkMerge() takes (one for fv', none for the v_a).
+ static size_t wsForkSlots(int lk) {

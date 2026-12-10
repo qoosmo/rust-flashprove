@@ -358,8 +358,15 @@ pub fn run_without_embedding(
     chain: &ChainWalk,
     state: &mut LookupState,
     stack: &StackState,
+    policy: &[u8],
 ) -> Result<MergeCore, String> {
-    if state.next_slot != 1980 || stack.weights != 1870 || stack.ends.len() != 37 {
+    let lk = crate::model_weight_factors::policy_layout(policy)?.lk;
+    let claim_end = stack.first_end.checked_add(stack.ends.len() as u32)
+        .ok_or("MERGE: STACK endpoint slot overflow")?;
+    if stack.ends.len() != crate::model_stack::END_VALUES
+        || stack.weights.checked_add(crate::model_stack::WEIGHT_CLAIMS as u32) != Some(claim_end)
+        || claim_end > state.next_slot
+    {
         return Err("MERGE: initial non-embedding geometry".into());
     }
 
@@ -381,18 +388,18 @@ pub fn run_without_embedding(
 
     state.at += 1;
 
-    let claim_slots: Vec<u32> = (stack.weights..stack.weights + 32).collect();
+    let claim_slots: Vec<u32> = (stack.weights..claim_end).collect();
 
     println!(
         "FF_MERGE_NO_EMBEDDING claims={} first_claim={} last_claim={} next_slot={} next_round={}",
         claim_slots.len(),
         claim_slots[0],
-        claim_slots[31],
+        claim_end - 1,
         state.next_slot,
         state.at + 1,
     );
 
-    merge_core(proof, chain, state, claim_slots, rho, 11)
+    merge_core(proof, chain, state, claim_slots, rho, lk)
 }
 
 /// Common read-only interface for the

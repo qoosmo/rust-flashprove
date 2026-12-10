@@ -1021,15 +1021,8 @@ fn run_audit_core(
             first,
             &mut lookup.state,
             &stack,
+            &policy,
         )?;
-
-        if weight_merge.claim_slots.len() != 32
-            || weight_merge.coefficients.len() != 32
-            || weight_merge.claim_slots != (1870_u32..1902).collect::<Vec<_>>()
-            || weight_merge.beta == flashprove_field::Ext3::ZERO
-        {
-            return Err("G1 MERGE: invalid outgoing state".into());
-        }
 
         let merge_masks = lookup.state.slots.materialize(&weight_merge.row)?;
 
