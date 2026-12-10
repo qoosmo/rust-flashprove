@@ -1082,7 +1082,7 @@ fn run_audit_core(
 
         if weight_factors.claims.len() != 32
             || !weight_factors.missing.is_empty()
-            || weight_factors.gamma.len() != 59392
+            || weight_factors.gamma.len() != weight_factors.layout.rows
         {
             return Err("G1 WEIGHT: incomplete factor inventory".into());
         }
@@ -1090,6 +1090,13 @@ fn run_audit_core(
         // Recompute gamma independently from the
         // complete ordered claim list.
         let mut recomputed = vec![flashprove_field::Ext3::ZERO; weight_factors.layout.rows];
+
+        let trace = std::env::var_os("FP_MIG01_FACTORS_TRACE").is_some();
+        let emit =
+            |kind: &str, claim: usize, group: usize, index: usize, value: flashprove_field::Ext3| {
+                let [a, b, c] = value.0.map(flashprove_field::Fp::value);
+                println!("G1_FACTOR_VALUE {kind} {claim} {group} {index} {a} {b} {c}");
+            };
 
         for (i, claim) in weight_factors.claims.iter().enumerate() {
             if claim.index != i || claim.slot != merge_view.claim_slots[i] {
@@ -1102,20 +1109,52 @@ fn run_audit_core(
                 return Err("G1 WEIGHT: foreign weight unit".into());
             }
 
-            claim
+            let reduced = claim
                 .claim
                 .reduce(
                     &weight_factors.layout,
                     merge_view.rm,
                     merge_view.coefficients[i],
-                )?
-                .accumulate(&weight_factors.layout, &mut recomputed)?;
+                )?;
+            reduced.accumulate(&weight_factors.layout, &mut recomputed)?;
+
+            if trace {
+                use flashprove_iop::weight_layout::Factor;
+
+                println!("G1_FACTOR_CLAIM {i} {} {}", claim.slot, claim.claim.unit);
+                emit("ka", i, 0, 0, reduced.ka);
+                for (g, factor) in claim.claim.factors.iter().enumerate() {
+                    match factor {
+                        Factor::E { hv, pt } => {
+                            for (j, &value) in hv.iter().enumerate() {
+                                emit("hv", i, g, j, value);
+                            }
+                            for (j, &value) in pt.iter().enumerate() {
+                                emit("pt", i, g, j, value);
+                            }
+                        }
+                        Factor::A(values) => {
+                            for (j, &value) in values.iter().enumerate() {
+                                emit("av", i, g, j, value);
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         if recomputed != weight_factors.gamma {
             return Err("G1 WEIGHT: gamma recomputation mismatch".into());
         }
 
+        if trace {
+            println!("G1_FACTOR_ROWS {}", recomputed.len());
+            for (i, &value) in recomputed.iter().enumerate() {
+                if value != flashprove_field::Ext3::ZERO {
+                    emit("gamma", i, 0, 0, value);
+                }
+            }
+        }
         println!("G1_WEIGHT_GAMMA_RECOMPUTED=PASS");
 
         let lin_pending = crate::model_weight_pending::build_group(

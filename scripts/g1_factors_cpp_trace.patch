@@ -1,0 +1,32 @@
+diff --git a/verifier/src/vf_weights_layout.h b/verifier/src/vf_weights_layout.h
+index 3d8a4654..746e7232 100644
+--- a/verifier/src/vf_weights_layout.h
++++ b/verifier/src/vf_weights_layout.h
+@@ -334,5 +334,27 @@ static WsForkOut wsForkEnd(HFork &F, Tr &tr, u32 &slot, const WsLay &lay, const
+   WsForkOut o;
+   static_cast<WsMerged &>(o) = wsForkMerge(F, tr, slot, lay.lk, sv, rho);
+   for (size_t a = 0; a < cl.size(); a++) o.rec.push_back(wsRowPart(lay, cl[a], rho[a] * wsEpsT(lay, cl[a], o.rm)));
++  if (F.G_ == "G1:" && getenv("FP_MIG01_FACTORS_TRACE")) {
++    auto emit = [](const char *kind, size_t a, size_t g, size_t i, const Ex &x) {
++      fprintf(stderr, "G1_FACTOR_VALUE %s %zu %zu %zu %llu %llu %llu\n",
++              kind, a, g, i, (unsigned long long)eC(x, 0),
++              (unsigned long long)eC(x, 1), (unsigned long long)eC(x, 2));
++    };
++    vector<Ex> gamma(lay.m0, eZ());
++    for (size_t a = 0; a < cl.size(); ++a) {
++      fprintf(stderr, "G1_FACTOR_CLAIM %zu %u %u\n", a, sv[a], cl[a].ui);
++      emit("ka", a, 0, 0, o.rec[a].ka);
++      for (size_t g = 0; g < cl[a].f.size(); ++g) {
++        const WsFac &f = cl[a].f[g];
++        for (size_t i = 0; i < f.HV.size(); ++i) emit("hv", a, g, i, f.HV[i]);
++        for (size_t i = 0; i < f.pt.size(); ++i) emit("pt", a, g, i, f.pt[i]);
++        for (size_t i = 0; i < f.AV.size(); ++i) emit("av", a, g, i, f.AV[i]);
++      }
++      wsGammaAdd(gamma, lay, o.rec[a], eO());
++    }
++    fprintf(stderr, "G1_FACTOR_ROWS %zu\n", gamma.size());
++    for (size_t y = 0; y < gamma.size(); ++y)
++      if (!isZ(gamma[y])) emit("gamma", y, 0, 0, gamma[y]);
++  }
+   return o;
+ }
