@@ -1,6 +1,6 @@
 # FlashProve Rust migration handoff
 
-Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `644de0a7af1d8b93c4c93f13121dd8d9fea8d1ba`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
+Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `4291912ef485d13a57257936679f40ea5e5c1ea1`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
 
 Resume CPU prover work from `migration/mig02-merkle-generation` at `864a50bf8aa0da1907ad1873ff7deab4e413df91`. Its five targeted tests, targeted Clippy and the pinned C++ salt vector passed. The milestones cover CPU row encoding, oracle assembly and openings, and OS-generated per-leaf salts. [Leaf salts and reproduction](https://github.com/qoosmo/rust-flashprove/blob/864a50bf8aa0da1907ad1873ff7deab4e413df91/docs/migration/MIG-02-CPU-LEAF-SALTS.md)
 
@@ -16,7 +16,11 @@ Both full-size audits now reconstruct U3 projections from the 24 tables and 60,6
 
 The exact differential matched all eight physical arrays, all 4,190 mask coefficients and the target on each full-size fixture. The rank-basis comparison verified equality over 265,357,080 logical coefficient positions per profile without sampling.
 
-Both full-size audits construct all 609 ordinary A0 equations, including the lookup join and three multiplicity relations, then batch 767 claims into 13 physical terms. The lookup join includes the unused forest trees' zero-key contribution. The live REQ layout admits all 13 terms on both profiles and consumes 4,190 mask coefficients, leaving 4,001. The Rust audits exit 1 at `A0 BAT: invalid entry state` because the BAT reducer still expects small-model round 3196. The full-size BAT begins at round 3851. BAT, FOLD, the carried relation, and full-size public acceptance remain open.
+Both full-size audits construct all 609 ordinary A0 equations, including the lookup join and three multiplicity relations, then batch 767 claims into 13 physical terms. The lookup join includes the unused forest trees' zero-key contribution. The live REQ layout admits all 13 terms on both profiles and consumes 4,190 mask coefficients, leaving 4,001. Both profiles now replay BAT at round 3851 with 3,295 input relations and seven FOLD steps. The code switch starts at round 3860. Its 219 authenticated positions yield six symbols each, including three rows of the retained oracle. The next feed-forward group admits 1,316 relations and resumes at round 3862.
+
+Pinned C++ matched the BAT challenge and all 3,295 input targets, the BAT target, each FOLD round target and the final folded target, all 219 positions and 1,314 symbols, and all 1,316 destination row targets on each fixture. Full destination row coefficient parity and full-size public verification remain open.
+
+Both audits exit 1 with `G1 product reduction inventory mismatch`. The next feed-forward group still expects small-model slot, equation, round and product widths immediately after its product-forest reduction.
 
 On the parallel G0 branch, both full-size audits admitted a 17-term physical request with 4,059 mask coefficients, ran FOLD and reconstructed 3,285 code-switch symbols across 219 draws. Both stopped at `G1 CS: unexpected reference boundary` because that branch still enforced the small reference rounds 1665 and 1666. The integration branch takes the continuation from policy-shaped state.
 
@@ -46,7 +50,10 @@ for profile in full-size full-size-clipped-gap; do
   grep -F 'A0_ORDINARY_CLAIMS_CONSTRUCTED=609' "$profile-audit.log"
   grep -F 'A0_REQ_ADMISSION=PASS' "$profile-audit.log"
   grep -F 'A0_BAT_HANDOFF group=1 carrying=7 fresh=11 next_round=3851' "$profile-audit.log"
-  grep -F 'A0 BAT: invalid entry state' "$profile-audit.log"
+  grep -F 'A0_BAT_INVENTORY carried=1 old_samples=2 req=1 send_samples=6 generators=3285 total=3295' "$profile-audit.log"
+  grep -F 'GROUP2_CS_ROWS plain=2 old_samples=1 generators=1314 total=1316' "$profile-audit.log"
+  grep -F 'GROUP2_START_HANDOFF group=2 carrying=14 fresh=19 next_round=3862' "$profile-audit.log"
+  grep -F 'G1 product reduction inventory mismatch' "$profile-audit.log"
 done
 cargo test --workspace --release --offline --locked
 cargo build --release --locked --offline \
@@ -129,9 +136,31 @@ for profile in full-size full-size-clipped-gap; do
 done
 ```
 
+## A0 BAT, FOLD and carry differential
+
+Apply `scripts/a0_carry_cpp_trace.patch` to a separate pinned C++ checkout and build using the same instructions and active SDK flags as above. Set `CP_VERIFY_CARRY` to that instrumented binary.
+
+```bash
+for profile in full-size full-size-clipped-gap; do
+  p="$UPSTREAM/examples/$profile"
+  args=(-id "$(cat "$p/ID.txt")" -q)
+  if [[ $profile == full-size-clipped-gap ]]; then
+    args+=(-policy clipped-gap,25856,512,1,15,8)
+  fi
+  FP_A0_CARRY_TRACE=1 "$CP_VERIFY_CARRY" "$p/config" "$p/ivk" \
+    "$p/example.req" "$p/example.y" "$p/example.proof" "${args[@]}" \
+    > "$profile-carry-cpp.log" 2>&1
+  status=0
+  FP_MIG01_QUIET_GEOMETRY=1 FP_A0_CARRY_TRACE=1 target/release/mig01_inference_replay \
+    "$p" audit > "$profile-carry-rust.log" 2>&1 || status=$?
+  test "$status" -eq 1
+  python3 scripts/compare_a0_carry.py "$profile-carry-rust.log" "$profile-carry-cpp.log"
+done
+```
+
 ## Next implementation steps
 
-1. Generalize A0 BAT at round 3851 using the admitted layout and live relation. Follow with FOLD, code-switch openings and the carry into the second feed-forward group. Compare the carried relation against pinned C++.
+1. Generalize G1 product-forest accounting from the live policy-shaped state, then advance its leaf reduction and remaining feed-forward equations.
 2. Replay the remaining layer and attention groups, then the output head and terminal IOPP, BATT and LIN checks. Discharge every pending relation in transcript order.
 3. Validate both full-size profiles through the public authorized verifier. Expand the differential corpus and clear CI failures before closing MIG-01.
 4. Complete the shared CPU prover's field masks and tails, session randomness and draw order, then sumcheck and protocol integration. Native model commitment and native inference generation depend on that engine.
