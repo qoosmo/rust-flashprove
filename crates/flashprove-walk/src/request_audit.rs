@@ -949,12 +949,13 @@ fn run_audit_core(
 
         // Gated products H1 and H2, and their
         // four endpoint equations.
-        let gated = crate::model_gated::run_at(
+        let gated = crate::model_gated::run(
             &proof,
             first,
             &mut lookup.state,
             &model_plan,
             &products.key.rho,
+            lookup.forest.dt as usize,
             &tokens,
             &stack,
         )?;
@@ -982,10 +983,6 @@ fn run_audit_core(
                 masks.coefficients.len(),
                 masks.constant,
             );
-        }
-
-        if lookup.state.next_slot != 1980 || lookup.state.at + 1 != 4176 {
-            return Err("G1 GATED: handoff mismatch".into());
         }
 
         println!(

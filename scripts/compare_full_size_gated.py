@@ -4,7 +4,7 @@ import re
 import sys
 from pathlib import Path
 
-def instrument(root):
+def instrument(root, g1=False):
     p = Path(root) / "verifier/src/vf_layers_check.inc"
     s = p.read_text()
     anchor = '    F.section("gated product: the product layer");'
@@ -62,12 +62,23 @@ def instrument(root):
           (unsigned long long)eC(rho[i],1),(unsigned long long)eC(rho[i],2));
     }
     '''+anchor,1)
+    if g1:
+        # Limit the diagnostic to the second feed-forward group. The baseline
+        # script continues to trace G0 when no group flag is supplied.
+        s = s.replace('if (g != 0) return;', 'if (g != 1 || !getenv("FP_MIG01_GATED_TRACE")) return;')
+        marker = 'if (g == 0) {\n      for (size_t i=0;i<rho.size();i++)'
+        assert s.count(marker) == 2
+        s = s.replace(marker, marker.replace('g == 0', 'g == 1 && getenv("FP_MIG01_GATED_TRACE")'))
     p.write_text(s)
 
-def load(path, rust):
+def load(path, rust, after_g1=False):
     data={}
     prefix="GATED_RUST " if rust else "GATED_CPP "
+    active = not after_g1
     for line in Path(path).read_text().splitlines():
+        if not active:
+            active = line.startswith("G1_ROOT_TIE_HANDOFF ")
+            continue
         if line.startswith("GATED_SLOT "):
             _, name, left, right = line.split()
             key=(name+"_slots",0)
@@ -82,8 +93,8 @@ def load(path, rust):
         data[key]=val
     return data
 
-def compare(rust,cpp,mu1,mu2):
-    a,b=load(rust,True),load(cpp,False)
+def compare(rust,cpp,mu1,mu2,g1=False):
+    a,b=load(rust,True,after_g1=g1),load(cpp,False)
     for d in (a,b):
         for n,mu in [("H1",mu1),("H2",mu2)]:
             for label in ["point","rho"]:
@@ -101,6 +112,10 @@ def compare(rust,cpp,mu1,mu2):
     print(f"GATED_CPP_DIFFERENTIAL=PASS values={len(a)}")
 
 if __name__=="__main__":
-    if sys.argv[1]=="instrument": instrument(sys.argv[2])
-    elif sys.argv[1]=="compare": compare(sys.argv[2],sys.argv[3],int(sys.argv[4]),int(sys.argv[5]))
+    if sys.argv[1]=="instrument":
+        if sys.argv[3:] not in ([], ["--g1"]): raise ValueError("expected --g1 or no group flag")
+        instrument(sys.argv[2], g1=sys.argv[3:] == ["--g1"])
+    elif sys.argv[1]=="compare":
+        if sys.argv[6:] not in ([], ["--g1"]): raise ValueError("expected --g1 or no group flag")
+        compare(sys.argv[2],sys.argv[3],int(sys.argv[4]),int(sys.argv[5]),g1=sys.argv[6:] == ["--g1"])
     else: raise ValueError("mode")
