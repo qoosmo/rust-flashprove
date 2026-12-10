@@ -433,6 +433,30 @@ pub fn run(
         state.equations.len(),
     );
 
+    if model_group == 1 && std::env::var_os("FP_MIG01_G1_STACK_TRACE").is_some() {
+        use crate::model_stack::{trace_form, trace_value};
+        for (label, point) in [
+            ("pv", &pv),
+            ("norm_point", &norm.point),
+            ("tv_point", &tv.point),
+            ("tt_point", &tt.point),
+            ("tv_end", &tv.ends),
+            ("tt_end", &tt.ends),
+            ("norm_weights", &norm.product_weights),
+        ] {
+            for (j, &v) in point.iter().enumerate() {
+                trace_value(label, j as u64, v);
+            }
+        }
+        trace_value("norm_gamma", 0, norm.gamma);
+        trace_value("tv_epsilon", 0, tv.epsilon);
+        trace_value("tt_epsilon", 0, tt.epsilon);
+        trace_form("norm_row", &flashprove_iop::lookup_u3::U3Equation::new(state.equations[start_equations].clone()));
+        for (label, row) in [("tv_row", &tv.row), ("tt_row", &tt.row), ("kt_row", &kt)] {
+            trace_form(label, &flashprove_iop::lookup_u3::U3Equation::new(row.clone()));
+        }
+    }
+
     Ok(TokenState {
         pv,
         ze,

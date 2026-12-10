@@ -72,8 +72,12 @@ def instrument(rust: Path, cpp: Path):
         path.write_text(source.replace(anchor, replacement, 1))
 
 
-def compare_logs(paths):
+def compare_logs(paths, g1=False):
     rust, cpp = (Path(p).read_text() for p in paths)
+    if g1:
+        _, marker, rust = rust.partition("\nG1_ROOT_TIE_HANDOFF ")
+        if not marker:
+            raise ValueError("missing G1 boundary in Rust trace")
     rust_forms, cpp_forms = read(rust, rust_line), read(cpp, cpp_line)
     assert len(rust_forms) == len(cpp_forms) == 118
     compare(rust_forms, cpp_forms, 'form constants and nonzero term counts')
@@ -87,8 +91,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("instrument", "compare"))
     parser.add_argument("paths", nargs=2, type=Path)
+    parser.add_argument("--g1", action="store_true", help="compare the second feed-forward group")
     args = parser.parse_args()
     if args.mode == "instrument":
         instrument(*args.paths)
     else:
-        compare_logs(args.paths)
+        compare_logs(args.paths, args.g1)

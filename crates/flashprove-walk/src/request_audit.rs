@@ -883,23 +883,19 @@ fn run_audit_core(
         // Native STACK reconstruction.
         // Its pending relation is completed only after
         // the panel summand has been reconstructed.
-        let mut stack = crate::model_stack::run_at(
+        let mut stack = crate::model_stack::run_policy(
             &proof,
             first,
             &mut lookup.state,
             &partial_join,
             &tokens.kt,
+            &policy,
+            model_group,
         )?;
 
-        if lookup.state.next_slot != 1902
-            || lookup.state.at + 1 != 4133
-            || stack.ends.len() != 37
-            || stack.point.len() != 15
-        {
-            return Err("G1 STACK: inventory mismatch".into());
-        }
-
-        let layer_scales = flashprove_iop::model_access::LayerScales::parse_reference(&scales)?;
+        let layer_scales = flashprove_iop::model_access::LayerScales::parse_for_layers(
+            &scales, stack.geometry.layers,
+        )?;
 
         let panels = crate::model_panels::run_group(
             &lookup.placed,
@@ -910,7 +906,7 @@ fn run_audit_core(
             model_group,
         )?;
 
-        if panels.panels.len() != 18 || panels.w_d != 12 || panels.summand != panels.a * panels.b {
+        if panels.panels.len() != 18 || panels.summand != panels.a * panels.b {
             return Err("G1 STACK: panel inventory mismatch".into());
         }
 

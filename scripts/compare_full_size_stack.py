@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare the first layer's STACK state and affine forms with pinned C++."""
+"""Compare STACK state and affine forms with pinned C++."""
 from pathlib import Path
 import sys
 
@@ -43,10 +43,14 @@ def instrument(root):
     }
 ''',1))
 
-def load(path):
+def load(path, after_g1=False):
     data={}
+    active = not after_g1
     with open(path) as f:
         for line in f:
+            if not active:
+                active = line.startswith("G1_ROOT_TIE_HANDOFF ")
+                continue
             if not line.startswith('STACK_ORACLE '): continue
             _,name,index,*vals=line.split()
             assert len(vals)==3
@@ -55,8 +59,8 @@ def load(path):
             data[key]=tuple(map(int,vals))
     return data
 
-def compare(rust,cpp,bits):
-    a,b=load(rust),load(cpp)
+def compare(rust,cpp,bits,g1=False):
+    a,b=load(rust, after_g1=g1),load(cpp)
     for d in (a,b):
         for label in ['target','epsilon','batching','running','As','Bs','row_constant','Alin_constant','Blin_constant']:
             assert (label,0) in d,label
@@ -64,13 +68,39 @@ def compare(rust,cpp,bits):
         assert {i for n,i in d if n=='end'}==set(range(37))
         for name in ['row_array','row_slot','Alin_array','Alin_slot','Blin_array','Blin_slot']:
             assert any(k[0]==name for k in d),name
+    token_points = {}
+    token_rows = ()
+    if g1:
+        token_points = {"pv": 10, "norm_point": 26, "norm_weights": 56,
+                        "tv_point": 10, "tt_point": 10, "tv_end": 32, "tt_end": 266}
+        token_rows = ("norm_row", "tv_row", "tt_row", "kt_row")
+        for data in (a, b):
+            for name, count in token_points.items():
+                assert {j for n, j in data if n == name} == set(range(count)), name
+            for name in ("norm_gamma", "tv_epsilon", "tt_epsilon"):
+                assert (name, 0) in data, name
+            for name in token_rows:
+                assert (name + "_constant", 0) in data, name
+                assert any(n == name + "_slot" for n, _ in data), name
     diff=[k for k in a.keys()|b.keys() if a.get(k)!=b.get(k)]
     if diff:
         for k in sorted(diff)[:15]: print(f'STACK_DIFFERENCE {k} Rust={a.get(k)} C++={b.get(k)}')
         raise ValueError(f'STACK coefficient comparison failed: {len(diff)} differences')
     for name in sorted({n for n,_ in a}): print(f'STACK_COMPARE {name}={sum(n==name for n,_ in a)}')
-    print(f'STACK_CPP_DIFFERENTIAL=PASS values={len(a)} bits={bits} ends=37')
+    if g1:
+        token_count = sum(
+            label in token_points
+            or label in ("norm_gamma", "tv_epsilon", "tt_epsilon")
+            or label.startswith(tuple(row + "_" for row in token_rows))
+            for label, _ in a
+        )
+        print(f"G1_TOKEN_CPP_DIFFERENTIAL=PASS values={token_count}")
+    else:
+        token_count = 0
+    print(f'STACK_CPP_DIFFERENTIAL=PASS values={len(a) - token_count} bits={bits} ends=37')
 
 if sys.argv[1]=='instrument': instrument(sys.argv[2])
-elif sys.argv[1]=='compare': compare(sys.argv[2],sys.argv[3],int(sys.argv[4]))
+elif sys.argv[1]=='compare':
+    if sys.argv[5:] not in ([], ['--g1']): raise ValueError('expected --g1 or no group flag')
+    compare(sys.argv[2],sys.argv[3],int(sys.argv[4]),g1=sys.argv[5:] == ['--g1'])
 else: raise ValueError('mode')

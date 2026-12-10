@@ -47,6 +47,7 @@ pub fn run_group(
     let mut out = U3Equation::new(Affine::default());
     let mut names = BTreeSet::new();
     let mut instances = 0;
+    let trace = group == 1 && std::env::var_os("FP_MIG01_G1_STACK_TRACE").is_some();
     let skipped = 0;
 
     let block = plan.s2 as usize;
@@ -103,6 +104,11 @@ pub fn run_group(
                     a.hidden.constant
                 );
 
+                if trace {
+                    for (index, coefficient) in &a.entries {
+                        println!("LINE_RUST_COEF {q} {} {lam} {index} {coefficient:?}", seg.name);
+                    }
+                }
                 out.add_scaled(&a, E::ZERO - local.factor * wl);
 
                 instances += 1;
