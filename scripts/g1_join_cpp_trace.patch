@@ -1,0 +1,65 @@
+diff --git a/verifier/src/vf_layers_check.inc b/verifier/src/vf_layers_check.inc
+index 317e5398..44450ab9 100644
+--- a/verifier/src/vf_layers_check.inc
++++ b/verifier/src/vf_layers_check.inc
+@@ -544,6 +544,14 @@ auto runForkHidG2 = [&](u64 g) {
+   // T keys into its tree's count, which forestPaddingLaid() compares with fo.pub. Marks and
+   // CallD::used both come from s.pos, not from inside LINE(): a slip in a form is not seen.
+   vector<u64> laid(fo.NT, 0);
++  const bool traceJoin = g == 1 && getenv("FP_MIG01_G1_JOIN_TRACE");
++  size_t traceSegment = 0;
++  Ex traceConstant = eZ();
++  auto traceJoinValue = [](const char *name, u64 index, const Ex &value) {
++    fprintf(stderr, "G1_JOIN_CPP %s %llu %llu %llu %llu\n", name,
++            (unsigned long long)index, (unsigned long long)eC(value,0),
++            (unsigned long long)eC(value,1), (unsigned long long)eC(value,2));
++  };
+   auto joinPart = [&](CallD &c, size_t q) {
+     const vector<Ex> el = eqTab(zl(c), ll), e = eqTab(zj(c), c.lJ);
+     vector<char> weighed(Lam * c.J, 0);
+@@ -562,7 +570,23 @@ auto runForkHidG2 = [&](u64 g) {
+         if (!weighed[lam * c.J + j]) s = s + e[j], laid.at((u64)fo.first[q] + ((lam * c.J + j) >> (fo.dT - lt))) += T;
+       padW = padW + el[lam] * s;
+     }
+-    return affC(fo.alpha - eS(fo.theta, (u64)q) - eS(padW, c.c.tauAt(c.c.t0))) + lines;
++    const Ex publicPart = fo.alpha - eS(fo.theta, (u64)q) - eS(padW, c.c.tauAt(c.c.t0));
++    if (traceJoin) {
++      traceJoinValue("pad", q, padW);
++      traceConstant = traceConstant + fo.e[q] * publicPart;
++      for (const auto &seg : c.segs) {
++        fprintf(stderr, "G1_JOIN_CPP_SEG %zu %zu %s %u\n", traceSegment, q, seg.name.c_str(), (unsigned)seg.moe);
++        for (size_t i = 0; i < seg.pos.size(); ++i) {
++          const u64 col = seg.pos[i];
++          const Ex value = e.at(col);
++          fprintf(stderr, "G1_JOIN_CPP_COL %zu %zu %llu %llu %llu %llu\n", traceSegment, i,
++                  (unsigned long long)col, (unsigned long long)eC(value,0),
++                  (unsigned long long)eC(value,1), (unsigned long long)eC(value,2));
++        }
++        ++traceSegment;
++      }
++    }
++    return affC(publicPart) + lines;
+   };
+   // om[0] = 1 for the join; om[1], a challenge, for KT, only if [ListT] = 1: tscCalls is not empty.
+   const size_t NFC = 1 + (hasT ? 1 : 0);
+@@ -756,7 +780,19 @@ auto runForkHidG2 = [&](u64 g) {
+     {
+       // The trees that hold only padding, as in forestJoin() (vf_lookup_argument.h).
+       const vector<Ex> ey = eqTab(fo.zy.data(), fo.rK);
+-      for (int t = fo.NT; t < (1 << fo.rK); t++) cstart.c = cstart.c + ey[t] * (fo.alpha - fo.padKey(0));
++      for (int t = fo.NT; t < (1 << fo.rK); t++) {
++        const Ex paddingOnly = ey[t] * (fo.alpha - fo.padKey(0));
++        cstart.c = cstart.c + paddingOnly;
++        if (traceJoin) traceConstant = traceConstant + paddingOnly;
++      }
++    }
++    if (traceJoin) {
++      traceJoinValue("constant", 0, traceConstant);
++      const Aff start = affC(traceConstant) - fo.Cend;
++      traceJoinValue("start", 0, start.c);
++      for (const auto &entry : start.s) traceJoinValue("slot", entry.first, entry.second);
++      for (size_t t = 0; t < laid.size(); ++t)
++        fprintf(stderr, "G1_JOIN_CPP_TREE %zu %llu\n", t, (unsigned long long)laid[t]);
+     }
+     if (hasT) cstart = cstart - affSlot(tT.sCl);
+     cstart = cstart - fo.Cend;

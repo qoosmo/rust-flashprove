@@ -676,7 +676,7 @@ pub fn run(
     );
 
     let partial =
-        crate::lookup_padding_join::run(&forest, &placed, &join, theta, alpha, &key.claim)?;
+        crate::lookup_padding_join::run(&forest, &placed, &join, theta, alpha, &key.claim, false)?;
 
     let partial_masks = state.slots.materialize(&partial.start)?;
 

@@ -30,10 +30,16 @@ pub fn run(
     theta: E,
     alpha: E,
     terminal: &Affine,
+    trace_g1: bool,
 ) -> Result<PublicJoin, String> {
     if placed.len() != join.calls.len() {
         return Err("PAD JOIN: call count".into());
     }
+
+    let emit = |kind: &str, index: usize, value: E| {
+        let [a, b, c] = value.0.map(|limb| limb.value());
+        println!("G1_JOIN_RUST {kind} {index} {a} {b} {c}");
+    };
 
     let mut constant = join.public_prefix(theta, alpha, forest.pad_key(0, theta)?);
 
@@ -100,6 +106,15 @@ pub fn run(
                 sum
             );
 
+            if trace_g1 {
+                let index = segments.len();
+                println!("G1_JOIN_RUST_SEG {index} {q} {} {}", seg.name, u8::from(seg.moe));
+                for (i, (&column, weight)) in seg.positions.iter().zip(&weights).enumerate() {
+                    let [a, b, c] = weight.0.map(|limb| limb.value());
+                    println!("G1_JOIN_RUST_COL {index} {i} {column} {a} {b} {c}");
+                }
+            }
+
             segments.push(WeightedSegment {
                 call: q,
                 name: seg.name.clone(),
@@ -149,6 +164,9 @@ pub fn run(
         let padding_key = E::from_base(c.spec.padding_key);
 
         constant -= local.factor * padding_key * pad;
+        if trace_g1 {
+            emit("pad", q, pad);
+        }
 
         println!(
             "LKP_JOIN_PADDING call={} weight={:?} active={:?}",
@@ -171,6 +189,17 @@ pub fn run(
     let mut start = Affine::constant(constant);
 
     start.add_scaled(terminal, E::ZERO - E::ONE);
+
+    if trace_g1 {
+        emit("constant", 0, constant);
+        emit("start", 0, start.constant);
+        for (&slot, &coefficient) in &start.slots {
+            emit("slot", slot as usize, coefficient);
+        }
+        for (tree, count) in laid.iter().enumerate() {
+            println!("G1_JOIN_RUST_TREE {tree} {count}");
+        }
+    }
 
     println!("LKP_JOIN_PUBLIC_CONSTANT={constant:?}");
 

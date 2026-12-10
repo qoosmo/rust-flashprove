@@ -787,8 +787,8 @@ fn run_audit_core(
         let join = flashprove_iop::lookup_join::JoinGeometry::new(
             &lookup.forest,
             &products.key.rho,
-            2,
-            6,
+            crate::native_model_smallness::policy_number(&policy, "ll")?,
+            crate::native_model_smallness::policy_number(&policy, "lt")?,
         )?;
 
         if join.calls.len() != 8 {
@@ -802,6 +802,7 @@ fn run_audit_core(
             lookup.theta,
             lookup.alpha,
             &products.key.claim,
+            std::env::var_os("FP_MIG01_G1_JOIN_TRACE").is_some(),
         )?;
 
         if partial.segments.len() != 34 {
