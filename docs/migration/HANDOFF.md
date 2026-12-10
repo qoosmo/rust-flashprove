@@ -1,6 +1,6 @@
 # FlashProve Rust migration handoff
 
-Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `7ecd09405665133f4b12df4949a3365076c7a5a1`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
+Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `d37bb845fc83095088da9db2e648d9afcdb66b49`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
 
 Resume CPU prover work from `migration/mig02-merkle-generation` at `864a50bf8aa0da1907ad1873ff7deab4e413df91`. Its five targeted tests, targeted Clippy and the pinned C++ salt vector passed. The milestones cover CPU row encoding, oracle assembly and openings, and OS-generated per-leaf salts. [Leaf salts and reproduction](https://github.com/qoosmo/rust-flashprove/blob/864a50bf8aa0da1907ad1873ff7deab4e413df91/docs/migration/MIG-02-CPU-LEAF-SALTS.md)
 
@@ -26,7 +26,9 @@ On each profile, pinned C++ matched 102 point coordinates, 84 affine constants, 
 
 Both full-size audits now run G1 STACK using the policy's 23-bit domain. They reconstruct 18 panels, 37 endpoints, and both panel endpoint forms. On each fixture, pinned C++ matched 118 LINE constants and term counts, 144,156 LINE coefficients, 614 token records, and 333,311 STACK records. The STACK comparison includes the sumcheck row and both panel endpoint forms.
 
-Both audits exit 1 with `GATED: initial state mismatch`. The next entry point still expects the small-model cursor and slot. Full-size G1 reaches GATED at round 4995 and slot 2546. Full-size public verification remains open.
+Both full-size profiles now enter G1 GATED at round 4995 with policy-derived geometry and the live forest width. Pinned C++ matched 5,343 records per profile across the 26-variable H1 and 24-variable H2 products, including input and output points, terminal slots, both product rows and all four endpoint affine forms. The continuation reaches slot 2656 and round 5054.
+
+Both Rust audits then reconstruct 439 G1 SEMANTICS equations and exit 1 with `G1 SEMANTICS: equation inventory`. The audit still expects 191 equations from the small-model ledger. G1 SEMANTICS coefficient parity and full-size public verification remain open.
 
 On the parallel G0 branch, both full-size audits admitted a 17-term physical request with 4,059 mask coefficients, ran FOLD and reconstructed 3,285 code-switch symbols across 219 draws. Both stopped at `G1 CS: unexpected reference boundary` because that branch still enforced the small reference rounds 1665 and 1666. The integration branch takes the continuation from policy-shaped state.
 
@@ -64,7 +66,8 @@ for profile in full-size full-size-clipped-gap; do
   grep -F 'G1_MODEL_JOIN_INVENTORY calls=8 segments=34 model_terms=124654 array_terms=124654 mask_terms=2 next_round=4908' "$profile-audit.log"
   grep -F 'G1_TOKEN_HANDOFF group=2 slots=2460 equations=83 next_round=4968' "$profile-audit.log"
   grep -F 'G1_STACK_INVENTORY panels=18 ends=37 weights=32 array_terms=124654 mask_terms=74 next_slot=2546 next_round=4995' "$profile-audit.log"
-  grep -F 'GATED: initial state mismatch' "$profile-audit.log"
+  grep -F 'G1_GATED_HANDOFF group=2 slots=2656 equations=83 gated_rows=6 next_round=5054' "$profile-audit.log"
+  grep -F 'G1 SEMANTICS: equation inventory' "$profile-audit.log"
 done
 cargo test --workspace --release --offline --locked
 cargo build --release --locked --offline \
@@ -237,9 +240,32 @@ for profile in full-size full-size-clipped-gap; do
 done
 ```
 
+## G1 gated-product differential
+
+In a separate checkout of pinned C++, run `python3 scripts/compare_full_size_gated.py instrument "$TRACE_UPSTREAM" --g1` from this Rust checkout. Build that C++ checkout as above and set `CP_VERIFY_G1_GATED` to the resulting binary.
+
+```bash
+for profile in full-size full-size-clipped-gap; do
+  p="$UPSTREAM/examples/$profile"
+  args=(-id "$(cat "$p/ID.txt")" -q)
+  if [[ $profile == full-size-clipped-gap ]]; then
+    args+=(-policy clipped-gap,25856,512,1,15,8)
+  fi
+  FP_MIG01_GATED_TRACE=1 "$CP_VERIFY_G1_GATED" "$p/config" "$p/ivk" \
+    "$p/example.req" "$p/example.y" "$p/example.proof" "${args[@]}" \
+    > "$profile-g1-gated-cpp.log" 2>&1
+  status=0
+  FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_GATED_TRACE=1 target/release/mig01_inference_replay \
+    "$p" audit > "$profile-g1-gated-rust.log" 2>&1 || status=$?
+  test "$status" -eq 1
+  python3 scripts/compare_full_size_gated.py compare \
+    "$profile-g1-gated-rust.log" "$profile-g1-gated-cpp.log" 26 24 --g1
+done
+```
+
 ## Next implementation steps
 
-1. Enter G1 GATED with policy-derived geometry and live accounting at round 4995. Compare the gated products and their endpoint forms against pinned C++.
+1. Derive the G1 SEMANTICS inventory from the live policy and ledger. Compare all 439 forms against pinned C++ before advancing the G1 weight merge.
 2. Replay the remaining layer and attention groups, then the output head and terminal IOPP, BATT and LIN checks. Discharge every pending relation in transcript order.
 3. Validate both full-size profiles through the public authorized verifier. Expand the differential corpus and clear CI failures before closing MIG-01.
 4. Complete the shared CPU prover's field masks and tails, session randomness and draw order, then sumcheck and protocol integration. Native model commitment and native inference generation depend on that engine.
