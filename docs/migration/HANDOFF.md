@@ -1,6 +1,6 @@
 # FlashProve Rust migration handoff
 
-Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `780abbd8d3ffe6c88cd08bc9fdbe644d0eeb9faf`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
+Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `858008d769d8ed823fbf09f22b2bc2ba4a4b300b`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
 
 Resume CPU prover work from `migration/mig02-merkle-generation` at `864a50bf8aa0da1907ad1873ff7deab4e413df91`. Its five targeted tests, targeted Clippy and the pinned C++ salt vector passed. The milestones cover CPU row encoding, oracle assembly and openings, and OS-generated per-leaf salts. [Leaf salts and reproduction](https://github.com/qoosmo/rust-flashprove/blob/864a50bf8aa0da1907ad1873ff7deab4e413df91/docs/migration/MIG-02-CPU-LEAF-SALTS.md)
 
@@ -12,7 +12,9 @@ The maxima replay now reconstructs the attainment SC3, selected-key SCD and inde
 
 From round 3134, both profiles replay the digit forest with 26 key levels and 11 table levels. This adds 69 equations and 1,306 slots, then constructs the four ZZ/BZ bindings. The settlement plan contains 767 claims, including five matrix ties and 80 functional reads. Both profiles reach slot 4190 and next round 3850. The total claim count, slot count and matrix count match the first attention group from both pinned C++ runs.
 
-Both audits exit 1 with `A0 U3: reference table inventory`. The U3 projection step still checks the small profile's 34,152 entries, and its plane, short and long projections still use small geometry. This checkpoint reconstructs the digit equations, bindings and settlement inventory. Physical U3 binding, the remaining endpoint equations and public full-size verification remain open.
+Both full-size audits now reconstruct U3 projections from the 24 tables and 60,640 allocated entries. On each profile, all 16 record-plane rows and their 11,520 nonzero U3 coefficients match pinned C++ at the same hidden slot and scalar index. The audits also exercised 5,600 byte projections and 1,120 feature-block projections on each profile.
+
+Both audits exit 1 with `A0 END: initial inventory` after the final batching challenge and before endpoint binding. The endpoint code still expects 3,076 slots, 138 equations, eight pairs and 1,191 claims from the small profile. The full-size state has 4,190 slots, 148 equations, 20 pairs and 767 claims. Endpoint binding, physical settlement and full-size public acceptance remain open.
 
 On the parallel G0 branch, both full-size audits admitted a 17-term physical request with 4,059 mask coefficients, ran FOLD and reconstructed 3,285 code-switch symbols across 219 draws. Both stopped at `G1 CS: unexpected reference boundary` because that branch still enforced the small reference rounds 1665 and 1666. The integration branch takes the continuation from policy-shaped state.
 
@@ -38,7 +40,8 @@ for profile in full-size full-size-clipped-gap; do
   grep -F 'A0_SMALL_HANDOFF entries=60640 reads=80 slots=2884 next_round=3134' "$profile-audit.log"
   grep -F 'A0_DIGIT_STATE key_bits=26 leaf_bits=16 slots=4190 equations=148 next_round=3850' "$profile-audit.log"
   grep -F 'A0_SETTLEMENT_STATE claims=767 ties=5 reads=80' "$profile-audit.log"
-  grep -F 'A0 U3: reference table inventory' "$profile-audit.log"
+  grep -F 'A0_U3_KERNEL tables=24 entries=60640 plane_rows=16 short_checks=5600 long_checks=1120' "$profile-audit.log"
+  grep -F 'A0 END: initial inventory' "$profile-audit.log"
 done
 cargo test --workspace --release --offline --locked
 cargo build --release --locked --offline \
@@ -96,9 +99,11 @@ The exact and clipped-gap traces have SHA-256 digests `5f3995ee7320f7eb2e6fbf911
 
 For the digit and settlement count comparison, instrument the pinned C++ `vf_attention_check.h` after the `internal-a-claim-count` check. Print `nMsg`, `nLin` and `seam.tl.mats.size()`, then build and run both profiles as above. The first attention group must report `4190 767 5`; compare those numbers to the Rust `A0_DIGIT_STATE` and `A0_SETTLEMENT_STATE` lines.
 
+For the U3 differential, rerun the Rust audit with `FP_MIG01_A0_U3_TRACE=1`. Instrument the pinned C++ `linPlanes` closure in `vf_attention_check.h` just before `F.lin(f)`. For the first 16 rows, emit the slot `pc.s0 + x` and each U3 term with scalar index `t.row * F.trees[iU3].K + t.idx` and the three canonical coefficient limbs. Build and run both profiles with the C++ commands above. Compare `(slot, index, coefficient)` to the Rust `A0_U3_TRACE` records after combining repeated terms in Goldilocks and removing zero coefficients. Each profile must match 16 distinct slots and 11,520 nonzero terms.
+
 ## Next implementation steps
 
-1. Generalize A0 U3 plane, byte and feature-block projections using the policy and live 60,640-entry allocation. Bind the remaining endpoints and settle the physical equation. Compare full-size carried equations and opening bindings against pinned C++.
+1. Derive A0 endpoint ordering from the live claim plan and policy. Generalize key/value-head aggregation, tensor offsets and endpoint weights, then settle the physical equation. Compare full-size carried equations and opening bindings against pinned C++.
 2. Replay the remaining layer and attention groups, then the output head and terminal IOPP, BATT and LIN checks. Discharge every pending relation in transcript order.
 3. Validate both full-size profiles through the public authorized verifier. Expand the differential corpus and clear CI failures before closing MIG-01.
 4. Complete the shared CPU prover's field masks and tails, session randomness and draw order, then sumcheck and protocol integration. Native model commitment and native inference generation depend on that engine.
