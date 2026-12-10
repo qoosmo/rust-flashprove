@@ -1,6 +1,6 @@
 # FlashProve Rust migration handoff
 
-Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `b3cab9192bb1f384238ee6046331fbd2b05c0866`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
+Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `0ea71c738cdbbf75d6deef5b85bcca6c4cb8b4f0`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
 
 Resume CPU prover work from `migration/mig02-merkle-generation` at `864a50bf8aa0da1907ad1873ff7deab4e413df91`. Its five targeted tests, targeted Clippy and the pinned C++ salt vector passed. The milestones cover CPU row encoding, oracle assembly and openings, and OS-generated per-leaf salts. [Leaf salts and reproduction](https://github.com/qoosmo/rust-flashprove/blob/864a50bf8aa0da1907ad1873ff7deab4e413df91/docs/migration/MIG-02-CPU-LEAF-SALTS.md)
 
@@ -30,7 +30,9 @@ Both full-size profiles now enter G1 GATED at round 4995 with policy-derived geo
 
 G1 SEMANTICS now uses the shared ledger inventory and derives the expert-dependent token read count from the policy-backed tensor plan. With 128 experts the two fixtures produce 439 equations, including 266 token reads. Pinned C++ matched 6,235 records per fixture across all 439 affine constants, 486 hidden-slot coefficients and 5,310 U3 coefficients.
 
-Both audits exit 1 at `MERGE: initial non-embedding geometry`. G1 reaches its weight merge at round 5054 and slot 2656. The merge still expects small-model slot 1980 and first weight slot 1870. Full-size public verification remains open.
+G1 non-embedding weight merge starts at round 5054. It derives the 32 claim slots `2514..2546` from the live STACK state and the 18-coordinate point from the policy layout. Pinned C++ matched all 156 records per fixture, including the claim slots, point, batching coefficients, outgoing claim and 70 affine coefficients. Both fixtures reach round 5076 with outgoing slot 2694 and next slot 2695.
+
+Both audits exit 1 at `G1 WEIGHT: incomplete factor inventory`. The downstream check requires 59,392 gamma rows, while the full-size policy has 3,076,096. Full-size public verification remains open. This checkpoint's release workspace passed 815 tests with zero failures and five ignored. The workspace format check found existing formatting differences. Strict Clippy stops on existing empty lines after doc comments in `flashprove-iop/src/relation.rs` at lines 539 and 857.
 
 On the parallel G0 branch, both full-size audits admitted a 17-term physical request with 4,059 mask coefficients, ran FOLD and reconstructed 3,285 code-switch symbols across 219 draws. Both stopped at `G1 CS: unexpected reference boundary` because that branch still enforced the small reference rounds 1665 and 1666. The integration branch takes the continuation from policy-shaped state.
 
@@ -70,7 +72,8 @@ for profile in full-size full-size-clipped-gap; do
   grep -F 'G1_STACK_INVENTORY panels=18 ends=37 weights=32 array_terms=124654 mask_terms=74 next_slot=2546 next_round=4995' "$profile-audit.log"
   grep -F 'G1_GATED_HANDOFF group=2 slots=2656 equations=83 gated_rows=6 next_round=5054' "$profile-audit.log"
   grep -F 'G1_SEMANTICS_HANDOFF equations=439 slots=2656 next_round=5054' "$profile-audit.log"
-  grep -F 'MERGE: initial non-embedding geometry' "$profile-audit.log"
+  grep -F 'G1_WEIGHT_MERGE_HANDOFF claims=32 lk=18 outgoing_slot=2694 local_masks=70 next_slot=2695 next_round=5076' "$profile-audit.log"
+  grep -F 'G1 WEIGHT: incomplete factor inventory' "$profile-audit.log"
 done
 cargo test --workspace --release --offline --locked
 cargo build --release --locked --offline \
@@ -289,9 +292,38 @@ for profile in full-size full-size-clipped-gap; do
 done
 ```
 
+## G1 non-embedding weight merge differential
+
+Apply the diagnostic patch in a separate checkout at the pinned upstream revision, then build that checkout as above. Set `CP_VERIFY_G1_MERGE` to the resulting verifier binary.
+
+```bash
+git -C "$TRACE_UPSTREAM" apply "$PWD/scripts/g1_merge_cpp_trace.patch"
+cargo build -p flashprove-walk --bin mig01_inference_replay --release --offline --locked
+for profile in full-size full-size-clipped-gap; do
+  p="$UPSTREAM/examples/$profile"
+  args=(-id "$(cat "$p/ID.txt")" -q)
+  if [[ $profile == full-size-clipped-gap ]]; then
+    args+=(-policy clipped-gap,25856,512,1,15,8)
+  fi
+  FP_MIG01_MERGE_TRACE=1 "$CP_VERIFY_G1_MERGE" "$p/config" "$p/ivk" \
+    "$p/example.req" "$p/example.y" "$p/example.proof" "${args[@]}" \
+    > "$profile-g1-merge-cpp.log" 2>&1
+  status=0
+  FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_MERGE_TRACE=1 target/release/mig01_inference_replay \
+    "$p" audit > "$profile-g1-merge-rust.log" 2>&1 || status=$?
+  test "$status" -eq 1
+  grep -F 'G1 WEIGHT: incomplete factor inventory' "$profile-g1-merge-rust.log"
+  python3 scripts/compare_g1_weight_merge.py \
+    "$profile-g1-merge-rust.log" "$profile-g1-merge-cpp.log"
+done
+cargo test --workspace --release --offline --locked
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --release --offline --locked -- -D warnings
+```
+
 ## Next implementation steps
 
-1. Enter the G1 weight merge at round 5054 using the live STACK claim span and policy weight geometry. Compare the merge against pinned C++.
+1. Derive the G1 factor inventory and gamma row count from the full-size policy. Compare the complete ordered factors and gamma against pinned C++ on both fixtures before proceeding with G1 settlement.
 2. Replay the remaining layer and attention groups, then the output head and terminal IOPP, BATT and LIN checks. Discharge every pending relation in transcript order.
 3. Validate both full-size profiles through the public authorized verifier. Expand the differential corpus and clear CI failures before closing MIG-01.
 4. Complete the shared CPU prover's field masks and tails, session randomness and draw order, then sumcheck and protocol integration. Native model commitment and native inference generation depend on that engine.
