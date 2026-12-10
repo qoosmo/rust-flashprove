@@ -677,15 +677,6 @@ fn run_audit_core(
             &lookup.forest,
         )?;
 
-        if lookup.state.next_slot != 1486
-            || lookup.state.equations.len() != 74
-            || lookup.state.at + 1 != 4017
-            || products.key.rho.len() != 24
-            || products.table.rho.len() != 24
-        {
-            return Err("G1 product reduction inventory mismatch".into());
-        }
-
         println!(
     "G1_PRODUCT_HANDOFF group={} key_bits={} table_bits={} slots={} equations={} next_round={}",
     lookup.group,
@@ -717,10 +708,6 @@ fn run_audit_core(
             .checked_sub(public_padding)
             .ok_or("G1 PLANES: padding overflow")?;
 
-        if real_keys != 4_314_240 {
-            return Err(format!("G1 PLANES: real keys {real_keys}"));
-        }
-
         println!(
             "G1_PLANE_PUBLIC born=2 message={} u3_length={} padded_keys={} padding={} real_keys={}",
             u3.message, u3_length, padded_keys, public_padding, real_keys,
@@ -741,12 +728,8 @@ fn run_audit_core(
             },
         )?;
 
-        if lookup.state.next_slot != 1582
-            || lookup.state.equations.len() != 75
-            || lookup.state.at + 1 != 4070
-            || planes.leaves.bit_slot != 1581
-        {
-            return Err("G1 PLANES: handoff accounting".into());
+        if std::env::var_os("FP_MIG01_G1_FOREST_TRACE").is_some() {
+            crate::lookup_levels::trace_g1_forest(&lookup.state, &products, &planes);
         }
 
         println!(

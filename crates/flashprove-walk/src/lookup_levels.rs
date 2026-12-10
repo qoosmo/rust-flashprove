@@ -542,6 +542,46 @@ pub fn reduce_planes(
     })
 }
 
+/// Diagnostic records for exact comparison with the pinned G1 forest.
+pub(crate) fn trace_g1_forest(
+    state: &LookupState,
+    products: &ProductReduction,
+    planes: &PlaneReduction,
+) {
+    let emit = |kind: &str, row: usize, index: u64, value: E| {
+        let [a, b, c] = value.0.map(|limb| limb.value());
+        println!("G1_FOREST_RUST {kind} {row} {index} {a} {b} {c}");
+    };
+    let affine = |row: usize, form: &Affine| {
+        emit("constant", row, 0, form.constant);
+        for (&index, &value) in &form.slots {
+            emit("slot", row, index.into(), value);
+        }
+    };
+    for (row, point) in [
+        &products.key.rho,
+        &products.table.rho,
+        &planes.leaves.pending_leaf.point,
+        &planes.leaves.bit_point,
+    ].into_iter().enumerate() {
+        for (index, &value) in point.iter().enumerate() {
+            emit("point", row, index as u64, value);
+        }
+    }
+    for (row, form) in state.equations.iter().enumerate() {
+        affine(row, form);
+    }
+    for (offset, form) in [&planes.claims.leaves, &planes.claims.bits, &planes.claims.count]
+        .into_iter().enumerate()
+    {
+        let row = state.equations.len() + offset;
+        affine(row, &form.hidden);
+        for (&index, &value) in &form.entries {
+            emit("u3", row, index, value);
+        }
+    }
+}
+
 pub fn run(
     proof: &[u8],
     chain: &ChainWalk,
