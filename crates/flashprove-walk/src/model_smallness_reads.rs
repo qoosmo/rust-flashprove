@@ -70,7 +70,8 @@ pub fn long_point(feature: &[E], token: &[E]) -> Result<Vec<E>, String> {
 }
 
 pub struct Points<'a> {
-    pub key: &'a [E],
+    /// Coordinates within a lookup tree, excluding the tree selector.
+    pub tree_key: &'a [E],
     pub tokens: &'a TokenState,
     pub gated: &'a GatedState,
     pub bits0: &'a [E],
@@ -100,10 +101,9 @@ fn family(name: &str) -> Result<(usize, usize), String> {
     }
 }
 
-fn coefficients(name: &str, p: &Points<'_>, dt: usize, ls: usize, lt: usize) -> Result<Vec<E>, String> {
+fn coefficients(name: &str, p: &Points<'_>, ls: usize, lt: usize) -> Result<Vec<E>, String> {
     let la = ls + lt;
-    let start = dt.checked_sub(la).ok_or("MODEL_READS: forest point width")?;
-    let z = p.key.get(start..dt).ok_or("MODEL_READS: forest point shape")?;
+    let z = last(p.tree_key, la)?;
 
     match name {
         "b-bits-0" => Ok(p.bits0.to_vec()),
@@ -205,8 +205,12 @@ pub fn inventory(
 
     let lt = points.tokens.tt.point.len();
     let ls = model.s2.trailing_zeros() as usize;
-    let dt = match (ls, lt) { (2,6) => 20, (6,10) => 24, _ => return Err("MODEL_READS: unsupported context".into()) };
-    if points.key.len() < dt || !model.s2.is_power_of_two() { return Err("MODEL_READS: key geometry".into()); }
+    if !matches!((ls, lt), (2, 6) | (6, 10))
+        || points.tree_key.len() < ls + lt
+        || !model.s2.is_power_of_two()
+    {
+        return Err("MODEL_READS: key geometry".into());
+    }
 
     if model.order.len() != expected_families
         || small.matrices.len() != 9
@@ -230,7 +234,7 @@ pub fn inventory(
             return Err("MODEL_READS: table allocation gap".into());
         }
 
-        let phi = coefficients(name, points, dt, ls, lt)?;
+        let phi = coefficients(name, points, ls, lt)?;
 
         let before = functions.len();
 
@@ -373,6 +377,53 @@ pub fn run(
     );
 
     Ok(reads)
+}
+
+pub(crate) fn trace_g1(small: &SmallnessState, claims: &SmallnessClaims, reads: &Reads) {
+    let emit = |kind: &str, values: &[E]| {
+        for &value in values {
+            let [a, b, c] = value.0.map(flashprove_field::Fp::value);
+            println!("G1_READ_VALUE {kind} {a} {b} {c}");
+        }
+    };
+    let plane_width = small.plan.matrix_rows;
+    emit("combination", &reads.combination_weights);
+    for tie in &claims.ties {
+        println!(
+            "G1_READ_TIE {} {} {} {} {} {} {}",
+            tie.matrix,
+            tie.first_exponent,
+            tie.zz_first,
+            plane_width + tie.zz_first,
+            tie.low_weights.len(),
+            tie.symbol_rows.len(),
+            tie.symbol_columns.len(),
+        );
+        emit("constant", &[tie.constant]);
+        emit("low", &tie.low_weights);
+        emit("high", &tie.high_weights);
+        emit("symbol_row", &tie.symbol_rows);
+        emit("symbol_col", &tie.symbol_columns);
+    }
+    for (i, read) in reads.rows.iter().enumerate() {
+        println!(
+            "G1_READ_ROW {i} {} {} {} {} {} {} {}",
+            read.matrix,
+            read.segment,
+            read.exponent,
+            read.zz_first,
+            plane_width + read.zz_first,
+            read.zz_low.len(),
+            read.u3_indices.len(),
+        );
+        emit("constant", &[read.constant]);
+        emit("low", &read.zz_low);
+        emit("high", &read.zz_high);
+        for (&index, &value) in read.u3_indices.iter().zip(&read.u3_weights) {
+            let [a, b, c] = value.0.map(flashprove_field::Fp::value);
+            println!("G1_READ_U3 {index} {a} {b} {c}");
+        }
+    }
 }
 
 #[cfg(test)]

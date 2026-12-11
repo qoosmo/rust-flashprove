@@ -935,7 +935,8 @@ pub fn run(
         &smallness,
         &smallness_claims,
         crate::model_smallness_reads::Points {
-            key: &key.rho,
+            tree_key: key.rho.get(..forest.dt as usize)
+                .ok_or("MODEL_READS: forest point shape")?,
             tokens: &tokens,
             gated: &gated,
             bits0: &rows0,

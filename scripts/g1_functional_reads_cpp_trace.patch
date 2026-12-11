@@ -1,0 +1,63 @@
+--- a/verifier/src/vf_smallness_test_members.inc
++++ b/verifier/src/vf_smallness_test_members.inc
+@@ -602,6 +602,13 @@
+     laid(b, 4);
+   }
+   powersF(F);
++  const bool traceReads = F.G_ == "G1:" && getenv("FP_MIG01_FUNCTIONAL_READ_TRACE");
++  auto traceValue = [](const char *kind, const Ex &x) {
++    fprintf(stderr, "G1_READ_VALUE %s %llu %llu %llu\n", kind,
++            (unsigned long long)eC(x, 0), (unsigned long long)eC(x, 1),
++            (unsigned long long)eC(x, 2));
++  };
++  if (traceReads) for (const auto &x : vt) traceValue("combination", x);
+   gamX.assign(NM, {});
+   gamV.assign(NM, {});
+   for (size_t mu = 0; mu < NM; mu++) foldSums(mu, gamX[mu], gamV[mu]);
+@@ -620,6 +627,18 @@
+     tieObj[mu] = F.nClaim;
+     F.section("smallness test: tie of matrix " + std::to_string(mu));
+     const Ex lead = leadF(F, eqFirst[mu]);
++    if (traceReads) {
++      const Ex batchLead = ePow(F.theta, F.nClaim) * lead;
++      fprintf(stderr, "G1_READ_TIE %zu %llu %llu %llu %zu %zu %zu\n", mu,
++              (unsigned long long)(F.planClaimsF + eqFirst[mu]),
++              (unsigned long long)zzCol(mu, 0, 0), (unsigned long long)zzCol(mu, 1, 0),
++              wl.size(), rowX[mu].size(), wr.size());
++      traceValue("constant", eZ() - batchLead * eS(sx * sw, 1ull << LBZ));
++      for (const auto &x : wl) traceValue("low", batchLead * x);
++      for (const auto &x : wl) traceValue("high", eS(batchLead, 1ull << T2D0) * x);
++      for (const auto &x : rowX[mu]) traceValue("symbol_row", x);
++      for (const auto &x : wr) traceValue("symbol_col", m1 * batchLead * x);
++    }
+     t2Lin(F, affC(eZ() - lead * eS(sx * sw, 1ull << LBZ)),
+           {run(ix.ZZ, zzRowTies(), zzCol(mu, 0, 0), lead, wl, 0, s.m),
+            run(ix.ZZ, zzRowTies(), zzCol(mu, 1, 0), eS(lead, 1ull << T2D0), wl, 0, s.m),
+@@ -653,6 +672,27 @@
+             if (at < t0 || at - t0 >= rdT.size() || rdT[at - t0] || isZ(gc[c])) refuse(F.G_ + "internal-f-table-read");
+             rdT[at - t0] = 1;
+             affAdd(f, uEnt(F, (u32)ix.U[un], at), eZ() - lead * gc[c]);
++          }
++          if (traceReads) {
++            const Ex kappa = ePow(F.theta, F.nClaim);
++            const Ex batchLead = kappa * lead;
++            if (un != 2 || !f.s.empty() || f.e.size() != M.k) refuse("trace-read-inventory");
++            fprintf(stderr, "G1_READ_ROW %zu %zu %llu %llu %llu %llu %llu %zu\n",
++                    (size_t)nX4Laid, mu, (unsigned long long)sg,
++                    (unsigned long long)(F.planClaimsF + eqFirst[NM] + nX4Laid * stepF()),
++                    (unsigned long long)zzCol(mu, 0, sg * Fn.L),
++                    (unsigned long long)zzCol(mu, 1, sg * Fn.L),
++                    (unsigned long long)Fn.L, f.e.size());
++            traceValue("constant", kappa * f.c);
++            for (const auto &x : Fn.phi) traceValue("low", batchLead * x);
++            for (const auto &x : Fn.phi) traceValue("high", eS(batchLead, 1ull << T2D0) * x);
++            for (const auto &x : f.e) {
++              const Ex coef = kappa * x.coef;
++              fprintf(stderr, "G1_READ_U3 %llu %llu %llu %llu\n",
++                      (unsigned long long)(x.row * F.trees[x.tree].K + x.idx),
++                      (unsigned long long)eC(coef, 0), (unsigned long long)eC(coef, 1),
++                      (unsigned long long)eC(coef, 2));
++            }
+           }
+           F.section("smallness test: read " + Fn.name + ", segment " + std::to_string(sg));
+           t2Lin(F, f,

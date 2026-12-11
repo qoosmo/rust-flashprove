@@ -1459,7 +1459,8 @@ fn run_audit_core(
             &smallness,
             &smallness_claims,
             crate::model_smallness_reads::Points {
-                key: &products.key.rho,
+                tree_key: products.key.rho.get(..lookup.forest.dt as usize)
+                    .ok_or("MODEL_READS: forest point shape")?,
                 tokens: &tokens,
                 gated: &gated,
                 bits0: &planes.rows0,
@@ -1468,16 +1469,18 @@ fn run_audit_core(
             },
         )?;
 
-        if functional_reads.rows.len() != 1155
-            || functional_reads.covered_entries != 166688
-            || functional_reads.combination_weights.len() != 128
+        let u3_len = usize::try_from(model_plan.total)
+            .map_err(|_| "G1 READS: U3 length overflow")?;
+        if functional_reads.rows.len() != claim_plan.reads
+            || functional_reads.covered_entries != u3_len
+            || functional_reads.combination_weights.len() != smallness.plan.tau
         {
             return Err("G1 READS: incomplete inventory".into());
         }
 
         // Independently inventory every physical U3
         // address appearing in the read equations.
-        let mut seen = vec![false; 166688];
+        let mut seen = vec![false; u3_len];
 
         for row in &functional_reads.rows {
             for &index in &row.u3_indices {
@@ -1498,6 +1501,13 @@ fn run_audit_core(
         }
 
         println!("G1_U3_READ_COVERAGE=PASS");
+        if std::env::var_os("FP_MIG01_FUNCTIONAL_READ_TRACE").is_some() {
+            crate::model_smallness_reads::trace_g1(
+                &smallness,
+                &smallness_claims,
+                &functional_reads,
+            );
+        }
 
         println!(
     "G1_SETTLEMENT_HANDOFF group={} ordinary={} forest={} bindings={} ties={} reads={} claims={} slots={} u3_length={} next_round={}",
