@@ -4509,9 +4509,11 @@ impl Group2Bat {
 
         let first = self.next_round;
 
-        if k != 9 || h != 0 || first != 4857 {
-            return Err("G1 FOLD: unexpected reference geometry".into());
+        if k == 0 || h != 0 || first == 0 {
+            return Err("G1 FOLD: unsupported BAT geometry".into());
         }
+        fold::fold_shape_check(self.session.statement(), &self.fold_shape)?;
+        fold::fold_row_check(self.session.statement(), &self.fold_shape, &self.row)?;
 
         // The FOLD mask was committed during initial SEND.
         // Consequently this round contains only sigma.
@@ -4539,6 +4541,19 @@ impl Group2Bat {
         );
 
         println!("G1_FOLD_BAT_TARGET={:?}", self.row.target,);
+
+        let trace = std::env::var_os("FP_MIG01_G1_FOLD_TRACE").is_some();
+        let emit = |kind: &str, row, index, value: E| {
+            let [a, b, c] = value.0.map(|limb| limb.value());
+            println!("G1_FOLD_TRACE_VALUE {kind} {row} {index} {a} {b} {c}");
+        };
+        if trace {
+            println!("G1_FOLD_TRACE_START {first} {k} {h}");
+            emit("sigma", 0, 0, sigma);
+            emit("epsilon", 0, 0, eps);
+            emit("bat", 0, 0, self.row.target);
+            emit("initial", 0, 0, direct);
+        }
 
         let mut gamma = Vec::with_capacity(k as usize);
 
@@ -4585,6 +4600,13 @@ impl Group2Bat {
                 j, r, c0, c1, c2, g,
             );
 
+            if trace {
+                emit("c0", j, 0, c0);
+                emit("c1", j, 0, c1);
+                emit("c2", j, 0, c2);
+                emit("gamma", j, 0, g);
+                emit("target", j, 0, direct);
+            }
             gamma.push(g);
 
             println!(
@@ -4598,10 +4620,6 @@ impl Group2Bat {
         }
 
         let next = first + k as usize + 1;
-
-        if next != 4867 {
-            return Err("G1 FOLD: wrong CS boundary".into());
-        }
 
         // Validate that reduction ends precisely
         // at the next SEND/CS commitment boundary.
@@ -4636,13 +4654,11 @@ impl Group2Bat {
 
         let kept_before = self.row.kept.clone();
 
-        if kept_before.len() != 2
-            || kept_before[0].oracle != 17
-            || kept_before[1].oracle != 18
-            || self.fresh_mask != 19
-        {
-            return Err("G1 FOLD: unexpected oracle identity".into());
-        }
+        let kept_rows: u64 = self.fold_shape.layout.members.iter()
+            .zip(&self.fold_shape.layout.kept)
+            .filter(|&(_, &kept)| kept)
+            .map(|(&id, _)| st.oracle(id).shape.main_rows)
+            .sum();
         let main_before = self.row.c.clone();
 
         let single = fold::fold_output(
@@ -4716,7 +4732,7 @@ impl Group2Bat {
         // deterministic boundary positions.
         let kept_factor = gamma.iter().fold(eps, |x, &g| x * (E::ONE - g));
 
-        if single.kept.len() != kept_before.len() || single.kept.len() != 2 {
+        if single.kept.len() != kept_before.len() {
             return Err("G1 FOLD: kept oracle inventory".into());
         }
 
@@ -4824,7 +4840,7 @@ impl Group2Bat {
 
         println!("G1_FOLD_MUTATION_PROPAGATED=PASS");
 
-        if single.kept_rows != 4 || col != 19 {
+        if single.kept_rows != kept_rows {
             return Err("G1 FOLD: output inventory".into());
         }
 
@@ -4845,6 +4861,37 @@ impl Group2Bat {
             single.fresh,
             next,
         );
+
+        if trace {
+            println!(
+                "G1_FOLD_TRACE_CARRY {next} {} {} {} {}",
+                single.fresh, single.masks, single.kept.len(), single.kept_rows,
+            );
+            emit("final", 0, 0, single.target);
+            for (row, values) in single.d.iter().enumerate() {
+                for (j, &value) in values.iter().enumerate() {
+                    emit("mask", row, j, value);
+                }
+            }
+            let form = |id: usize, c: &flashprove_iop::tensor::Form, vars: u32| {
+                println!("G1_FOLD_TRACE_FORM {id} {vars}");
+                let len = 1_u64 << vars;
+                for j in [0, 1, len / 2, len - 1] {
+                    emit("coefficient", id, j as usize, c.at(j));
+                }
+                for j in 0..2 {
+                    let point: Vec<_> = (0..vars).map(|v| {
+                        E::from_base(Fp::from_canonical((j + 1) * u64::from(v + 2) + 3).unwrap())
+                    }).collect();
+                    emit("mle", id, j as usize, c.mle(&point, vars));
+                }
+            };
+            form(0, &single.c, self.fold_shape.layout.log_ell);
+            for kept in &single.kept {
+                let vars = st.table_bits(kept.oracle, flashprove_iop::relation::Part::Main);
+                form(kept.oracle as usize, &kept.c, vars);
+            }
+        }
 
         println!("G1_FOLD_SCALAR_RECURRENCE=PASS");
         println!("G1_FOLD_COEFFICIENT_CHECKS=PASS");

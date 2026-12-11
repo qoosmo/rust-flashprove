@@ -1898,29 +1898,18 @@ fn run_audit_core(
 
         println!("G1_BAT_HANDOFF_NATIVE=PASS");
 
+        let fold_rounds = bat.fold_shape.layout.k as usize;
+        let cs_round = bat.next_round + fold_rounds + 1;
         let folded = bat.reduce_group2_fold(&proof, first)?;
 
-        if folded.next_round != 4867
-            || folded.single.gamma.len() != 9
-            || folded.single.fresh != 19
-            || folded.single.masks != 2
-            || folded.single.d.len() != 2
-            || folded.single.kept.len() != 2
-            || folded.single.kept_rows != 4
-            || folded.single.kept[0].oracle != 17
-            || folded.single.kept[1].oracle != 18
+        if folded.next_round != cs_round
+            || folded.single.gamma.len() != fold_rounds
+            || folded.single.fresh != entry.2
         {
             return Err("G1 FOLD: invalid CS handoff".into());
         }
 
-        if folded.single.d.iter().any(|row| row.len() != 8192) {
-            return Err("G1 FOLD: invalid mask capacity".into());
-        }
-
-        if lin_pending.matrix_rows() != 59392
-            || lin_pending.target() != weight_merge.fvp
-            || weight_merge.outgoing_slot != 2004
-        {
+        if lin_pending.matrix_rows() != weight_layout.rows || lin_pending.target() != weight_merge.fvp {
             return Err("G1 FOLD: pending LIN functional lost".into());
         }
 
