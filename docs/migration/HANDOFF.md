@@ -1,6 +1,6 @@
 # FlashProve Rust migration handoff
 
-Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `817b29f6b35b9ce9ded869c3bc03da0bcaabdb67`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
+Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `f4c4fa1f695832c637e06b3250e6214ff322c4ab`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
 
 Resume CPU prover work from `migration/mig02-merkle-generation` at `864a50bf8aa0da1907ad1873ff7deab4e413df91`. Its five targeted tests, targeted Clippy and the pinned C++ salt vector passed. The milestones cover CPU row encoding, oracle assembly and openings, and OS-generated per-leaf salts. [Leaf salts and reproduction](https://github.com/qoosmo/rust-flashprove/blob/864a50bf8aa0da1907ad1873ff7deab4e413df91/docs/migration/MIG-02-CPU-LEAF-SALTS.md)
 
@@ -38,9 +38,11 @@ At round 5076, G1 admits the pending LIN functional over policy-derived rows `25
 
 G1 smallness reception starts at round 5076 and reads the 256-column b-plane width from the live model plan. Both fixtures match pinned C++ on all nine ordered matrices, their dimensions and offsets, and every one of the 3,083,008 ternary coefficients drawn at round 5078. The plan totals 499,712 rows and 24,086 columns with 128 combinations. Reception reaches round 5081 at slot 2695. The comparison hashes of the encoded trits are `6e19504f74d8977c9c64da66fcd62267c548c2ad033e1302993cbf18f26fcfa0` for full-size and `a26dc0c44c916baf1d8cfa817f3908597adab33a0913da65e291271d65b40079` for full-size clipped-gap.
 
-G1 digit-forest replay starts at round 5081 and slot 2695. The live smallness plan supplies 63,963,136 keys per call. Each call pads to 67,108,864 keys, with 3,145,728 padding entries. The handoff derives its inventory from the plan and cursor and advances to round 5827 and slot 4058. The pinned C++ differential covers both shift challenges, the padding factor, the leaves scalar, all 75 point coordinates, 70 affine constants and 1,330 nonzero hidden-slot coefficients per fixture. The ZZ/BZ bindings remain pending.
+G1 digit-forest replay starts at round 5081 and slot 2695. The live smallness plan supplies 63,963,136 keys per call. Each call pads to 67,108,864 keys, with 3,145,728 padding entries. The handoff derives its inventory from the plan and cursor and advances to round 5827 and slot 4058. The pinned C++ differential covers both shift challenges, the padding factor, the leaves scalar, all 75 point coordinates, 70 affine constants and 1,330 nonzero hidden-slot coefficients per fixture. The next checkpoint validates the ZZ/BZ bindings.
 
-Both audits exit 1 at `G1 CLAIMS: unexpected border width`. The next check expects the small-model border width of 20, while the live full-size plan has 400. Full-size public verification remains open. The release workspace passed 815 tests with zero failures and five ignored. The authorized CLI differential passed 22/22. Formatting and strict Clippy retain their existing failures.
+At round 5827 the G1 claim inventory is derived from the live model, smallness plan and forest cursor. The border has 400 columns. Both fixtures match pinned C++ on the total of 801 claims, including 183 functional reads. Rust derives 535 ordinary claims, 70 digit-forest claims, four bindings and nine matrix ties. The binding comparison checks four affine equations, 33 hidden-slot coefficients and five rank-one terms, including all 352 row weights and 1,005,568 scaled column weights per fixture. The matrix tie inventory is local. Matrix tie coefficients and functional reads still require C++ comparison.
+
+Both audits reach round 5828 at slot 4058 and exit 1 at `G1 READS: incomplete inventory`. The handoff still expects 1,155 reads and 166,688 U3 entries from the small model. Full-size public verification remains open. The workspace passed 815 tests with zero failures and five ignored. The authorized CLI differential passed 22/22. Existing formatting and strict Clippy failures remain.
 
 The isolated release workspace passed 815 tests with zero failures and five ignored. Both small-fixture audits reached LIN BATT with all three pending rows and exited successfully. The authorized CLI differential passed 22/22. Existing formatting differences and the two strict Clippy errors for blank lines after doc comments in `flashprove-iop/src/relation.rs` remain.
 
@@ -87,7 +89,8 @@ for profile in full-size full-size-clipped-gap; do
   grep -F 'LIN_PENDING_G1_LIVE=PASS' "$profile-audit.log"
   grep -F 'G1_SMALLNESS_HANDOFF matrices=9 rows=499712 columns=24086 trits=3083008 first_slot=2695 next_round=5081' "$profile-audit.log"
   grep -F 'G1_DIGIT_FOREST_HANDOFF group=2 first_slot=2695 forest_slots=1363 next_slot=4058 first_equation=83 forest_equations=70 equations=153 next_round=5827' "$profile-audit.log"
-  grep -F 'G1 CLAIMS: unexpected border width' "$profile-audit.log"
+  grep -F 'FF_SMALLNESS_CLAIMS model_group=1 round=5827 next_round=5828 slots=4058 claims=801 bindings=4 terms=5 ties=9' "$profile-audit.log"
+  grep -F 'G1 READS: incomplete inventory' "$profile-audit.log"
 done
 cargo test --workspace --release --offline --locked
 cargo build --release --locked --offline \
@@ -326,7 +329,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_MERGE_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-merge-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'G1 CLAIMS: unexpected border width' "$profile-g1-merge-rust.log"
+  grep -F 'G1 READS: incomplete inventory' "$profile-g1-merge-rust.log"
   python3 scripts/compare_g1_weight_merge.py \
     "$profile-g1-merge-rust.log" "$profile-g1-merge-cpp.log"
 done
@@ -367,7 +370,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_FACTORS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-factors-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'G1 CLAIMS: unexpected border width' "$profile-g1-factors-rust.log"
+  grep -F 'G1 READS: incomplete inventory' "$profile-g1-factors-rust.log"
   python3 scripts/compare_g1_weight_factors.py \
     "$profile-g1-factors-rust.log" "$profile-g1-factors-cpp.log"
 done
@@ -406,7 +409,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_PENDING_LIN_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-pending-lin-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'G1 CLAIMS: unexpected border width' "$profile-g1-pending-lin-rust.log"
+  grep -F 'G1 READS: incomplete inventory' "$profile-g1-pending-lin-rust.log"
   python3 scripts/compare_g1_pending_lin.py \
     "$profile-g1-pending-lin-rust.log" "$profile-g1-pending-lin-cpp.log"
 done
@@ -445,7 +448,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_SMALLNESS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-smallness-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'G1 CLAIMS: unexpected border width' "$profile-g1-smallness-rust.log"
+  grep -F 'G1 READS: incomplete inventory' "$profile-g1-smallness-rust.log"
   python3 scripts/compare_g1_smallness.py \
     "$profile-g1-smallness-rust.log" "$profile-g1-smallness-cpp.log"
 done
@@ -484,16 +487,55 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_DIGIT_FOREST_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-digit-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'G1 CLAIMS: unexpected border width' "$profile-g1-digit-rust.log"
+  grep -F 'G1 READS: incomplete inventory' "$profile-g1-digit-rust.log"
   python3 scripts/compare_g1_digit_forest.py \
     "$profile-g1-digit-rust.log" "$profile-g1-digit-cpp.log"
 done
 CARGO_TARGET_DIR="$(mktemp -d)" cargo test --workspace --release --offline --locked
 ```
 
+## G1 smallness claim and ZZ/BZ differential
+
+The comparison uses the pinned C++ source plus only the digit-binding trace patch. These commands reproduce the macOS GCC 15 build. The source digest is the pinned build's digest.
+
+```bash
+TRACE_UPSTREAM=$(mktemp -d)
+DIGIT_BINDING_TRACE_PATCH="$PWD/scripts/g1_digit_bindings_cpp_trace.patch"
+git -C "$UPSTREAM" archive 9e2bdd8ff5bf9c62f18263d7dac189b0400b260c | tar -x -C "$TRACE_UPSTREAM"
+(cd "$TRACE_UPSTREAM" && git apply "$DIGIT_BINDING_TRACE_PATCH")
+export CP_VERIFY_G1_BINDINGS="$TRACE_UPSTREAM/cp_verify"
+(
+  cd "$TRACE_UPSTREAM/verifier/src"
+  g++-15 -isysroot "$(xcrun --show-sdk-path)" -B /usr/bin/ -O2 -fno-ipa-modref \
+    -std=c++17 -pthread -I. -I../../blocks -I../../prover -DBLK_FIELD=2 \
+    -DBLK_COUNT_HASH_CALLS=1 -DSERVING_BUILD=1 -DDIGEST_WORDS=8 \
+    '-DVF_SOURCE_DIGEST="b454276003ab35a2426798e75b3ab9da149d9dbb7b7f148c34996a8e76a3338e"' \
+    cp_verify.cpp -o "$CP_VERIFY_G1_BINDINGS"
+)
+cargo build -p flashprove-walk --bin mig01_inference_replay --release --offline --locked
+for profile in full-size full-size-clipped-gap; do
+  p="$UPSTREAM/examples/$profile"
+  args=(-id "$(cat "$p/ID.txt")" -q)
+  if [[ $profile == full-size-clipped-gap ]]; then
+    args+=(-policy clipped-gap,25856,512,1,15,8)
+  fi
+  FP_MIG01_DIGIT_BINDINGS_TRACE=1 "$CP_VERIFY_G1_BINDINGS" "$p/config" "$p/ivk" \
+    "$p/example.req" "$p/example.y" "$p/example.proof" "${args[@]}" \
+    > "$profile-g1-bindings-cpp.log" 2>&1
+  status=0
+  FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_DIGIT_BINDINGS_TRACE=1 target/release/mig01_inference_replay \
+    "$p" audit > "$profile-g1-bindings-rust.log" 2>&1 || status=$?
+  test "$status" -eq 1
+  grep -F 'G1 READS: incomplete inventory' "$profile-g1-bindings-rust.log"
+  python3 scripts/compare_g1_digit_bindings.py \
+    "$profile-g1-bindings-rust.log" "$profile-g1-bindings-cpp.log"
+done
+CARGO_TARGET_DIR="$(mktemp -d)" cargo test --workspace --release --offline --locked
+```
+
 ## Next implementation steps
 
-1. Derive G1 smallness claim geometry from the live full-size model and forest. Validate the ZZ/BZ bindings and claim inventory against pinned C++ before G1 settlement.
+1. Derive the G1 functional-read handoff from the live model. Validate all 183 reads, their U3 coverage and the matrix tie coefficients against pinned C++ before G1 settlement.
 2. Replay the remaining layer and attention groups, then the output head and terminal IOPP, BATT and LIN checks. Discharge every pending relation in transcript order.
 3. Validate both full-size profiles through the public authorized verifier. Expand the differential corpus and clear CI failures before closing MIG-01.
 4. Complete the shared CPU prover's field masks and tails, session randomness and draw order, then sumcheck and protocol integration. Native model commitment and native inference generation depend on that engine.
