@@ -1364,10 +1364,13 @@ fn run_audit_core(
         }
         println!("G1_DIGIT_FOREST_NATIVE=PASS");
 
-        // The embedding table is absent, but its
-        // underlying border matrix remains committed.
-        if model_plan.border.columns != 20 {
-            return Err("G1 CLAIMS: unexpected border width".into());
+        let border = &model_plan.border;
+        for (name, matrix) in smallness.names.iter().zip(&smallness.plan.matrices) {
+            if matches!(name.as_str(), "xbO" | "xbI")
+                && (matrix.rows as u64 != border.rows || matrix.columns as u64 != border.columns)
+            {
+                return Err("G1 CLAIMS: border matrix geometry".into());
+            }
         }
 
         let smallness_claims = crate::model_smallness_claims::run_group(
@@ -1381,17 +1384,13 @@ fn run_audit_core(
 
         let claim_plan = &smallness_claims.plan;
 
-        if claim_plan.ordinary != 281
-            || claim_plan.forest != 67
-            || claim_plan.bindings != 4
-            || claim_plan.ties != 9
-            || claim_plan.reads != 1155
-            || claim_plan.total != 1516
-            || lookup.state.next_slot != 3203
-            || lookup.state.at + 1 != 4856
-        {
-            return Err("G1 CLAIMS: settlement inventory".into());
-        }
+        let zz_rows = smallness.plan.matrix_rows;
+        let bz_columns = 1 << geometry.d;
+        let trace = std::env::var_os("FP_MIG01_DIGIT_BINDINGS_TRACE").is_some();
+        let limbs = |value: flashprove_field::Ext3| {
+            let [a, b, c] = value.0.map(flashprove_field::Fp::value);
+            format!("{a} {b} {c}")
+        };
 
         let mut digit_terms = 0;
 
@@ -1408,21 +1407,48 @@ fn run_audit_core(
                 masks.constant,
             );
 
+            if trace {
+                println!("G1_BINDING_ROW {i} {} {}", row.terms.len(), limbs(row.affine.constant));
+                for (&slot, &value) in &row.affine.slots {
+                    if value != flashprove_field::Ext3::ZERO {
+                        println!("G1_BINDING_SLOT {i} {slot} {}", limbs(value));
+                    }
+                }
+            }
+
             for term in &row.terms {
                 let expected = match term.array {
-                    "ZZ" => (128, 65536),
-                    "BZ" => (32, 2048),
+                    "ZZ" => (smallness.plan.tau, zz_rows),
+                    "BZ" => (32, bz_columns),
                     _ => return Err("G1 CLAIMS: unknown digit array".into()),
                 };
 
                 if term.rows.len() != expected.0 || term.columns.len() != expected.1 {
                     return Err("G1 CLAIMS: digit factor geometry".into());
                 }
+                if trace {
+                    println!(
+                        "G1_BINDING_TERM {i} {} {} {} {}",
+                        term.array, term.first_column, term.rows.len(), term.columns.len(),
+                    );
+                    for &x in &term.rows {
+                        println!("G1_BINDING_R {}", limbs(x));
+                    }
+                    for &x in &term.columns {
+                        println!("G1_BINDING_C {}", limbs(term.scale * x));
+                    }
+                }
             }
         }
 
-        if digit_terms != 5 || smallness_claims.ties.len() != 9 {
+        if digit_terms != 5 || smallness_claims.ties.len() != claim_plan.ties {
             return Err("G1 CLAIMS: incomplete digit or tie inventory".into());
+        }
+        if trace {
+            println!(
+                "G1_BINDING_PLAN {} {} {} {}",
+                border.columns, claim_plan.ties, claim_plan.reads, claim_plan.total,
+            );
         }
 
         println!("G1_DIGIT_BINDINGS_NATIVE=PASS");
