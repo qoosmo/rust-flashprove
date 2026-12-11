@@ -394,6 +394,7 @@ fn run_audit_core(
 
         let request_state = crate::request_start::inspect(&proof, first, &fp)?;
 
+        let index_masks = request_state.index_masks;
         let bat = request_state.admit_g0_sized(&proof, first, &equation, &policy, expected_masks)?;
 
         println!(
@@ -641,7 +642,7 @@ fn run_audit_core(
             symbols.loc_round,
         );
 
-        let group2 = symbols.admit_group2(&proof, first)?;
+        let mut group2 = symbols.admit_group2(&proof, first)?;
 
         println!(
             "GROUP2_START_HANDOFF group={} carrying={} fresh={} next_round={}",
@@ -1163,33 +1164,44 @@ fn run_audit_core(
             model_group,
         )?;
 
-        if lin_pending_rows_live.len() != 1
-            || lin_pending.matrix_rows() != 59392
-            || lin_pending.psi().len() != 11
-            || lin_pending.first() != 28676
-            || lin_pending.last() != 57352
-        {
-            return Err(
-                "LIN: invalid G1 pending handoff".into()
-            );
-        }
-
-        lin_pending_rows_live.push(
-            lin_pending.clone()
-        );
-
-        println!("LIN_PENDING_G1_LIVE=PASS");
-
-
-
-        if lin_pending.matrix_rows() != 59392
-            || lin_pending.psi().len() != 11
+        if lin_pending_rows_live.len() != model_group
+            || lin_pending.matrix_rows() != weight_layout.rows
+            || lin_pending.psi().len() != weight_layout.lk
+            || !lin_pending.psi().iter().eq(merge_view.rm.iter().rev())
             || lin_pending.beta() != weight_merge.beta
             || lin_pending.target() != weight_merge.fvp
-            || lookup.state.at + 1 != 4191
-            || lookup.state.next_slot != 2005
         {
-            return Err("G1 LIN: pending handoff mismatch".into());
+            return Err("LIN: invalid G1 pending handoff".into());
+        }
+
+        // The first two pending claims own the first two entries of the
+        // sampled request-level index-mask ledger, in G0/G1 order.
+        group2.session.admit_masks(index_masks)?;
+        let mut lin_pending_masks = group2.session.take_masks(index_masks, model_group + 1)?;
+        let g1_mask = lin_pending_masks[model_group];
+        lin_pending_rows_live.push(lin_pending.clone());
+        println!("LIN_PENDING_G1_LIVE=PASS");
+
+        if std::env::var_os("FP_MIG01_PENDING_LIN_TRACE").is_some() {
+            println!(
+                "G1_PENDING_LIN_GEOMETRY {} {} {} {} {} {} {}",
+                lin_pending.matrix_rows(),
+                lin_pending.first(),
+                lin_pending.last(),
+                lin_pending.psi().len(),
+                weight_merge.outgoing_slot,
+                g1_mask.oracle,
+                g1_mask.index,
+            );
+            let emit = |name: &str, index, value: flashprove_field::Ext3| {
+                let [a, b, c] = value.0.map(flashprove_field::Fp::value);
+                println!("G1_PENDING_LIN_VALUE {name} {index} {a} {b} {c}");
+            };
+            emit("target", 0, lin_pending.target());
+            emit("beta", 0, lin_pending.beta());
+            for (i, &value) in lin_pending.psi().iter().enumerate() {
+                emit("point", i, value);
+            }
         }
 
         // Negative geometry tests. Neither may
@@ -2565,7 +2577,7 @@ fn run_audit_core(
 
             println!("A1_CS_SYMBOL_NATIVE=PASS");
 
-            let head = cs.admit_head(&proof, first)?;
+            let mut head = cs.admit_head(&proof, first)?;
 
             if head.group != 4
                 || head.carrying != 29
@@ -2813,6 +2825,7 @@ fn run_audit_core(
                 head_weight.pending.clone()
             );
 
+            lin_pending_masks.extend(head.session.take_masks(index_masks, 1)?);
             println!("LIN_PENDING_H_LIVE=PASS");
 
 
@@ -3078,16 +3091,16 @@ fn run_audit_core(
 
             println!("IOPP_LIVE_BASE_NATIVE=PASS");
 
-            let index_masks =
+            let index_mask_oracle =
                 terminal_session.statement()
                     .checked_oracle(4)?;
 
-            if !index_masks.sampled
-                || index_masks.shape.main_rows != 0
-                || index_masks.shape.mask_rows != 1
-                || index_masks.shape.mask_code != Some(10)
-                || !index_masks.groups.is_empty()
-                || index_masks.spent_as_mask
+            if !index_mask_oracle.sampled
+                || index_mask_oracle.shape.main_rows != 0
+                || index_mask_oracle.shape.mask_rows != 1
+                || index_mask_oracle.shape.mask_code != Some(10)
+                || !index_mask_oracle.groups.is_empty()
+                || index_mask_oracle.spent_as_mask
             {
                 return Err(
                     "LIN: invalid index-mask handoff".into()
@@ -3112,7 +3125,7 @@ fn run_audit_core(
                 terminal_book.trees(),
                 index_place.tree,
                 index_place.part,
-                index_masks.sample_rows.len(),
+                index_mask_oracle.sample_rows.len(),
             );
 
             println!("LIN_INDEX_MASK_HANDOFF=PASS");
@@ -3389,9 +3402,9 @@ fn run_audit_core(
                     &proof,
                     first,
                     &mut terminal_session,
-                    4,
+                    index_masks,
                     &lin_pending_rows_live,
-                    pending_count as usize,
+                    &lin_pending_masks,
                     8022,
                 )?;
 

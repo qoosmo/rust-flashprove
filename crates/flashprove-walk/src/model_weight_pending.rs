@@ -370,7 +370,7 @@ pub fn reduce_batt(
     session: &mut flashprove_iop::psc_session::PscSession,
     index_masks: u32,
     pending: &[PendingWeight],
-    expected: usize,
+    original: &[flashprove_iop::psc_relations::MaskId],
     round: usize,
 ) -> Result<BattPending, String> {
     use flashprove_iop::psc_relations::{
@@ -382,6 +382,7 @@ pub fn reduce_batt(
 
     use crate::psc_channel::PscChannel;
 
+    let expected = original.len();
     if pending.len() != expected || expected < 2 {
         return Err("LIN BATT: pending count".into());
     }
@@ -404,16 +405,11 @@ pub fn reduce_batt(
 
     let fresh_count = 1 + 2*k;
 
-    let capacity = session.admit_masks(index_masks)?;
+    let capacity = session.left(index_masks)?;
 
-    if (capacity as usize) < expected + fresh_count {
+    if (capacity as usize) < fresh_count {
         return Err("LIN BATT: insufficient index masks".into());
     }
-
-    let original = session.take_masks(
-        index_masks,
-        expected,
-    )?;
 
     let mut inputs = Vec::with_capacity(expected);
 
@@ -609,7 +605,7 @@ pub fn reduce_batt(
     }
 
     if session.left(index_masks)?
-        != capacity-(expected+fresh_count) as u32
+        != capacity - fresh_count as u32
     {
         return Err("LIN BATT: live ledger mismatch".into());
     }

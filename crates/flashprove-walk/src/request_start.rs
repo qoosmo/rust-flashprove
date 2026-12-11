@@ -61,6 +61,7 @@ fn extension(bytes: &[u8]) -> Result<E, String> {
 }
 
 pub struct RequestState {
+    pub index_masks: u32,
     statement: Statement,
     request: BoundRequest,
     layout: ReqLayout,
@@ -284,7 +285,12 @@ pub fn inspect(proof: &[u8], chain: &ChainWalk, parameters: &[u8]) -> Result<Req
         bindings.bind(0, m, id)?;
     }
 
+    let [index_masks] = ids[own.len() + 1..] else {
+        return Err("REQ START: expected one index-mask rider".into());
+    };
+
     Ok(RequestState {
+        index_masks,
         statement: st,
         request: req,
         layout,
