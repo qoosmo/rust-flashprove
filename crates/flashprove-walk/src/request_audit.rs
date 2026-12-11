@@ -1842,19 +1842,18 @@ fn run_audit_core(
         println!("G1_CPP_DIFFERENTIAL=PENDING");
         println!("G1_PHYSICAL_EXACT=PENDING");
 
-        let admitted = group2.admit_group2_equation(&proof, first, &physical)?;
+        let bat_round = lookup.state.at + 1;
+        let entry = (group2.group, group2.carrying, group2.fresh_mask);
+        let admitted = group2.admit_group2_equation(&proof, first, &physical, bat_round, used, outgoing)?;
 
-        if admitted.group != 2
-            || admitted.carrying != 14
-            || admitted.fresh_mask != 19
-            || admitted.next_round != 4856
-            || admitted.session.left(16)? != 4988
+        if (admitted.group, admitted.carrying, admitted.fresh_mask) != entry
+            || admitted.next_round != bat_round
         {
             return Err("G1 REQ: final live handoff mismatch".into());
         }
 
-        if lin_pending.matrix_rows() != 59392
-            || lin_pending.psi().len() != 11
+        if lin_pending.matrix_rows() != weight_layout.rows
+            || lin_pending.psi().len() != weight_layout.lk
             || lin_pending.beta() != weight_merge.beta
             || lin_pending.target() != weight_merge.fvp
         {

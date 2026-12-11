@@ -3923,6 +3923,10 @@ impl Group2Start {
 
         self.session.admit_send(&ids, &seeds, &answers)?;
 
+        let trace = std::env::var_os("FP_MIG01_REQ_ADMISSION_TRACE").is_some();
+        if trace {
+            println!("G1_ADMIT_SEND {moment} {seed_round} {tree_count} {}", answers.len());
+        }
         for ((m, shape), id) in own.into_iter().zip(ids) {
             self.session.join(self.group, id, shape.life > 0)?;
 
@@ -3934,6 +3938,9 @@ impl Group2Start {
 
             let place = self.book.place(id).ok_or("G1 SEND: missing placement")?;
 
+            if trace {
+                println!("G1_ADMIT_ORACLE {moment} {m} {id} {} {}", place.tree, place.part);
+            }
             println!(
                 "G1_SEND_BINDING moment={} message={} oracle={} tree={} part={}",
                 moment, m, id, place.tree, place.part,
@@ -3960,105 +3967,64 @@ impl Group2Start {
         proof: &[u8],
         chain: &ChainWalk,
         equation: &ReqEquation,
+        bat_round: usize,
+        used: u32,
+        outgoing: u32,
     ) -> Result<Self, String> {
+        let group = self.session.statement().checked_group(self.group)?;
         if self.group != 2
-            || self.next_round != 3207
-            || self.carrying != 14
-            || self.fresh_mask != 19
+            || self.next_round == 0
+            || self.next_round >= bat_round
+            || group.in_run
+            || !group.members.contains(&self.carrying)
+            || group.members.contains(&self.fresh_mask)
+            || self.carrying == self.fresh_mask
         {
             return Err("G1 REQ: invalid entry state".into());
         }
 
-        crate::model_physical_req::validate_g1_handoff(equation, &self.layout, 3203, 2004)?;
+        crate::model_physical_req::validate_g1_handoff(equation, &self.layout, used, outgoing)?;
 
-        let send_rounds: Vec<_> = chain
-            .rounds
-            .iter()
-            .filter(|r| r.round >= 3207 && r.round < 4856 && r.name == "SEND seed")
-            .map(|r| r.round)
+        if !message(proof, chain, bat_round, "BAT", RoundKind::Algebraic)?.is_empty() {
+            return Err("G1 REQ: invalid BAT boundary".into());
+        }
+
+        let interval = chain.rounds.get(self.next_round - 1..bat_round - 1)
+            .ok_or("G1 REQ: SEND interval outside chain")?;
+        let send_rounds: Vec<_> = interval.iter()
+            .filter(|round| round.name == "SEND seed")
+            .map(|round| round.round as usize)
             .collect();
-
-        if send_rounds != [4191, 4194] {
+        let moments: std::collections::BTreeSet<_> = self.request.request.links[self.group as usize]
+            .messages.iter().map(|m| m.moment).filter(|&moment| moment != 0).collect();
+        if send_rounds.len() != moments.len()
+            || interval.iter().filter(|r| r.name == "SEND answer").count() != moments.len()
+            || send_rounds.iter().any(|&seed| seed + 1 >= bat_round)
+        {
             return Err(format!("G1 REQ: unexpected SEND rounds {send_rounds:?}"));
         }
 
-        let previous_rows = self
-            .session
-            .statement()
-            .checked_group(self.group)?
-            .rows
-            .len();
-
-        if previous_rows != 874 {
-            return Err("G1 REQ: carried CS inventory".into());
+        let previous_rows = group.rows.len();
+        for (moment, seed) in moments.into_iter().zip(send_rounds) {
+            self.later_group2(proof, chain, moment, seed)?;
         }
-
-        let last_moment = self.request.request.links[2]
-            .messages
-            .last()
-            .ok_or("G1 REQ: missing messages")?
-            .moment;
-
-        if last_moment != 2 {
-            return Err("G1 REQ: invalid moment count".into());
-        }
-
-        self.later_group2(proof, chain, 1, 4191)?;
-        self.later_group2(proof, chain, 2, 4194)?;
 
         self.layout
             .validate(&self.request.request, self.session.statement().codes())?;
 
-        let expected = [
-            (2, "U3", 1, 166688, 1),
-            (2, "ZZ", 128, 131072, 2),
-            (2, "BZ", 32, 2048, 2),
-            (2, "M0", 2731, 247, 0),
-            (2, "M1", 2731, 247, 0),
-            (2, "M2", 2731, 247, 0),
-            (2, "M3", 1366, 160, 0),
-            (2, "M4", 1366, 14, 0),
-            (2, "M5", 2731, 2048, 0),
-            (2, "M6", 2731, 96, 0),
-            (2, "M7", 2731, 20, 0),
-            (0, "M7", 2731, 20, 0),
-        ];
-
-        for (born, name, nr, nc, moment) in expected {
-            let a = self
-                .layout
-                .find(born, name)
-                .ok_or("G1 REQ: missing array")?;
-
-            if a.matrix.size_i != nr || a.matrix.size_c != nc {
-                return Err(format!("G1 REQ: geometry {born}/{name}"));
-            }
-
-            let m = &self.request.request.links[born].messages[a.message];
-
-            if m.moment != moment {
-                return Err("G1 REQ: wrong array moment".into());
-            }
-
-            let oracle = self
-                .bindings
-                .resolve(&self.request.request, 2, born, a.message)?;
-
+        let arrays: std::collections::BTreeSet<_> = equation.terms.iter()
+            .map(|term| (term.born, term.array.as_str())).collect();
+        for (born, name) in arrays {
+            let array = self.layout.find(born, name).ok_or("G1 REQ: missing array")?;
+            let oracle = self.bindings.resolve(&self.request.request, 2, born, array.message)?;
             let place = self.book.place(oracle).ok_or("G1 REQ: missing placement")?;
-
             let group = self.session.statement().checked_group(self.group)?;
-
             if !group.members.contains(&oracle) {
                 return Err("G1 REQ: inaccessible oracle".into());
             }
-
-            if born == 0 && name == "M7" && oracle != 15 {
-                return Err("G1 REQ: incorrect inherited M7".into());
-            }
-
             println!(
                 "G1_ARRAY_BOUND born={} name={} rows={} cols={} message={} oracle={} tree={} part={}",
-                born, name, nr, nc, a.message,
+                born, name, array.matrix.size_i, array.matrix.size_c, array.message,
                 oracle, place.tree, place.part,
             );
         }
@@ -4080,7 +4046,7 @@ impl Group2Start {
 
         let before = self.session.left(mask_oracle)?;
 
-        if mask_oracle != 16 || before != 8191 {
+        if before < used {
             return Err("G1 REQ: invalid mask ledger".into());
         }
 
@@ -4142,7 +4108,7 @@ impl Group2Start {
 
         inherited.born = 2;
 
-        if crate::model_physical_req::validate_g1_handoff(&bad, &self.layout, 3203, 2004).is_ok() {
+        if crate::model_physical_req::validate_g1_handoff(&bad, &self.layout, used, outgoing).is_ok() {
             return Err("G1 REQ: wrong stream origin accepted".into());
         }
 
@@ -4172,7 +4138,7 @@ impl Group2Start {
 
         let after = self.session.left(mask_oracle)?;
 
-        if before.checked_sub(after) != Some(3203) || after != 4988 {
+        if before.checked_sub(after) != Some(used) {
             return Err("G1 REQ: mask accounting".into());
         }
 
@@ -4203,6 +4169,35 @@ impl Group2Start {
             equation.on_masks.len(),
             after,
         );
+
+        if !row.runs.is_empty() || row.units.len() != equation.on_masks.len()
+            || row.units.iter().zip(&equation.on_masks).enumerate().any(|(i, (unit, &value))| {
+                unit.oracle != mask_oracle
+                    || unit.part != flashprove_iop::relation::Part::Mask
+                    || unit.index != i as u64
+                    || unit.coeff != value
+            })
+        {
+            return Err("G1 REQ: mask prefix mismatch".into());
+        }
+        if std::env::var_os("FP_MIG01_REQ_ADMISSION_TRACE").is_some() {
+            println!(
+                "G1_ADMIT_HANDOFF {bat_round} {} {rows_before} {} {} {mask_oracle} {before} {used} {after}",
+                self.group, group.rows.len(), row.forms.len(),
+            );
+            let emit = |kind: &str, j, value: E| {
+                let [a, b, c] = value.0.map(|limb| limb.value());
+                println!("G1_ADMIT_VALUE {kind} {j} {a} {b} {c}");
+            };
+            emit("target", 0, row.target);
+            for form in &row.forms {
+                println!("G1_ADMIT_FORM {} {}", form.oracle, form.c.tensors.len());
+            }
+            println!("G1_ADMIT_RUN {mask_oracle} 0 1 {}", row.units.len());
+            for unit in &row.units {
+                emit("mask", unit.index as usize, unit.coeff);
+            }
+        }
 
         // A second use of the same mask prefix must reject.
         if self
@@ -4240,7 +4235,7 @@ impl Group2Start {
 
         println!("G1_UNTESTED_SESSION_REJECTED=PASS");
 
-        self.next_round = 4856;
+        self.next_round = bat_round;
 
         println!("G1_REQ_ADMISSION=PASS");
         println!("G1_REQ_DISCHARGE=PENDING");
