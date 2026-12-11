@@ -1557,12 +1557,14 @@ fn run_audit_core(
             weight_merge.outgoing_slot,
         )?;
 
-        if segment_batch.next != 1516
-            || segment_batch.row.entries.len() != 166688
-            || settled_masks.coefficients.len() != 3202
-            || settled_masks.coefficients.contains_key(&2004)
-            || lookup.state.next_slot != 3203
-            || lookup.state.at + 1 != 4856
+        let used = lookup.state.next_slot;
+        let outgoing = weight_merge.outgoing_slot;
+        let u3_capacity = u3_len.checked_next_power_of_two()
+            .ok_or("G1 SETTLEMENT: U3 capacity overflow")?;
+        if segment_batch.next != claim_plan.total
+            || segment_batch.row.entries.len() != u3_len
+            || settled_masks.coefficients.len() != used as usize - 1
+            || settled_masks.coefficients.contains_key(&outgoing)
         {
             return Err("G1 SETTLEMENT: final inventory mismatch".into());
         }
@@ -1572,15 +1574,15 @@ fn run_audit_core(
         let mut invalid = segment_batch.row.hidden.clone();
 
         invalid.add_scaled(
-            &flashprove_iop::hidden::Affine::slot(2004),
+            &flashprove_iop::hidden::Affine::slot(outgoing),
             flashprove_field::Ext3::ONE,
         );
 
         if crate::model_segment_batch::check_free_slot(
             &invalid,
             &lookup.state.slots,
-            3203,
-            2004,
+            used,
+            outgoing,
         )
         .is_ok()
         {
@@ -1593,13 +1595,15 @@ fn run_audit_core(
         // mask constraint must also be rejected.
         let mut missing = segment_batch.row.hidden.clone();
 
-        missing.slots.remove(&0);
+        let local_slot = *settled_masks.coefficients.keys().next()
+            .ok_or("G1 SETTLEMENT: missing local mask inventory")?;
+        missing.slots.remove(&local_slot);
 
         if crate::model_segment_batch::check_free_slot(
             &missing,
             &lookup.state.slots,
-            3203,
-            2004,
+            used,
+            outgoing,
         )
         .is_ok()
         {
@@ -1613,17 +1617,17 @@ fn run_audit_core(
         let partial_equation = crate::model_physical_req::partial_equation(
             &segment_batch.row,
             &settled_masks,
-            2,
-            166688,
-            262144,
-            3203,
+            lookup.group,
+            u3_len,
+            u3_capacity,
+            used as usize,
         )?;
 
         if partial_equation.terms.len() != 1
-            || partial_equation.terms[0].born != 2
+            || partial_equation.terms[0].born != lookup.group
             || partial_equation.terms[0].array != "U3"
-            || partial_equation.on_masks.len() != 3203
-            || partial_equation.on_masks[2004] != flashprove_field::Ext3::ZERO
+            || partial_equation.on_masks.len() != used as usize
+            || partial_equation.on_masks[outgoing as usize] != flashprove_field::Ext3::ZERO
             || partial_equation.target != flashprove_field::Ext3::ZERO - settled_masks.constant
         {
             return Err("G1 SETTLEMENT: partial REQ inventory".into());
@@ -1635,7 +1639,7 @@ fn run_audit_core(
 
         let mut nonzero = 0_usize;
 
-        for j in 0..262144_u64 {
+        for j in 0..u3_capacity as u64 {
             let expected = segment_batch
                 .row
                 .entries
@@ -1654,16 +1658,16 @@ fn run_audit_core(
             }
         }
 
-        if nonzero != 166688 {
+        if nonzero != u3_len {
             return Err("G1 SETTLEMENT: physical U3 support".into());
         }
 
         println!(
             "G1_PHYSICAL_U3_OK logical={} capacity={} nonzero={} zero_padding={}",
-            166688,
-            262144,
+            u3_len,
+            u3_capacity,
             nonzero,
-            262144 - nonzero,
+            u3_capacity - nonzero,
         );
 
         println!("G1_SETTLED_RAW={:?}", segment_batch.row.hidden.constant,);
@@ -1688,6 +1692,27 @@ fn run_audit_core(
     partial_equation.terms.len(),
     lookup.state.at + 1,
 );
+
+        if std::env::var_os("FP_MIG01_ORDERED_SETTLEMENT_TRACE").is_some() {
+            let emit = |kind: &str, j, x: flashprove_field::Ext3| {
+                let [a, b, c] = x.0.map(flashprove_field::Fp::value);
+                println!("G1_BATCH_VALUE {kind} {j} {a} {b} {c}");
+            };
+            let raw = segment_batch.row.hidden.constant;
+            println!("G1_BATCH_INVENTORY {} {used}", segment_batch.next);
+            emit("chi", 0, smallness_claims.chi);
+            emit("raw", 0, raw);
+            emit("shift", 0, settled_masks.constant - raw);
+            emit("constant", 0, settled_masks.constant);
+            emit("target", 0, partial_equation.target);
+            for (j, &value) in partial_equation.on_masks.iter().enumerate() {
+                emit("mask", j, value);
+            }
+            println!("G1_BATCH_U3_LENGTH {u3_len}");
+            for j in 0..u3_len {
+                emit("u3", j, u3.on_columns.at(j as u64)?);
+            }
+        }
 
         println!("G1_ORDERED_SETTLEMENT_NATIVE=PASS");
         println!("G1_PHYSICAL_U3_NATIVE=PASS");
