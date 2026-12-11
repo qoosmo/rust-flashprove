@@ -1878,19 +1878,11 @@ fn run_audit_core(
 
         let bat = admitted.batch_group2(&proof, first)?;
 
-        if bat.group != 2
-            || bat.fresh_mask != 19
-            || bat.next_round != 4857
-            || bat.fold_shape.layout.members != [14, 15, 16, 17, 18, 20, 21]
-            || bat.row.kept.len() != 2
-            || bat.row.d.len() != 8192
-        {
-            return Err("G1 BAT: final handoff geometry".into());
+        if bat.group != entry.0 || bat.fresh_mask != entry.2 || bat.next_round != bat_round + 1 {
+            return Err("G1 BAT: final handoff cursor".into());
         }
 
-        // Check the independently reconstructed
-        // weight functional remains available.
-        if lin_pending.matrix_rows() != 59392 || lin_pending.target() != weight_merge.fvp {
+        if lin_pending.matrix_rows() != weight_layout.rows || lin_pending.target() != weight_merge.fvp {
             return Err("G1 BAT: pending LIN functional lost".into());
         }
 
