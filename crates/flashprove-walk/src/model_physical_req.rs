@@ -531,7 +531,7 @@ pub fn append_symbol_ties(
     Ok(())
 }
 
-/// G0 physical symbol terms derived from the same policy matrix plan as the ties.
+/// Feed-forward physical symbol terms derived from the same policy matrix plan as the ties.
 pub fn append_symbol_ties_plan(
     equation: &mut ReqEquation,
     ties: &[flashprove_iop::smallness_ties::MatrixTie],
@@ -539,7 +539,7 @@ pub fn append_symbol_ties_plan(
     chi:E,
     born:usize,
 ) -> Result<(), &'static str> {
-    if ties.len()!=9 || plan.matrices.len()!=9 || plan.tau!=ZZ_ROWS || chi==E::ZERO || born!=0 {
+    if ties.len()!=9 || plan.matrices.len()!=9 || plan.tau!=ZZ_ROWS || chi==E::ZERO || !matches!(born, 0 | 2) {
         return Err("MODEL PHYSICAL: symbol plan inventory");
     }
     let mut terms=Vec::with_capacity(9);
@@ -555,8 +555,19 @@ pub fn append_symbol_ties_plan(
         }
         let mut columns=tie.symbol_columns.clone();
         columns.resize(m.columns.next_power_of_two(),E::ZERO);
-        terms.push(ReqTerm{born,array:format!("M{mu}"),scale:E::ONE,on_rows,
-            on_columns:IndexWeights::written(columns)});
+        let (origin, array) = if born == 2 {
+            let (origin, name) = G1_SYMBOL_IDENTITIES[mu];
+            (origin, name.to_owned())
+        } else {
+            (born, format!("M{mu}"))
+        };
+        terms.push(ReqTerm {
+            born: origin,
+            array,
+            scale: E::ONE,
+            on_rows,
+            on_columns: IndexWeights::written(columns),
+        });
     }
     equation.terms.extend(terms);
     Ok(())
@@ -1671,43 +1682,30 @@ pub(crate) const G1_SYMBOL_IDENTITIES: [(usize, &str); 9] = [
     (0, "M7"),
 ];
 
-pub(crate) fn g1_shape(born: usize, array: &str) -> Result<(usize, usize), &'static str> {
+fn g1_term_count(born: usize, array: &str) -> Option<usize> {
     match (born, array) {
-        (2, "U3") => Ok((1, 166688)),
-        (2, "ZZ") => Ok((128, 131072)),
-        (2, "BZ") => Ok((32, 2048)),
-        _ => {
-            let mu = G1_SYMBOL_IDENTITIES
-                .iter()
-                .position(|&(b, n)| b == born && n == array)
-                .ok_or("G1 PHYSICAL: array identity")?;
-
-            let (_, rows, columns) = G0_SYMBOLS[mu];
-
-            Ok((rows.div_ceil(3), columns))
-        }
+        (2, "U3") => Some(1),
+        (2, "ZZ") => Some(4),
+        (2, "BZ") => Some(3),
+        id if G1_SYMBOL_IDENTITIES.contains(&id) => Some(1),
+        _ => None,
     }
 }
 
-/// Check the declared physical geometry against
-/// the parsed request layout.
-///
-/// This is not yet a live oracle binding check.
 fn g1_layout_shape(
     layout: &flashprove_iop::req_layout::ReqLayout,
     born: usize,
     array: &str,
 ) -> Result<(usize, usize), &'static str> {
-    let (rows, cols) = g1_shape(born, array)?;
-
-    let entry = layout
-        .find(born, array)
-        .ok_or("G1 PHYSICAL: missing layout array")?;
-
-    if entry.matrix.size_i != rows as u64 || entry.matrix.size_c != cols as u64 {
-        return Err("G1 PHYSICAL: request layout shape mismatch");
+    if g1_term_count(born, array).is_none() {
+        return Err("G1 PHYSICAL: array identity");
     }
-
+    let entry = layout.find(born, array).ok_or("G1 PHYSICAL: missing layout array")?;
+    let rows = usize::try_from(entry.matrix.size_i).map_err(|_| "G1 PHYSICAL: row size")?;
+    let cols = usize::try_from(entry.matrix.size_c).map_err(|_| "G1 PHYSICAL: column size")?;
+    if rows == 0 || cols == 0 {
+        return Err("G1 PHYSICAL: empty layout array");
+    }
     Ok((rows, cols))
 }
 
@@ -1717,6 +1715,8 @@ fn g1_layout_shape(
 pub fn validate_g1_handoff(
     equation: &ReqEquation,
     layout: &flashprove_iop::req_layout::ReqLayout,
+    used: u32,
+    outgoing: u32,
 ) -> Result<(), &'static str> {
     use std::collections::BTreeMap;
 
@@ -1743,12 +1743,12 @@ pub fn validate_g1_handoff(
         return Err("G1 PHYSICAL: incomplete term inventory");
     }
 
-    if equation.on_masks.len() != 3203 {
+    if outgoing >= used || equation.on_masks.len() != used as usize {
         return Err("G1 PHYSICAL: mask inventory");
     }
 
     for (j, &coefficient) in equation.on_masks.iter().enumerate() {
-        if (coefficient == E::ZERO) != (j == 2004) {
+        if (coefficient == E::ZERO) != (j == outgoing as usize) {
             return Err("G1 PHYSICAL: incorrect free mask");
         }
     }
@@ -1766,99 +1766,35 @@ pub fn assemble_g1(
     mut equation: ReqEquation,
     claims: &crate::model_smallness_claims::SmallnessClaims,
     reads: &flashprove_iop::smallness_reads::Reads,
+    plan: &flashprove_iop::smallness::Plan,
     layout: &flashprove_iop::req_layout::ReqLayout,
 ) -> Result<ReqEquation, &'static str> {
     if equation.terms.len() != 1
         || equation.terms[0].born != 2
         || equation.terms[0].array != "U3"
-        || equation.on_masks.len() != 3203
         || claims.chi == E::ZERO
-        || claims.plan.total != 1516
-        || claims.plan.reads != 1155
-        || claims.ties.len() != 9
-        || reads.rows.len() != 1155
-        || reads.covered_entries != 166688
+        || claims.plan.ties != plan.matrices.len()
+        || claims.ties.len() != claims.plan.ties
+        || reads.rows.len() != claims.plan.reads
     {
         return Err("G1 PHYSICAL: initial inventory");
     }
 
-    // Verify every array identity before assembly.
-    for &(born, name) in &G1_SYMBOL_IDENTITIES {
-        g1_layout_shape(layout, born, name)?;
+    if g1_layout_shape(layout, 2, "U3")? != (1, reads.covered_entries)
+        || g1_layout_shape(layout, 2, "ZZ")? != (plan.tau, plan.zz_columns())
+        || g1_layout_shape(layout, 2, "BZ")? != (32, 2048)
+    {
+        return Err("G1 PHYSICAL: digit or U3 layout shape");
     }
-
-    for name in ["U3", "ZZ", "BZ"] {
-        g1_layout_shape(layout, 2, name)?;
+    for (&(born, name), matrix) in G1_SYMBOL_IDENTITIES.iter().zip(&plan.matrices) {
+        if g1_layout_shape(layout, born, name)? != (matrix.rows.div_ceil(3), matrix.columns) {
+            return Err("G1 PHYSICAL: symbol layout shape");
+        }
     }
-
-    let target = equation.target;
 
     append_digit_bindings(&mut equation, claims, 2)?;
-
-    if equation.terms.len() != 6 {
-        return Err("G1 PHYSICAL: digit term inventory");
-    }
-
     append_smallness_zz(&mut equation, &claims.ties, reads, 2)?;
-
-    if equation.terms.len() != 8 {
-        return Err("G1 PHYSICAL: ZZ virtual inventory");
-    }
-
-    let mut packed = 0_usize;
-
-    for (mu, tie) in claims.ties.iter().enumerate() {
-        if tie.matrix != mu {
-            return Err("G1 PHYSICAL: symbol order");
-        }
-
-        let (born, name) = G1_SYMBOL_IDENTITIES[mu];
-
-        // Reuse the validated geometric factor kernel.
-        // Replace the G0-local identity by the actual
-        // G1 commitment identity.
-        let mut term = symbol_term(tie, claims.chi, born)?;
-
-        term.array = name.into();
-
-        let (rows, cols) = g1_layout_shape(layout, born, name)?;
-
-        if tie.symbol_rows.len() != rows || tie.symbol_columns.len() != cols {
-            return Err("G1 PHYSICAL: symbol factor shape");
-        }
-
-        // Check the complete one-dimensional factors
-        // against the prebatched matrix tie.
-        for (i, &v) in tie.symbol_rows.iter().enumerate() {
-            if term.scale * term.on_rows.at(i as u64)? != v {
-                return Err("G1 PHYSICAL: symbol row mismatch");
-            }
-        }
-
-        for (j, &v) in tie.symbol_columns.iter().enumerate() {
-            if term.on_columns.at(j as u64)? != v {
-                return Err("G1 PHYSICAL: symbol column mismatch");
-            }
-        }
-
-        println!(
-            "G1_SYMBOL_IDENTITY matrix={} born={} array={} rows={} columns={}",
-            mu, born, name, rows, cols,
-        );
-
-        packed = packed
-            .checked_add(rows)
-            .ok_or("G1 PHYSICAL: packed overflow")?;
-
-        equation.terms.push(term);
-    }
-
-    if packed != 21849 || equation.target != target {
-        return Err("G1 PHYSICAL: final geometry");
-    }
-
-    validate_g1_handoff(&equation, layout)?;
-
+    append_symbol_ties_plan(&mut equation, &claims.ties, plan, claims.chi, 2)?;
     Ok(equation)
 }
 
@@ -1868,40 +1804,56 @@ pub fn export_g1_physical(
     equation: &ReqEquation,
     layout: &flashprove_iop::req_layout::ReqLayout,
 ) -> Result<(), &'static str> {
-    if std::env::var_os("RUSTFLASH_G1_DUMP").is_none() {
+    let old_trace = std::env::var_os("RUSTFLASH_G1_DUMP").is_some();
+    let trace = std::env::var_os("FP_MIG01_PHYSICAL_REQ_TRACE").is_some();
+    if !old_trace && !trace {
         return Ok(());
     }
 
-    validate_g1_handoff(equation, layout)?;
-
+    let mut ordinals = std::collections::BTreeMap::new();
     for (id, term) in equation.terms.iter().enumerate() {
-        let (rows, cols) = g1_shape(term.born, &term.array)?;
-
-        println!(
-            "G1_PHYS_RUST_TERM {} {} {} {} {}",
-            id, term.born, term.array, rows, cols,
-        );
-
-        for i in 0..rows {
-            println!(
-                "G1_PHYS_RUST row {} {} {:?}",
-                id,
-                i,
-                term.scale * term.on_rows.at(i as u64)?,
-            );
+        let (rows, cols) = g1_layout_shape(layout, term.born, &term.array)?;
+        if old_trace {
+            println!("G1_PHYS_RUST_TERM {id} {} {} {rows} {cols}", term.born, term.array);
+            for i in 0..rows {
+                println!("G1_PHYS_RUST row {id} {i} {:?}", term.scale * term.on_rows.at(i as u64)?);
+            }
+            for j in 0..cols {
+                println!("G1_PHYS_RUST col {id} {j} {:?}", term.on_columns.at(j as u64)?);
+            }
         }
-
-        for j in 0..cols {
-            println!(
-                "G1_PHYS_RUST col {} {} {:?}",
-                id,
-                j,
-                term.on_columns.at(j as u64)?,
-            );
+        if trace {
+            let ordinal = ordinals.entry((term.born, term.array.as_str())).or_insert(0);
+            // Rust appends the ZZ tie row before the reads row.
+            let reference_index = match (term.array.as_str(), *ordinal) {
+                ("ZZ", 2) => 3,
+                ("ZZ", 3) => 2,
+                _ => *ordinal,
+            };
+            *ordinal += 1;
+            let pivot = term.on_rows.at(0)?;
+            let inv = inverse(pivot).ok_or("G1 PHYSICAL: zero trace pivot")?;
+            let emit = |x: E| {
+                let [a, b, c] = x.0.map(flashprove_field::Fp::value);
+                println!("G1_REQ_VALUE {a} {b} {c}");
+            };
+            println!("G1_REQ_TERM {} {} {reference_index} {rows} {cols}", term.born, term.array);
+            for i in 0..rows {
+                emit(term.on_rows.at(i as u64)? * inv);
+            }
+            let scale = term.scale * pivot;
+            for j in 0..cols {
+                emit(scale * term.on_columns.at(j as u64)?);
+            }
         }
     }
 
-    println!("G1_PHYS_RUST_END {}", equation.terms.len());
+    if old_trace {
+        println!("G1_PHYS_RUST_END {}", equation.terms.len());
+    }
+    if trace {
+        println!("G1_REQ_END {}", equation.terms.len());
+    }
 
     Ok(())
 }
@@ -1912,48 +1864,39 @@ mod g1_physical_tests {
 
     #[test]
     fn g1_owned_symbol_geometry() {
-        for mu in 0..8 {
-            let (born, name) = G1_SYMBOL_IDENTITIES[mu];
-
-            let (_, rows, cols) = G0_SYMBOLS[mu];
-
+        for &(born, name) in &G1_SYMBOL_IDENTITIES[..8] {
             assert_eq!(born, 2);
-
-            assert_eq!(g1_shape(born, name), Ok((rows.div_ceil(3), cols)));
+            assert_eq!(g1_term_count(born, name), Some(1));
         }
     }
 
     #[test]
     fn g1_inherited_stream_geometry() {
         assert_eq!(G1_SYMBOL_IDENTITIES[8], (0, "M7"));
-
-        assert_eq!(g1_shape(0, "M7"), Ok((2731, 20)));
+        assert_eq!(g1_term_count(0, "M7"), Some(1));
     }
 
     #[test]
     fn g1_nonexistent_owned_input_rejected() {
-        assert!(g1_shape(2, "M8").is_err());
+        assert_eq!(g1_term_count(2, "M8"), None);
     }
 
     #[test]
     fn g1_foreign_wrong_origin_rejected() {
-        assert!(g1_shape(1, "M7").is_err());
-        assert!(g1_shape(0, "M8").is_err());
+        assert_eq!(g1_term_count(1, "M7"), None);
+        assert_eq!(g1_term_count(0, "M8"), None);
     }
 
     #[test]
     fn g1_digit_geometry() {
-        assert_eq!(g1_shape(2, "ZZ"), Ok((128, 131072)));
-
-        assert_eq!(g1_shape(2, "BZ"), Ok((32, 2048)));
-
-        assert_eq!(g1_shape(2, "U3"), Ok((1, 166688)));
+        assert_eq!(g1_term_count(2, "ZZ"), Some(4));
+        assert_eq!(g1_term_count(2, "BZ"), Some(3));
+        assert_eq!(g1_term_count(2, "U3"), Some(1));
     }
 
     #[test]
     fn g1_distinct_physical_identities() {
         let ids: std::collections::BTreeSet<_> = G1_SYMBOL_IDENTITIES.into_iter().collect();
-
         assert_eq!(ids.len(), 9);
         assert!(ids.contains(&(0, "M7")));
         assert!(ids.contains(&(2, "M7")));

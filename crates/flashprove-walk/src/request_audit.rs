@@ -1721,10 +1721,11 @@ fn run_audit_core(
             partial_equation,
             &smallness_claims,
             &functional_reads,
+            &smallness.plan,
             &group2.layout,
         )?;
 
-        crate::model_physical_req::validate_g1_handoff(&physical, &group2.layout)?;
+        crate::model_physical_req::validate_g1_handoff(&physical, &group2.layout, used, outgoing)?;
 
         let mut inventory = std::collections::BTreeMap::new();
 
@@ -1746,8 +1747,8 @@ fn run_audit_core(
 
         if inventory.len() != 12
             || physical.terms.len() != 17
-            || physical.on_masks.len() != 3203
-            || physical.on_masks[2004] != flashprove_field::Ext3::ZERO
+            || physical.on_masks.len() != used as usize
+            || physical.on_masks[outgoing as usize] != flashprove_field::Ext3::ZERO
             || physical.target != flashprove_field::Ext3::ZERO - settled_masks.constant
         {
             return Err("G1 PHYSICAL: incomplete handoff".into());
@@ -1766,7 +1767,7 @@ fn run_audit_core(
         inherited.born = 2;
         inherited.array = "M8".into();
 
-        if crate::model_physical_req::validate_g1_handoff(&invalid, &group2.layout)
+        if crate::model_physical_req::validate_g1_handoff(&invalid, &group2.layout, used, outgoing)
             .is_ok()
         {
             return Err("G1 PHYSICAL: wrong inherited identity accepted".into());
@@ -1787,7 +1788,7 @@ fn run_audit_core(
 
         inherited.born = 2;
 
-        if crate::model_physical_req::validate_g1_handoff(&invalid, &group2.layout)
+        if crate::model_physical_req::validate_g1_handoff(&invalid, &group2.layout, used, outgoing)
             .is_ok()
         {
             return Err("G1 PHYSICAL: same-shape wrong origin accepted".into());
@@ -1801,7 +1802,7 @@ fn run_audit_core(
 
         invalid.terms.pop();
 
-        if crate::model_physical_req::validate_g1_handoff(&invalid, &group2.layout)
+        if crate::model_physical_req::validate_g1_handoff(&invalid, &group2.layout, used, outgoing)
             .is_ok()
         {
             return Err("G1 PHYSICAL: missing term accepted".into());
@@ -1813,9 +1814,9 @@ fn run_audit_core(
         // must remain unconstrained by this equation.
         let mut invalid = physical.clone();
 
-        invalid.on_masks[2004] = flashprove_field::Ext3::ONE;
+        invalid.on_masks[outgoing as usize] = flashprove_field::Ext3::ONE;
 
-        if crate::model_physical_req::validate_g1_handoff(&invalid, &group2.layout)
+        if crate::model_physical_req::validate_g1_handoff(&invalid, &group2.layout, used, outgoing)
             .is_ok()
         {
             return Err("G1 PHYSICAL: invalid free mask accepted".into());
@@ -1831,7 +1832,7 @@ fn run_audit_core(
     physical.terms.len(),
     inventory.len(),
     physical.on_masks.len(),
-    2004,
+    outgoing,
     physical.target,
     lookup.state.at + 1,
 );

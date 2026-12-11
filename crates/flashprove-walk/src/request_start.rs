@@ -3961,8 +3961,6 @@ impl Group2Start {
         chain: &ChainWalk,
         equation: &ReqEquation,
     ) -> Result<Self, String> {
-        crate::model_physical_req::validate_g1_handoff(equation, &self.layout)?;
-
         if self.group != 2
             || self.next_round != 3207
             || self.carrying != 14
@@ -3970,6 +3968,8 @@ impl Group2Start {
         {
             return Err("G1 REQ: invalid entry state".into());
         }
+
+        crate::model_physical_req::validate_g1_handoff(equation, &self.layout, 3203, 2004)?;
 
         let send_rounds: Vec<_> = chain
             .rounds
@@ -4142,7 +4142,7 @@ impl Group2Start {
 
         inherited.born = 2;
 
-        if crate::model_physical_req::validate_g1_handoff(&bad, &self.layout).is_ok() {
+        if crate::model_physical_req::validate_g1_handoff(&bad, &self.layout, 3203, 2004).is_ok() {
             return Err("G1 REQ: wrong stream origin accepted".into());
         }
 
