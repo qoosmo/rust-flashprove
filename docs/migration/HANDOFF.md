@@ -1,6 +1,6 @@
 # FlashProve Rust migration handoff
 
-Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `6cf783beee6f3e8f3300ec3d80e4d9bf3cc919f1`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
+Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `0a0246f5c8c2c90812de4a88162a34bfba0314e6`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
 
 Resume CPU prover work from `migration/mig02-merkle-generation` at `864a50bf8aa0da1907ad1873ff7deab4e413df91`. Its five targeted tests, targeted Clippy and the pinned C++ salt vector passed. The milestones cover CPU row encoding, oracle assembly and openings, and OS-generated per-leaf salts. [Leaf salts and reproduction](https://github.com/qoosmo/rust-flashprove/blob/864a50bf8aa0da1907ad1873ff7deab4e413df91/docs/migration/MIG-02-CPU-LEAF-SALTS.md)
 
@@ -34,7 +34,11 @@ G1 non-embedding weight merge starts at round 5054. It derives the 32 claim slot
 
 At round 5076, G1 uses the policy layout's 3,076,096 gamma rows and recomputes gamma from all 32 ordered claims. The C++ differential compares the ordered claim slots and unit IDs, 1,706 factor and reduced-scalar values, and 253,780 nonzero gamma entries per fixture. Matching the row count and every nonzero index and value identifies the zero rows as well.
 
-Both audits exit 1 at `LIN: invalid G1 pending handoff`. The pending row has an 18-coordinate point and spans rows `253780..507560`. The admission check still requires 59,392 matrix rows, 11 coordinates and the small-model span `28676..57352`. Full-size public verification remains open. The release workspace rerun in an isolated Cargo target passed 815 tests with zero failures and five ignored. The initial run's verifier doctest could not find its dependency artifact in the shared build directory. The authorized rejection differential passed 22/22. The workspace format check found existing formatting differences. Strict Clippy stops on existing empty lines after doc comments in `flashprove-iop/src/relation.rs` at lines 539 and 857.
+At round 5076, G1 admits the pending LIN functional over policy-derived rows `253780..507560` within the 3,076,096-row matrix. The span comes from the lowest and highest live G1 units. The G0 span also covers the embedding unit and can overlap the G1 span. The 18-coordinate column point is in low-bit-first order. The merge target from scalar slot 2694 binds to index-mask oracle 4, entry 1, with the merge beta as its coefficient. The Rust request allocates the G0 and G1 entries from the sampled index-mask ledger in order and preserves them for LIN BATT. Pinned C++ and Rust compare the span, matrix size, column point, source scalar slot, mask identity, target and beta in 21 records per fixture.
+
+Both full-size audits exit 1 at `SMALLNESS: unsupported reference geometry`. G1 still passes the small-model b-plane width of 2,048 to the smallness receiver, which checks it against the live tensor plan. Full-size public verification remains open.
+
+The isolated release workspace passed 815 tests with zero failures and five ignored. Both small-fixture audits reached LIN BATT with all three pending rows and exited successfully. The authorized CLI differential passed 22/22. Existing formatting differences and the two strict Clippy errors for blank lines after doc comments in `flashprove-iop/src/relation.rs` remain.
 
 On the parallel G0 branch, both full-size audits admitted a 17-term physical request with 4,059 mask coefficients, ran FOLD and reconstructed 3,285 code-switch symbols across 219 draws. Both stopped at `G1 CS: unexpected reference boundary` because that branch still enforced the small reference rounds 1665 and 1666. The integration branch takes the continuation from policy-shaped state.
 
@@ -76,7 +80,8 @@ for profile in full-size full-size-clipped-gap; do
   grep -F 'G1_SEMANTICS_HANDOFF equations=439 slots=2656 next_round=5054' "$profile-audit.log"
   grep -F 'G1_WEIGHT_MERGE_HANDOFF claims=32 lk=18 outgoing_slot=2694 local_masks=70 next_slot=2695 next_round=5076' "$profile-audit.log"
   grep -F 'G1_WEIGHT_GAMMA_RECOMPUTED=PASS' "$profile-audit.log"
-  grep -F 'LIN: invalid G1 pending handoff' "$profile-audit.log"
+  grep -F 'LIN_PENDING_G1_LIVE=PASS' "$profile-audit.log"
+  grep -F 'SMALLNESS: unsupported reference geometry' "$profile-audit.log"
 done
 cargo test --workspace --release --offline --locked
 cargo build --release --locked --offline \
@@ -315,7 +320,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_MERGE_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-merge-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'LIN: invalid G1 pending handoff' "$profile-g1-merge-rust.log"
+  grep -F 'SMALLNESS: unsupported reference geometry' "$profile-g1-merge-rust.log"
   python3 scripts/compare_g1_weight_merge.py \
     "$profile-g1-merge-rust.log" "$profile-g1-merge-cpp.log"
 done
@@ -356,16 +361,55 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_FACTORS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-factors-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'LIN: invalid G1 pending handoff' "$profile-g1-factors-rust.log"
+  grep -F 'SMALLNESS: unsupported reference geometry' "$profile-g1-factors-rust.log"
   python3 scripts/compare_g1_weight_factors.py \
     "$profile-g1-factors-rust.log" "$profile-g1-factors-cpp.log"
 done
 CARGO_TARGET_DIR="$(mktemp -d)" cargo test --workspace --release --offline --locked
 ```
 
+## G1 pending LIN differential
+
+The comparison uses the pinned C++ source plus only the pending LIN trace patch. These commands reproduce the macOS GCC 15 build. The source digest is the pinned build's digest.
+
+```bash
+TRACE_UPSTREAM=$(mktemp -d)
+LIN_TRACE_PATCH="$PWD/scripts/g1_pending_lin_cpp_trace.patch"
+git -C "$UPSTREAM" archive 9e2bdd8ff5bf9c62f18263d7dac189b0400b260c | tar -x -C "$TRACE_UPSTREAM"
+(cd "$TRACE_UPSTREAM" && git apply "$LIN_TRACE_PATCH")
+export CP_VERIFY_G1_LIN="$TRACE_UPSTREAM/cp_verify"
+(
+  cd "$TRACE_UPSTREAM/verifier/src"
+  g++-15 -isysroot "$(xcrun --show-sdk-path)" -B /usr/bin/ -O2 -fno-ipa-modref \
+    -std=c++17 -pthread -I. -I../../blocks -I../../prover -DBLK_FIELD=2 \
+    -DBLK_COUNT_HASH_CALLS=1 -DSERVING_BUILD=1 -DDIGEST_WORDS=8 \
+    '-DVF_SOURCE_DIGEST="b454276003ab35a2426798e75b3ab9da149d9dbb7b7f148c34996a8e76a3338e"' \
+    cp_verify.cpp -o "$CP_VERIFY_G1_LIN"
+)
+cargo build -p flashprove-walk --bin mig01_inference_replay --release --offline --locked
+for profile in full-size full-size-clipped-gap; do
+  p="$UPSTREAM/examples/$profile"
+  args=(-id "$(cat "$p/ID.txt")" -q)
+  if [[ $profile == full-size-clipped-gap ]]; then
+    args+=(-policy clipped-gap,25856,512,1,15,8)
+  fi
+  FP_MIG01_PENDING_LIN_TRACE=1 "$CP_VERIFY_G1_LIN" "$p/config" "$p/ivk" \
+    "$p/example.req" "$p/example.y" "$p/example.proof" "${args[@]}" \
+    > "$profile-g1-pending-lin-cpp.log" 2>&1
+  status=0
+  FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_PENDING_LIN_TRACE=1 target/release/mig01_inference_replay \
+    "$p" audit > "$profile-g1-pending-lin-rust.log" 2>&1 || status=$?
+  test "$status" -eq 1
+  grep -F 'SMALLNESS: unsupported reference geometry' "$profile-g1-pending-lin-rust.log"
+  python3 scripts/compare_g1_pending_lin.py \
+    "$profile-g1-pending-lin-rust.log" "$profile-g1-pending-lin-cpp.log"
+done
+CARGO_TARGET_DIR="$(mktemp -d)" cargo test --workspace --release --offline --locked
+```
+
 ## Next implementation steps
 
-1. Derive G1 pending LIN geometry from the policy and the live weight units. Validate the pending-row span, column point, target and mask binding against pinned C++ before G1 settlement.
+1. Derive the G1 smallness b-plane width from the live model plan. Validate the full-size smallness matrix geometry and trit reception against pinned C++ before proceeding to G1 settlement.
 2. Replay the remaining layer and attention groups, then the output head and terminal IOPP, BATT and LIN checks. Discharge every pending relation in transcript order.
 3. Validate both full-size profiles through the public authorized verifier. Expand the differential corpus and clear CI failures before closing MIG-01.
 4. Complete the shared CPU prover's field masks and tails, session randomness and draw order, then sumcheck and protocol integration. Native model commitment and native inference generation depend on that engine.
