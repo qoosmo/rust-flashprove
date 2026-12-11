@@ -1,6 +1,6 @@
 # FlashProve Rust migration handoff
 
-Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `9b7f99f5998939bdd5ba2c76bcca91481c950356`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
+Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `7ae5558cb825436b9e0fa0f5c60caf2a11b59c43`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
 
 Resume CPU prover work from `migration/mig02-merkle-generation` at `864a50bf8aa0da1907ad1873ff7deab4e413df91`. Its five targeted tests, targeted Clippy and the pinned C++ salt vector passed. The milestones cover CPU row encoding, oracle assembly and openings, and OS-generated per-leaf salts. [Leaf salts and reproduction](https://github.com/qoosmo/rust-flashprove/blob/864a50bf8aa0da1907ad1873ff7deab4e413df91/docs/migration/MIG-02-CPU-LEAF-SALTS.md)
 
@@ -52,7 +52,9 @@ Full-size G1 starts at round 3862. The admission code scans the live interval up
 
 At round 5828, G1 BAT derives the group layout and ordered row inventory from the live admitted statement. Both fixtures match pinned C++ on the challenge, layout, all 1,324 ordered input kinds and targets, the output target and all 8,192 mask coefficients. The main form and each of the two kept forms match at two deterministic multilinear evaluation points. Main and kept form coverage is evaluation-based. The complete factor comparison for the input REQ equation is recorded above.
 
-Both audits exit 1 at `G1 FOLD: unexpected reference geometry`. The live handoff reaches round 5829 with k=8, h=0, two kept oracles and fresh mask oracle 19. FOLD still expects small-model round 4857 and k=9. G1 FOLD and full-size public verification remain open. Both small-fixture audits passed through LIN BATT. The release workspace passed 815 tests with zero failures and five ignored. The authorized CLI differential passed 22/22. Existing formatting and strict Clippy failures remain.
+G1 FOLD starts at round 5829 and derives k=8 and h=0 from the live BAT layout. Both fixtures match pinned C++ on the initial claim, all eight quadratic polynomials, the FOLD challenges and intermediate targets, and the final target. At round 5838 the carried relation retains two oracles covering 12 rows, together with two complete 8,192-entry mask rows. Both mask rows match coefficient for coefficient. The main form and the two kept forms agree at four coefficient indices and two multilinear evaluation points each.
+
+Both audits exit 1 at `G1 CS: reference boundary`. Code switch still requires the small-model rounds 4867 and 4868. G1 CS and full-size public verification remain open. The workspace passed 815 tests with zero failures and five ignored. Both small-fixture audits exited successfully after LIN BATT. The authorized CLI differential passed 22/22. Existing formatting and strict Clippy failures remain.
 
 The isolated release workspace passed 815 tests with zero failures and five ignored. Both small-fixture audits reached LIN BATT with all three pending rows and exited successfully. The authorized CLI differential passed 22/22. Existing formatting differences and the two strict Clippy errors for blank lines after doc comments in `flashprove-iop/src/relation.rs` remain.
 
@@ -105,7 +107,8 @@ for profile in full-size full-size-clipped-gap; do
   grep -F 'G1_REQ_EQUATION_NATIVE=PASS' "$profile-audit.log"
   grep -F 'G1_REQ_ADMISSION_NATIVE=PASS' "$profile-audit.log"
   grep -F 'G1_FOLD_HANDOFF group=2 fresh_mask=19 next_round=5829 k=8 kept=2 masks=8192' "$profile-audit.log"
-  grep -F 'G1 FOLD: unexpected reference geometry' "$profile-audit.log"
+  grep -F 'G1_CS_HANDOFF group=2 fresh=19 kept=2 kept_rows=12 next_round=5838' "$profile-audit.log"
+  grep -F 'G1 CS: reference boundary' "$profile-audit.log"
 done
 cargo test --workspace --release --offline --locked
 cargo build --release --locked --offline \
@@ -344,7 +347,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_MERGE_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-merge-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'G1 FOLD: unexpected reference geometry' "$profile-g1-merge-rust.log"
+  grep -F 'G1 CS: reference boundary' "$profile-g1-merge-rust.log"
   python3 scripts/compare_g1_weight_merge.py \
     "$profile-g1-merge-rust.log" "$profile-g1-merge-cpp.log"
 done
@@ -385,7 +388,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_FACTORS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-factors-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'G1 FOLD: unexpected reference geometry' "$profile-g1-factors-rust.log"
+  grep -F 'G1 CS: reference boundary' "$profile-g1-factors-rust.log"
   python3 scripts/compare_g1_weight_factors.py \
     "$profile-g1-factors-rust.log" "$profile-g1-factors-cpp.log"
 done
@@ -424,7 +427,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_PENDING_LIN_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-pending-lin-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'G1 FOLD: unexpected reference geometry' "$profile-g1-pending-lin-rust.log"
+  grep -F 'G1 CS: reference boundary' "$profile-g1-pending-lin-rust.log"
   python3 scripts/compare_g1_pending_lin.py \
     "$profile-g1-pending-lin-rust.log" "$profile-g1-pending-lin-cpp.log"
 done
@@ -463,7 +466,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_SMALLNESS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-smallness-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'G1 FOLD: unexpected reference geometry' "$profile-g1-smallness-rust.log"
+  grep -F 'G1 CS: reference boundary' "$profile-g1-smallness-rust.log"
   python3 scripts/compare_g1_smallness.py \
     "$profile-g1-smallness-rust.log" "$profile-g1-smallness-cpp.log"
 done
@@ -502,7 +505,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_DIGIT_FOREST_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-digit-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'G1 FOLD: unexpected reference geometry' "$profile-g1-digit-rust.log"
+  grep -F 'G1 CS: reference boundary' "$profile-g1-digit-rust.log"
   python3 scripts/compare_g1_digit_forest.py \
     "$profile-g1-digit-rust.log" "$profile-g1-digit-cpp.log"
 done
@@ -541,7 +544,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_DIGIT_BINDINGS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-bindings-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'G1 FOLD: unexpected reference geometry' "$profile-g1-bindings-rust.log"
+  grep -F 'G1 CS: reference boundary' "$profile-g1-bindings-rust.log"
   python3 scripts/compare_g1_digit_bindings.py \
     "$profile-g1-bindings-rust.log" "$profile-g1-bindings-cpp.log"
 done
@@ -580,7 +583,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_FUNCTIONAL_READ_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-reads-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'G1 FOLD: unexpected reference geometry' "$profile-g1-reads-rust.log"
+  grep -F 'G1 CS: reference boundary' "$profile-g1-reads-rust.log"
   python3 scripts/compare_g1_functional_reads.py \
     "$profile-g1-reads-rust.log" "$profile-g1-reads-cpp.log"
 done
@@ -619,7 +622,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_ORDERED_SETTLEMENT_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-ordered-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'G1 FOLD: unexpected reference geometry' "$profile-g1-ordered-rust.log"
+  grep -F 'G1 CS: reference boundary' "$profile-g1-ordered-rust.log"
   python3 scripts/compare_g1_ordered_settlement.py \
     "$profile-g1-ordered-rust.log" "$profile-g1-ordered-cpp.log"
 done
@@ -658,7 +661,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_PHYSICAL_REQ_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-physical-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'G1 FOLD: unexpected reference geometry' "$profile-g1-physical-rust.log"
+  grep -F 'G1 CS: reference boundary' "$profile-g1-physical-rust.log"
   python3 scripts/compare_g1_physical_req.py \
     "$profile-g1-physical-rust.log" "$profile-g1-physical-cpp.log"
 done
@@ -697,7 +700,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_REQ_ADMISSION_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-admit-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'G1 FOLD: unexpected reference geometry' "$profile-g1-admit-rust.log"
+  grep -F 'G1 CS: reference boundary' "$profile-g1-admit-rust.log"
   python3 scripts/compare_g1_req_admission.py \
     "$profile-g1-admit-rust.log" "$profile-g1-admit-cpp.log"
 done
@@ -736,16 +739,55 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_G1_BAT_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-bat-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'G1 FOLD: unexpected reference geometry' "$profile-g1-bat-rust.log"
+  grep -F 'G1 CS: reference boundary' "$profile-g1-bat-rust.log"
   python3 scripts/compare_g1_bat.py \
     "$profile-g1-bat-rust.log" "$profile-g1-bat-cpp.log"
 done
 CARGO_TARGET_DIR="$(mktemp -d)" cargo test --workspace --release --offline --locked
 ```
 
+## G1 FOLD differential
+
+The comparison uses the pinned C++ source plus only the FOLD trace patch. These commands reproduce the macOS GCC 15 build. The source digest is the pinned build's digest.
+
+```bash
+TRACE_UPSTREAM=$(mktemp -d)
+FOLD_TRACE_PATCH="$PWD/scripts/g1_fold_cpp_trace.patch"
+git -C "$UPSTREAM" archive 9e2bdd8ff5bf9c62f18263d7dac189b0400b260c | tar -x -C "$TRACE_UPSTREAM"
+(cd "$TRACE_UPSTREAM" && git apply "$FOLD_TRACE_PATCH")
+export CP_VERIFY_G1_FOLD="$TRACE_UPSTREAM/cp_verify"
+(
+  cd "$TRACE_UPSTREAM/verifier/src"
+  g++-15 -isysroot "$(xcrun --show-sdk-path)" -B /usr/bin/ -O2 -fno-ipa-modref \
+    -std=c++17 -pthread -I. -I../../blocks -I../../prover -DBLK_FIELD=2 \
+    -DBLK_COUNT_HASH_CALLS=1 -DSERVING_BUILD=1 -DDIGEST_WORDS=8 \
+    '-DVF_SOURCE_DIGEST="b454276003ab35a2426798e75b3ab9da149d9dbb7b7f148c34996a8e76a3338e"' \
+    cp_verify.cpp -o "$CP_VERIFY_G1_FOLD"
+)
+cargo build -p flashprove-walk --bin mig01_inference_replay --release --offline --locked
+for profile in full-size full-size-clipped-gap; do
+  p="$UPSTREAM/examples/$profile"
+  args=(-id "$(cat "$p/ID.txt")" -q)
+  if [[ $profile == full-size-clipped-gap ]]; then
+    args+=(-policy clipped-gap,25856,512,1,15,8)
+  fi
+  FP_MIG01_G1_FOLD_TRACE=1 "$CP_VERIFY_G1_FOLD" "$p/config" "$p/ivk" \
+    "$p/example.req" "$p/example.y" "$p/example.proof" "${args[@]}" \
+    > "$profile-g1-fold-cpp.log" 2>&1
+  status=0
+  FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_G1_FOLD_TRACE=1 target/release/mig01_inference_replay \
+    "$p" audit > "$profile-g1-fold-rust.log" 2>&1 || status=$?
+  test "$status" -eq 1
+  grep -F 'G1 CS: reference boundary' "$profile-g1-fold-rust.log"
+  python3 scripts/compare_g1_fold.py \
+    "$profile-g1-fold-rust.log" "$profile-g1-fold-cpp.log"
+done
+CARGO_TARGET_DIR="$(mktemp -d)" cargo test --workspace --release --offline --locked
+```
+
 ## Next implementation steps
 
-1. Drive G1 FOLD from the live BAT geometry and round 5829. Validate its polynomials, final target and carried relation against pinned C++ on both fixtures before the G1 code switch.
+1. Drive the G1 code switch from the live carry at round 5838. Compare its position draws, opened symbols and A1 admission against pinned C++.
 2. Replay the remaining layer and attention groups, then the output head and terminal IOPP, BATT and LIN checks. Discharge every pending relation in transcript order.
 3. Validate both full-size profiles through the public authorized verifier. Expand the differential corpus and clear CI failures before closing MIG-01.
 4. Complete the shared CPU prover's field masks and tails, session randomness and draw order, then sumcheck and protocol integration. Native model commitment and native inference generation depend on that engine.
