@@ -1241,29 +1241,17 @@ fn run_audit_core(
         println!("G1_WEIGHT_PENDING_NATIVE=PASS");
         println!("G1_WEIGHT_LIN_DISCHARGE=PENDING");
 
-        // Smallness test: derive the matrix inventory
-        // from G1's model plan, not G0's U3 allocation.
+        let b_columns = usize::try_from(model_plan.table("b-bits-0")?.len)
+            .map_err(|_| "G1 SMALLNESS: plane width overflow")?;
         let smallness = crate::model_smallness::run_group(
             &proof,
             first,
             &mut lookup.state,
             &model_plan,
             &policy,
-            2048,
+            b_columns,
             model_group,
         )?;
-
-        if lookup.state.at + 1 != 4196
-            || lookup.state.next_slot != 2005
-            || smallness.first_slot != 2005
-            || smallness.plan.matrices.len() != 9
-            || smallness.plan.matrix_rows != 65536
-            || smallness.plan.matrix_columns != 3099
-            || smallness.plan.zz_columns() != 131072
-            || smallness.trits.len() != 396672
-        {
-            return Err("G1 SMALLNESS: handoff geometry".into());
-        }
 
         if smallness.names != ["af0", "af1", "af2", "ad0", "ar", "b", "qa", "xbO", "xbI"] {
             return Err("G1 SMALLNESS: matrix order".into());
