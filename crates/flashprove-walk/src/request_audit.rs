@@ -1924,60 +1924,24 @@ fn run_audit_core(
 
         println!("G1_FOLD_HANDOFF_NATIVE=PASS");
 
+        let per_draw = 1 + folded.single.kept_rows as usize + folded.single.masks as usize;
         let symbols = folded.read_group2_cs_symbols(&proof, first)?;
-
-        if symbols.seed_round != 4867
-            || symbols.loc_round != 4868
-            || symbols.draws.len() != 218
-            || symbols.symbols.len() != 218
-            || symbols.symbols.iter().any(|row| row.len() != 7)
-            || symbols.folded.single.fresh != 19
-            || symbols.folded.single.kept.len() != 2
-            || symbols.folded.single.kept_rows != 4
-        {
+        if symbols.seed_round != cs_round || symbols.loc_round != cs_round + 1 {
             return Err("G1 CS: invalid symbol handoff".into());
         }
 
-        if lin_pending.matrix_rows() != 59392
-            || lin_pending.target() != weight_merge.fvp
-            || weight_merge.outgoing_slot != 2004
-        {
-            return Err("G1 CS: pending LIN functional lost".into());
-        }
-
         println!(
-    "G1_CS_SYMBOL_HANDOFF group={} draws={} rows={} symbols_per_draw={} seed_round={} loc_round={}",
-    2,
-    symbols.draws.len(),
-    symbols.symbols.len(),
-    7,
-    symbols.seed_round,
-    symbols.loc_round,
-);
-
+            "G1_CS_SYMBOL_HANDOFF group=2 draws={} rows={} symbols_per_draw={per_draw} seed_round={} loc_round={}",
+            symbols.draws.len(), symbols.symbols.len(), symbols.seed_round, symbols.loc_round,
+        );
         println!("G1_CS_SYMBOLS_NATIVE=PASS");
 
         let group3 = symbols.admit_group3(&proof, first)?;
-
-        if group3.group != 3
-            || group3.carrying != 22
-            || group3.fresh_mask != 26
-            || group3.next_round != 4869
-            || group3.session.left(25)? != 8191
-        {
+        let live = group3.session.statement().checked_group(group3.group)?;
+        if group3.group != 3 || group3.next_round != cs_round + 2 || live.in_run {
             return Err("A1 CS: invalid live entry".into());
         }
-
-        let live = group3.session.statement().checked_group(group3.group)?;
-
-        if live.rows.len() != 1529 || live.in_run {
-            return Err("A1 CS: carried relation inventory".into());
-        }
-
-        if lin_pending.matrix_rows() != 59392
-            || lin_pending.target() != weight_merge.fvp
-            || weight_merge.outgoing_slot != 2004
-        {
+        if lin_pending.matrix_rows() != weight_layout.rows || lin_pending.target() != weight_merge.fvp {
             return Err("A1 CS: G1 pending LIN functional lost".into());
         }
 

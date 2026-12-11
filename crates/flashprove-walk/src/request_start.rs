@@ -4929,8 +4929,8 @@ impl Group2Fold {
         let seed_round = self.next_round;
         let loc_round = seed_round + 1;
 
-        if seed_round != 4867 || loc_round != 4868 {
-            return Err("G1 CS: reference boundary".into());
+        if seed_round == 0 {
+            return Err("G1 CS: invalid seed cursor".into());
         }
 
         let seed = message(proof, chain, seed_round, "SEND seed", RoundKind::Seed)?;
@@ -4951,11 +4951,9 @@ impl Group2Fold {
         let st = self.session.statement();
         let layout = &self.single.layout;
 
-        if layout.k != 9
-            || layout.h != 0
-            || self.single.gamma.len() != 9
-            || self.single.kept_rows != 4
+        if self.single.gamma.len() != layout.k as usize
             || self.single.masks != 2
+            || self.single.d.len() != self.single.masks as usize
         {
             return Err("G1 CS: folded relation geometry".into());
         }
@@ -4967,7 +4965,8 @@ impl Group2Fold {
             .filter_map(|(&id, &keep)| keep.then_some(id))
             .collect();
 
-        if retained != [17, 18] || self.single.fresh != 19 {
+        if !retained.iter().copied().eq(self.single.kept.iter().map(|f| f.oracle))
+            || layout.members.contains(&self.single.fresh) {
             return Err("G1 CS: incorrect retained or fresh identity".into());
         }
 
@@ -4984,10 +4983,6 @@ impl Group2Fold {
                 .ok_or("G1 CS: missing old tree placement")?;
 
             trees.insert(place.tree);
-        }
-
-        if trees.iter().copied().collect::<Vec<_>>() != [7, 8, 9] {
-            return Err("G1 CS: unexpected old tree set".into());
         }
 
         let records: Vec<_> = chain
@@ -5042,10 +5037,6 @@ impl Group2Fold {
             );
         }
 
-        if draws.len() != 218 || distinct.len() != 218 {
-            return Err("G1 CS: reference draw inventory".into());
-        }
-
         for rec in &records {
             let tree = self.book.tree(rec.tree);
 
@@ -5058,6 +5049,8 @@ impl Group2Fold {
             }
         }
 
+        let per_draw = 1 + self.single.kept_rows as usize + self.single.masks as usize;
+        let trace = std::env::var_os("FP_MIG01_G1_CS_TRACE").is_some();
         let mut symbols = Vec::with_capacity(draws.len());
 
         for (i, &x) in draws.iter().enumerate() {
@@ -5110,11 +5103,18 @@ impl Group2Fold {
 
             y.push(fold::fold_low(fresh_mask, &self.single.gamma, layout.h)[0]);
 
-            if y.len() != 7 {
+            if y.len() != per_draw {
                 return Err("G1 CS: wrong symbol inventory".into());
             }
 
+            if trace {
+                println!("G1_CS_TRACE_DRAW {i} {x}");
+            }
             for (j, v) in y.iter().enumerate() {
+                if trace {
+                    let [a, b, c] = v.0.map(|limb| limb.value());
+                    println!("G1_CS_TRACE_VALUE symbol {i} {j} {a} {b} {c}");
+                }
                 println!(
                     "G1_CS_SYMBOL draw={} x={} symbol={} value={},{},{}",
                     i,
@@ -5167,31 +5167,9 @@ impl Group2Fold {
 
         println!("G1_CS_BAD_POSITION_REJECTED=PASS");
 
-        for (name, j) in [
-            ("MAIN", 0_usize),
-            ("KEPT_0", 1),
-            ("KEPT_1", 2),
-            ("KEPT_2", 3),
-            ("KEPT_3", 4),
-            ("OLD_MASK", 5),
-            ("FRESH_MASK", 6),
-        ] {
-            let v = symbols[0][j];
-
-            println!(
-                "G1_CS_FIRST_{}={},{},{}",
-                name,
-                v.0[0].value(),
-                v.0[1].value(),
-                v.0[2].value(),
-            );
-        }
-
         println!(
-            "G1_CS_SYMBOL_INVENTORY draws={} distinct={} per_draw=7 total={}",
-            draws.len(),
-            distinct.len(),
-            7 * draws.len(),
+            "G1_CS_SYMBOL_INVENTORY draws={} distinct={} per_draw={per_draw} total={}",
+            draws.len(), distinct.len(), per_draw * draws.len(),
         );
 
         println!("G1_CS_SYMBOL_RECONSTRUCTION=PASS");
@@ -5244,8 +5222,8 @@ impl Group2CsSymbols {
             ..
         } = folded;
 
-        if seed_round != 4867 || loc_round != 4868 {
-            return Err("A1 CS: unexpected reference boundary".into());
+        if seed_round == 0 || loc_round != seed_round + 1 {
+            return Err("A1 CS: inconsistent SEND and LOC cursors".into());
         }
 
         let groups = request.groups().map_err(|e| e.to_string())?;
@@ -5282,7 +5260,9 @@ impl Group2CsSymbols {
             },
         };
 
-        if draws.len() != 218 || symbols.len() != 218 || symbols.iter().any(|y| y.len() != 7) {
+        let per_draw = 1 + single.kept_rows as usize + single.masks as usize;
+        if draws.is_empty() || symbols.len() != draws.len()
+            || symbols.iter().any(|y| y.len() != per_draw) {
             return Err("A1 CS: source symbol inventory".into());
         }
 
@@ -5302,10 +5282,6 @@ impl Group2CsSymbols {
             parts.old_pad_at.len(),
         );
 
-        if parts.kept_tail_at.len() != 4 || parts.old_pad_at.len() != 2 {
-            return Err("A1 CS: rest inventory mismatch".into());
-        }
-
         let old_kept = cs::switch_kept(&single);
 
         // Derive old identities from logical origins.
@@ -5315,24 +5291,6 @@ impl Group2CsSymbols {
             let id = old_bindings.resolve(&request.request, 2, k.origin.link, k.origin.message)?;
 
             planned_old.push(id);
-        }
-
-        if old_kept != [17, 18] {
-            return Err("A1 CS: incorrect old kept identities".into());
-        }
-
-        let origins: Vec<_> = plan
-            .kept
-            .iter()
-            .map(|k| (k.origin.link, k.origin.message))
-            .collect();
-
-        if origins != [(2, 1), (2, 2)] {
-            return Err(format!("A1 CS: incorrect logical origins {origins:?}"));
-        }
-
-        if plan.kept[0].kept_again || !plan.kept[1].kept_again {
-            return Err("A1 CS: invalid retained border lifetime".into());
         }
 
         if planned_old != old_kept {
@@ -5484,12 +5442,8 @@ impl Group2CsSymbols {
             );
         }
 
-        if ids != [22, 23, 24, 25, 26] {
-            return Err(format!("A1 SEND: unexpected oracle allocation {ids:?}"));
-        }
-
-        if first_tree != 10 || new_trees != 1 || answers.len() != 4 {
-            return Err("A1 SEND: commitment inventory".into());
+        if ids.len() != notices.len() {
+            return Err("A1 SEND: oracle allocation".into());
         }
 
         let carrying = ids[0];
@@ -5553,19 +5507,11 @@ impl Group2CsSymbols {
             if shape.shape.mask_rows > 0 {
                 let free = session.admit_send_masks(id)?;
 
-                if id != 25 || free != 8191 {
-                    return Err("A1 CS: local mask ledger".into());
-                }
-
                 println!("A1_MASK_LEDGER oracle={} free={}", id, free,);
             }
         }
 
         let fresh_mask = ids[own_start + own.len()];
-
-        if carrying != 22 || fresh_mask != 26 {
-            return Err("A1 CS: destination oracle identities".into());
-        }
 
         if session
             .statement()
@@ -5578,7 +5524,7 @@ impl Group2CsSymbols {
 
         let members = &session.statement().checked_group(group)?.members;
 
-        if members.contains(&17) || members.contains(&18) || members.contains(&19) {
+        if members.iter().any(|id| single.layout.members.contains(id) || *id == single.fresh) {
             return Err("A1 CS: old oracle leaked into new group".into());
         }
 
@@ -5658,9 +5604,9 @@ impl Group2CsSymbols {
 
         let plain_count = 1 + sample_count;
 
-        let generator_count = draws.len() * 7;
+        let generator_count = draws.len() * per_draw;
 
-        if sample_count != 2 || rows.len() != plain_count + generator_count || rows.len() != 1529 {
+        if rows.len() != plain_count + generator_count {
             return Err("A1 CS: carried row inventory mismatch".into());
         }
 
@@ -5693,7 +5639,7 @@ impl Group2CsSymbols {
         // the reconstructed opened symbol.
         for (i, y) in symbols.iter().enumerate() {
             for (j, &v) in y.iter().enumerate() {
-                let at = plain_count + i * 7 + j;
+                let at = plain_count + i * per_draw + j;
 
                 if rows[at].target != v {
                     return Err("A1 CS: generator target mismatch".into());
@@ -5737,7 +5683,32 @@ impl Group2CsSymbols {
             generator_count, generator_count,
         );
 
-        println!("A1_CS_OLD_SAMPLE_TARGETS=2/2");
+        println!("A1_CS_OLD_SAMPLE_TARGETS={sample_count}/{sample_count}");
+        if std::env::var_os("FP_MIG01_G1_CS_TRACE").is_some() {
+            for (i, row) in gr.rows.iter().enumerate() {
+                let kind = match row.kind {
+                    RowKind::Plain => 0,
+                    RowKind::Sample => 1,
+                    RowKind::Generator => 2,
+                };
+                let [a, b, c] = row.target.0.map(|limb| limb.value());
+                println!("G1_CS_TRACE_VALUE carry {i} {kind} {a} {b} {c}");
+            }
+            println!(
+                "G1_CS_TRACE_HANDOFF {} {group} {carrying} {fresh_mask} {}",
+                loc_round + 1, gr.rows.len(),
+            );
+            for (i, &id) in ids.iter().enumerate() {
+                let place = book.place(id).ok_or("A1 SEND: missing placement")?;
+                let oracle = session.statement().checked_oracle(id)?;
+                println!(
+                    "G1_CS_TRACE_ORACLE {i} {id} {} {} {} {} {}",
+                    place.tree, place.part, oracle.shape.main_rows,
+                    oracle.shape.mask_rows, oracle.sample_rows.len(),
+                );
+            }
+        }
+
         println!("A1_CS_UNTESTED_REJECTED=PASS");
         println!("A1_CS_ADMISSION=PASS");
         println!("A1_REQ_EQUATION=PENDING");
