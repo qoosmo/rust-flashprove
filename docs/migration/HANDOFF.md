@@ -1,6 +1,6 @@
 # FlashProve Rust migration handoff
 
-Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `535ead47e586a4596bb88a71a311a173e688866d`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
+Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `88d3359165573a23f8847df728c6ba6a4baba1e0`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
 
 Resume CPU prover work from `migration/mig02-merkle-generation` at `864a50bf8aa0da1907ad1873ff7deab4e413df91`. Its five targeted tests, targeted Clippy and the pinned C++ salt vector passed. The milestones cover CPU row encoding, oracle assembly and openings, and OS-generated per-leaf salts. [Leaf salts and reproduction](https://github.com/qoosmo/rust-flashprove/blob/864a50bf8aa0da1907ad1873ff7deab4e413df91/docs/migration/MIG-02-CPU-LEAF-SALTS.md)
 
@@ -48,7 +48,9 @@ The G1 ordered settlement at round 5828 derives its 801 claims, 4,058 slots and 
 
 At round 5828, the G1 physical REQ assembler checks array dimensions against the live request layout and matrix plan. It assembles 17 rank-one terms on 12 arrays and preserves G0's inherited M7 identity. Both full-size fixtures match pinned C++ on all 4,602,337 row and column factor coefficients per fixture. The comparison fixes each term's scale by normalizing its first row weight to one and incorporating the scale into its columns. The equation preserves all 4,058 mask slots, with slot 2694 free.
 
-Both audits exit 1 at `G1 REQ: invalid entry state`. The live admission check still expects group 2 to begin at small-model round 3207. Its full-size cursor begins at round 3862 and reaches the assembled equation at round 5828. Live REQ admission, G1 BAT, and full-size public verification remain open. The release workspace passed 815 tests with zero failures and five ignored. The authorized CLI differential passed 22/22. Formatting and strict Clippy retain their existing failures.
+Full-size G1 starts at round 3862. The admission code scans the live interval up to the BAT boundary at round 5828 and pairs its SEND rounds with the request layout's later moments. Both fixtures receive one root and one sample answer at each of rounds 5076 and 5079. The admitted equation adds one row to the 1,316 carried rows and maps its 17 forms to the live oracles. Oracle 16 supplies the full 4,058-entry mask prefix, leaving 4,133 of 8,191 entries available. Slot 2694 retains its zero coefficient. Both fixtures match pinned C++ on the SEND bindings, admitted form and tensor inventory, target and every mask coefficient. Rust emits individual mask units and C++ emits one contiguous run covering the same indices.
+
+Both audits exit 1 at `G1 BAT: invalid entry state`. The BAT replay still requires small-model round 4856. Live REQ admission reaches round 5828 on both fixtures. G1 BAT and full-size public verification remain open. The release workspace passed 815 tests with zero failures and five ignored. Both small-fixture audits exited successfully after LIN BATT. The authorized CLI differential passed 22/22. Existing formatting and strict Clippy failures remain.
 
 The isolated release workspace passed 815 tests with zero failures and five ignored. Both small-fixture audits reached LIN BATT with all three pending rows and exited successfully. The authorized CLI differential passed 22/22. Existing formatting differences and the two strict Clippy errors for blank lines after doc comments in `flashprove-iop/src/relation.rs` remain.
 
@@ -99,7 +101,8 @@ for profile in full-size full-size-clipped-gap; do
   grep -F 'G1_U3_READ_COVERAGE=PASS' "$profile-audit.log"
   grep -F 'G1_ORDERED_HANDOFF group=2 claims=801 slots=4058 nonzero_masks=4057 outgoing=2694 u3=407226 partial_terms=1 next_round=5828' "$profile-audit.log"
   grep -F 'G1_REQ_EQUATION_NATIVE=PASS' "$profile-audit.log"
-  grep -F 'G1 REQ: invalid entry state' "$profile-audit.log"
+  grep -F 'G1_REQ_ADMISSION_NATIVE=PASS' "$profile-audit.log"
+  grep -F 'G1 BAT: invalid entry state' "$profile-audit.log"
 done
 cargo test --workspace --release --offline --locked
 cargo build --release --locked --offline \
@@ -338,7 +341,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_MERGE_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-merge-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'G1 REQ: invalid entry state' "$profile-g1-merge-rust.log"
+  grep -F 'G1 BAT: invalid entry state' "$profile-g1-merge-rust.log"
   python3 scripts/compare_g1_weight_merge.py \
     "$profile-g1-merge-rust.log" "$profile-g1-merge-cpp.log"
 done
@@ -379,7 +382,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_FACTORS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-factors-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'G1 REQ: invalid entry state' "$profile-g1-factors-rust.log"
+  grep -F 'G1 BAT: invalid entry state' "$profile-g1-factors-rust.log"
   python3 scripts/compare_g1_weight_factors.py \
     "$profile-g1-factors-rust.log" "$profile-g1-factors-cpp.log"
 done
@@ -418,7 +421,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_PENDING_LIN_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-pending-lin-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'G1 REQ: invalid entry state' "$profile-g1-pending-lin-rust.log"
+  grep -F 'G1 BAT: invalid entry state' "$profile-g1-pending-lin-rust.log"
   python3 scripts/compare_g1_pending_lin.py \
     "$profile-g1-pending-lin-rust.log" "$profile-g1-pending-lin-cpp.log"
 done
@@ -457,7 +460,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_SMALLNESS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-smallness-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'G1 REQ: invalid entry state' "$profile-g1-smallness-rust.log"
+  grep -F 'G1 BAT: invalid entry state' "$profile-g1-smallness-rust.log"
   python3 scripts/compare_g1_smallness.py \
     "$profile-g1-smallness-rust.log" "$profile-g1-smallness-cpp.log"
 done
@@ -496,7 +499,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_DIGIT_FOREST_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-digit-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'G1 REQ: invalid entry state' "$profile-g1-digit-rust.log"
+  grep -F 'G1 BAT: invalid entry state' "$profile-g1-digit-rust.log"
   python3 scripts/compare_g1_digit_forest.py \
     "$profile-g1-digit-rust.log" "$profile-g1-digit-cpp.log"
 done
@@ -535,7 +538,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_DIGIT_BINDINGS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-bindings-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'G1 REQ: invalid entry state' "$profile-g1-bindings-rust.log"
+  grep -F 'G1 BAT: invalid entry state' "$profile-g1-bindings-rust.log"
   python3 scripts/compare_g1_digit_bindings.py \
     "$profile-g1-bindings-rust.log" "$profile-g1-bindings-cpp.log"
 done
@@ -574,7 +577,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_FUNCTIONAL_READ_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-reads-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'G1 REQ: invalid entry state' "$profile-g1-reads-rust.log"
+  grep -F 'G1 BAT: invalid entry state' "$profile-g1-reads-rust.log"
   python3 scripts/compare_g1_functional_reads.py \
     "$profile-g1-reads-rust.log" "$profile-g1-reads-cpp.log"
 done
@@ -613,7 +616,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_ORDERED_SETTLEMENT_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-ordered-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'G1 REQ: invalid entry state' "$profile-g1-ordered-rust.log"
+  grep -F 'G1 BAT: invalid entry state' "$profile-g1-ordered-rust.log"
   python3 scripts/compare_g1_ordered_settlement.py \
     "$profile-g1-ordered-rust.log" "$profile-g1-ordered-cpp.log"
 done
@@ -652,16 +655,55 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_PHYSICAL_REQ_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-physical-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'G1 REQ: invalid entry state' "$profile-g1-physical-rust.log"
+  grep -F 'G1 BAT: invalid entry state' "$profile-g1-physical-rust.log"
   python3 scripts/compare_g1_physical_req.py \
     "$profile-g1-physical-rust.log" "$profile-g1-physical-cpp.log"
 done
 CARGO_TARGET_DIR="$(mktemp -d)" cargo test --workspace --release --offline --locked
 ```
 
+## G1 live REQ admission differential
+
+The comparison uses the pinned C++ source plus only the live REQ admission trace patch. These commands reproduce the macOS GCC 15 build. The source digest is the pinned build's digest.
+
+```bash
+TRACE_UPSTREAM=$(mktemp -d)
+ADMISSION_TRACE_PATCH="$PWD/scripts/g1_req_admission_cpp_trace.patch"
+git -C "$UPSTREAM" archive 9e2bdd8ff5bf9c62f18263d7dac189b0400b260c | tar -x -C "$TRACE_UPSTREAM"
+(cd "$TRACE_UPSTREAM" && git apply "$ADMISSION_TRACE_PATCH")
+export CP_VERIFY_G1_ADMISSION="$TRACE_UPSTREAM/cp_verify"
+(
+  cd "$TRACE_UPSTREAM/verifier/src"
+  g++-15 -isysroot "$(xcrun --show-sdk-path)" -B /usr/bin/ -O2 -fno-ipa-modref \
+    -std=c++17 -pthread -I. -I../../blocks -I../../prover -DBLK_FIELD=2 \
+    -DBLK_COUNT_HASH_CALLS=1 -DSERVING_BUILD=1 -DDIGEST_WORDS=8 \
+    '-DVF_SOURCE_DIGEST="b454276003ab35a2426798e75b3ab9da149d9dbb7b7f148c34996a8e76a3338e"' \
+    cp_verify.cpp -o "$CP_VERIFY_G1_ADMISSION"
+)
+cargo build -p flashprove-walk --bin mig01_inference_replay --release --offline --locked
+for profile in full-size full-size-clipped-gap; do
+  p="$UPSTREAM/examples/$profile"
+  args=(-id "$(cat "$p/ID.txt")" -q)
+  if [[ $profile == full-size-clipped-gap ]]; then
+    args+=(-policy clipped-gap,25856,512,1,15,8)
+  fi
+  FP_MIG01_REQ_ADMISSION_TRACE=1 "$CP_VERIFY_G1_ADMISSION" "$p/config" "$p/ivk" \
+    "$p/example.req" "$p/example.y" "$p/example.proof" "${args[@]}" \
+    > "$profile-g1-admit-cpp.log" 2>&1
+  status=0
+  FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_REQ_ADMISSION_TRACE=1 target/release/mig01_inference_replay \
+    "$p" audit > "$profile-g1-admit-rust.log" 2>&1 || status=$?
+  test "$status" -eq 1
+  grep -F 'G1 BAT: invalid entry state' "$profile-g1-admit-rust.log"
+  python3 scripts/compare_g1_req_admission.py \
+    "$profile-g1-admit-rust.log" "$profile-g1-admit-cpp.log"
+done
+CARGO_TARGET_DIR="$(mktemp -d)" cargo test --workspace --release --offline --locked
+```
+
 ## Next implementation steps
 
-1. Derive G1 live REQ admission from the full-size entry cursor, SEND schedule and mask ledger. Admit the validated equation on both fixtures and compare the handoff against pinned C++ before G1 BAT.
+1. Derive G1 BAT from the live admitted group and round 5828. Compare its batching challenge, ordered inputs and output relation against pinned C++ before G1 FOLD.
 2. Replay the remaining layer and attention groups, then the output head and terminal IOPP, BATT and LIN checks. Discharge every pending relation in transcript order.
 3. Validate both full-size profiles through the public authorized verifier. Expand the differential corpus and clear CI failures before closing MIG-01.
 4. Complete the shared CPU prover's field masks and tails, session randomness and draw order, then sumcheck and protocol integration. Native model commitment and native inference generation depend on that engine.
