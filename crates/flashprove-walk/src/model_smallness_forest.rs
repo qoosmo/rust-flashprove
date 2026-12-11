@@ -85,6 +85,17 @@ impl Geometry {
         31 + self.v + self.d + 1
     }
 
+    pub fn rounds(&self) -> usize {
+        let key_rounds: usize = (0..self.v).map(|level| level + 4).sum();
+        let table_rounds: usize = (0..self.d).map(|level| 5 + level + 4).sum();
+        let point_width = 5 + self.d;
+        let leaves_rounds = point_width + 1;
+        let bits_rounds = point_width + 4;
+
+        // Two draws, 31 tie sumchecks, and the table-root join.
+        2 + 31 * 3 + 1 + key_rounds + table_rounds + leaves_rounds + bits_rounds
+    }
+
     pub fn slots(&self) -> usize {
         let keys: usize = (0..self.v).map(|mu| 2 * mu + 5).sum();
 
@@ -126,6 +137,7 @@ pub struct DigitForest {
     pub theta: E,
     pub alpha: E,
     pub key: ProductClaim,
+    pub table_point: Vec<E>,
     pub leaves: LookupLeaves,
     pub first_equation: usize,
     pub first_slot: u32,
@@ -358,6 +370,7 @@ pub fn run(
         theta,
         alpha,
         key,
+        table_point: table.rho,
         leaves,
         first_equation,
         first_slot,

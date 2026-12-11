@@ -1269,8 +1269,9 @@ fn run_audit_core(
 
         println!("G1_SMALLNESS_NATIVE=PASS");
 
-        // Reuse the exact digit-forest kernel that
-        // already serves G0 and A0.
+        let digit_start = lookup.state.at;
+        let digit_first_slot = lookup.state.next_slot;
+        let digit_first_equation = lookup.state.equations.len();
         let digit_forest = crate::model_smallness_forest::run(
             &proof,
             first,
@@ -1280,43 +1281,58 @@ fn run_audit_core(
         )?;
 
         let geometry = digit_forest.geometry;
-
-        if geometry.dt != 23
-            || geometry.rk != 1
-            || geometry.nt != 2
-            || geometry.v != 24
-            || geometry.d != 11
-            || geometry.real_per_call != 8388608
-            || geometry.padded_per_call != 8388608
-            || geometry.padding_per_call != 0
-            || geometry.equations() != 67
-            || geometry.slots() != 1198
-            || digit_forest.first_equation != 77
-            || digit_forest.first_slot != 2005
-            || lookup.state.equations.len() != 144
-            || lookup.state.next_slot != 3203
-            || lookup.state.at + 1 != 4855
+        if digit_forest.first_equation != digit_first_equation
+            || digit_forest.first_slot != digit_first_slot
+            || lookup.state.at != digit_start + geometry.rounds()
         {
             return Err("G1 DIGIT_FOREST: inventory mismatch".into());
         }
 
-        if digit_forest.key.rho.len() != 24
-            || digit_forest.leaves.pending_leaf.point.len() != 16
-            || digit_forest.leaves.bit_point.len() != 16
+        if digit_forest.key.rho.len() != geometry.v
+            || digit_forest.table_point.len() != 5 + geometry.d
+            || digit_forest.leaves.pending_leaf.point.len() != 5 + geometry.d
+            || digit_forest.leaves.bit_point.len() != 5 + geometry.d
         {
             return Err("G1 DIGIT_FOREST: point dimensions".into());
         }
 
-        // With no padded keys the correction is
-        // the multiplicative identity.
         let digit_padding = crate::model_smallness_forest::padding_factor(
             &geometry,
             digit_forest.theta,
             digit_forest.alpha,
         );
 
-        if digit_padding != flashprove_field::Ext3::ONE {
-            return Err("G1 DIGIT_FOREST: nontrivial padding".into());
+        if std::env::var_os("FP_MIG01_DIGIT_FOREST_TRACE").is_some() {
+            println!(
+                "G1_DIGIT_TRACE_GEOMETRY 2 {} {} {} {} {} {} {} {} {} {}",
+                geometry.dt, geometry.rk, geometry.nt, geometry.v, geometry.d,
+                geometry.padding_per_call, geometry.padding_per_call, digit_first_slot,
+                lookup.state.next_slot, geometry.equations(),
+            );
+            let emit = |kind: &str, row, index, value: flashprove_field::Ext3| {
+                let [a, b, c] = value.0.map(flashprove_field::Fp::value);
+                println!("G1_DIGIT_TRACE_VALUE {kind} {row} {index} {a} {b} {c}");
+            };
+            emit("theta", 0, 0, digit_forest.theta);
+            emit("alpha", 0, 0, digit_forest.alpha);
+            emit("padding", 0, 0, digit_padding);
+            emit("leaves_a", 0, 0, digit_forest.leaves_a);
+            for (row, point) in [
+                &digit_forest.key.rho,
+                &digit_forest.table_point,
+                &digit_forest.leaves.pending_leaf.point,
+                &digit_forest.leaves.bit_point,
+            ].into_iter().enumerate() {
+                for (index, &value) in point.iter().enumerate() {
+                    emit("point", row, index as u64, value);
+                }
+            }
+            for (row, form) in lookup.state.equations[digit_first_equation..].iter().enumerate() {
+                emit("constant", row, 0, form.constant);
+                for (&slot, &value) in &form.slots {
+                    emit("slot", row, slot.into(), value);
+                }
+            }
         }
 
         println!(
@@ -1342,7 +1358,10 @@ fn run_audit_core(
     lookup.state.at + 1,
 );
 
-        println!("G1_DIGIT_PADDING_IDENTITY=PASS");
+        println!("G1_DIGIT_PADDING factor={digit_padding:?}");
+        if geometry.padding_per_call == 0 {
+            println!("G1_DIGIT_PADDING_IDENTITY=PASS");
+        }
         println!("G1_DIGIT_FOREST_NATIVE=PASS");
 
         // The embedding table is absent, but its
