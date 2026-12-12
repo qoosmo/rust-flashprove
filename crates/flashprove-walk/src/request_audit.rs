@@ -363,6 +363,80 @@ fn build_body_weight_factors(
     Ok(weight_factors)
 }
 
+fn trace_attention_leaves(attention: &crate::attention_lookup::A0Leaves) -> Result<(), String> {
+    let group = attention.lookup.context.name();
+    if std::env::var_os(format!("FP_MIG01_{group}_LEAF_TRACE")).is_some() {
+        let emit = |kind: &str, row, j, value: flashprove_field::Ext3| {
+            let [a, b, c] = value.0.map(flashprove_field::Fp::value);
+            println!("{group}_LEAF_VALUE {kind} {row} {j} {a} {b} {c}");
+        };
+        let state = &attention.lookup.state;
+        let leaves = &attention.leaves;
+        println!(
+            "{group}_LEAF_CURSOR {} {} {}",
+            state.at + 1,
+            state.next_slot,
+            leaves.bit_slot
+        );
+        for (e, point) in [&leaves.pending_leaf.point, &leaves.bit_point]
+            .into_iter()
+            .enumerate()
+        {
+            for (j, &value) in point.iter().enumerate() {
+                emit("point", e, j as u64, value);
+            }
+        }
+        emit("leaf_scale", 0, 0, attention.leaf_array_scale);
+        use flashprove_field::Ext3 as E;
+        use flashprove_iop::hidden::Affine;
+        let bits = Affine::slot(leaves.bit_slot);
+        let count = Affine::constant(
+            E::ZERO
+                - E::from_base(
+                    flashprove_field::Fp::from_canonical(attention.real_keys)
+                        .map_err(|_| "A1 LEAVES: noncanonical key count")?,
+                ),
+        );
+        for (e, form) in [
+            &leaves.pending_leaf.mask_part,
+            &bits,
+            &count,
+            state.equations.last().ok_or("ATTENTION LEAVES: missing Booleanity row")?,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            emit("constant", e, 0, form.constant);
+            for (&j, &value) in &form.slots {
+                emit("slot", e, j.into(), value);
+            }
+        }
+        for (e, weights) in [
+            &attention.row_weights,
+            &attention.bit_row_weights,
+            &attention.count_weights,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (j, &value) in weights.iter().enumerate() {
+                emit("row", e, j as u64, value);
+            }
+        }
+        for (j, (&leaf, &bit)) in attention
+            .column_weights
+            .iter()
+            .zip(&attention.bit_column_weights)
+            .enumerate()
+        {
+            emit("column", 0, j as u64, leaf * attention.leaf_array_scale);
+            emit("column", 1, j as u64, E::ZERO - bit);
+            emit("column", 2, j as u64, E::ONE);
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_audit_core(
     proof: Vec<u8>,
@@ -2000,75 +2074,7 @@ fn run_audit_core(
             return Err("A1 LOOKUP: G1 LIN obligation lost".into());
         }
 
-        if std::env::var_os("FP_MIG01_A1_LEAF_TRACE").is_some() {
-            let emit = |kind: &str, row, j, value: flashprove_field::Ext3| {
-                let [a, b, c] = value.0.map(flashprove_field::Fp::value);
-                println!("A1_LEAF_VALUE {kind} {row} {j} {a} {b} {c}");
-            };
-            let state = &attention.lookup.state;
-            let leaves = &attention.leaves;
-            println!(
-                "A1_LEAF_CURSOR {} {} {}",
-                state.at + 1,
-                state.next_slot,
-                leaves.bit_slot
-            );
-            for (e, point) in [&leaves.pending_leaf.point, &leaves.bit_point]
-                .into_iter()
-                .enumerate()
-            {
-                for (j, &value) in point.iter().enumerate() {
-                    emit("point", e, j as u64, value);
-                }
-            }
-            emit("leaf_scale", 0, 0, attention.leaf_array_scale);
-            use flashprove_field::Ext3 as E;
-            use flashprove_iop::hidden::Affine;
-            let bits = Affine::slot(leaves.bit_slot);
-            let count = Affine::constant(
-                E::ZERO
-                    - E::from_base(
-                        flashprove_field::Fp::from_canonical(attention.real_keys)
-                            .map_err(|_| "A1 LEAVES: noncanonical key count")?,
-                    ),
-            );
-            for (e, form) in [
-                &leaves.pending_leaf.mask_part,
-                &bits,
-                &count,
-                &state.equations[first_leaf_row],
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                emit("constant", e, 0, form.constant);
-                for (&j, &value) in &form.slots {
-                    emit("slot", e, j.into(), value);
-                }
-            }
-            for (e, weights) in [
-                &attention.row_weights,
-                &attention.bit_row_weights,
-                &attention.count_weights,
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                for (j, &value) in weights.iter().enumerate() {
-                    emit("row", e, j as u64, value);
-                }
-            }
-            for (j, (&leaf, &bit)) in attention
-                .column_weights
-                .iter()
-                .zip(&attention.bit_column_weights)
-                .enumerate()
-            {
-                emit("column", 0, j as u64, leaf * attention.leaf_array_scale);
-                emit("column", 1, j as u64, E::ZERO - bit);
-                emit("column", 2, j as u64, E::ONE);
-            }
-        }
+        trace_attention_leaves(&attention)?;
 
         println!(
             "A1_LEAF_HANDOFF group={} slots={} equations={} next_round={} calls={}",
@@ -2796,7 +2802,24 @@ fn run_audit_core(
                 attention.state.equations.len(),
                 attention.state.at + 1,
             );
-            return Err("A2 LEAVES: replay pending".into());
+            let attention = attention.reduce_leaves(&proof, first)?;
+            trace_attention_leaves(&attention)?;
+            let scores = crate::attention_scores::run(&proof, first, attention)?;
+            let values = crate::attention_values::run(&proof, first, scores)?;
+            let maxima = crate::attention_maxima::run(&proof, first, values)?;
+            let state = &maxima.values.scores.attention.lookup.state;
+            let live = next.session.statement().checked_group(next.group)?;
+            if live.in_run || next.session.left(mask_oracle)? as usize != mask_capacity {
+                return Err("A2: session mutated before REQ admission".into());
+            }
+            if maxima.values.scores.attention.lookup.context != context {
+                return Err("A2: invalid arithmetic context".into());
+            }
+            println!(
+                "A2_ARITHMETIC_HANDOFF group={} slots={} equations={} next_round={}",
+                request_group, state.next_slot, state.equations.len(), state.at + 1,
+            );
+            return Err("A2 READS: replay pending".into());
         }
 
         if compare.contains_key("--reply") {

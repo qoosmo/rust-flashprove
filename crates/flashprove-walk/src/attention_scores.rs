@@ -540,14 +540,15 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut attention: A0Leaves) -> Result<A
                 row.constant,
             );
 
-            if context.name() == "A1" && std::env::var_os("FP_MIG01_A1_SCORE_TRACE").is_some() {
+            let group = context.name();
+            if std::env::var_os(format!("FP_MIG01_{group}_SCORE_TRACE")).is_some() {
                 let e = scores.len();
                 let emit = |kind: &str, j: usize, value: E| {
                     let [a, b, c] = value.0.map(flashprove_field::Fp::value);
-                    println!("A1_SCORE_VALUE {kind} {e} {j} {a} {b} {c}");
+                    println!("{group}_SCORE_VALUE {kind} {e} {j} {a} {b} {c}");
                 };
                 println!(
-                    "A1_SCORE_CURSOR {e} {first_slot} {} {} {} {}",
+                    "{group}_SCORE_CURSOR {e} {first_slot} {} {} {} {}",
                     sc.end_first,
                     sc.next_slot,
                     state.at + 1,

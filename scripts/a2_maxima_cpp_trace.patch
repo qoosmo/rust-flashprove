@@ -1,0 +1,26 @@
+--- a/verifier/src/vf_attention_check.h
++++ b/verifier/src/vf_attention_check.h
+@@ -549,6 +549,23 @@
+       for (size_t b = 0; b < NP; b++) WH_[b] = om5[b] * f;
+       sc3Row(F, scH, WH_, "h");
+     }
++    if (G_ == "A2:" && getenv("FP_MIG01_A2_MAXIMA_TRACE")) {
++      auto trace = [&](int e, const vector<Ex> &point, const Aff &aff, u32 start, size_t ends) {
++        auto emit = [&](const char *kind, size_t j, const Ex &x) {
++          fprintf(stderr, "A2_MAXIMA_VALUE %s %d %zu %llu %llu %llu\n", kind, e, j,
++                  (unsigned long long)eC(x, 0), (unsigned long long)eC(x, 1), (unsigned long long)eC(x, 2));
++        };
++        fprintf(stderr, "A2_MAXIMA_ENDPOINT_SPAN %d %u %zu\n", e, start, ends);
++        emit("constant", 0, aff.c);
++        for (const auto &term : aff.s) emit("slot", term.first, term.second);
++        for (size_t j = 0; j < point.size(); ++j) emit("point", j, point[j]);
++        for (size_t j = 0; j < ends; ++j) emit("endpoint", j, F.shown(start + j));
++      };
++      trace(0, scF.r, scF.rowU, scF.sEnd, 2 * NP);
++      trace(1, scd.r, scd.rowU, scd.sEnd, Lam + NP * (size_t)lt);
++      trace(2, scH.r, scH.rowU, scH.sEnd, 2 * NP);
++      fprintf(stderr, "A2_MAXIMA_CURSOR %u %zu\n", slot, tr.one.queries() + 1);
++    }
+     lap("steps 3-7");
+     // Step 8. The chain receives the commitment to U3. Its tables (there "parts"), added below:
+     // docs/format/11-3-attention-segment.md, "The parts of `U3`".

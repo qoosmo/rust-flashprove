@@ -446,7 +446,8 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut values: A0Values) -> Result<A0Ma
 
     inspect_sc3(context, state, "H", &bits)?;
 
-    if context.name() == "A1" && std::env::var_os("FP_MIG01_A1_MAXIMA_TRACE").is_some() {
+    let group = context.name();
+    if std::env::var_os(format!("FP_MIG01_{group}_MAXIMA_TRACE")).is_some() {
         let passes = [
             (&attained.point, &attained.row, attained.end_first, attained.next_slot),
             (&selected.point, &selected.row, selected.end_first, selected.next_slot),
@@ -455,9 +456,9 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut values: A0Values) -> Result<A0Ma
         for (pass, (point, row, start, end)) in passes.into_iter().enumerate() {
             let emit = |kind: &str, j: usize, value: E| {
                 let [a, b, c] = value.0.map(flashprove_field::Fp::value);
-                println!("A1_MAXIMA_VALUE {kind} {pass} {j} {a} {b} {c}");
+                println!("{group}_MAXIMA_VALUE {kind} {pass} {j} {a} {b} {c}");
             };
-            println!("A1_MAXIMA_ENDPOINT_SPAN {pass} {start} {}", end - start);
+            println!("{group}_MAXIMA_ENDPOINT_SPAN {pass} {start} {}", end - start);
             emit("constant", 0, row.constant);
             for (&j, &value) in &row.slots {
                 emit("slot", j as usize, value);
@@ -469,7 +470,7 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut values: A0Values) -> Result<A0Ma
                 emit("endpoint", (j - start) as usize, state.slots.shown(j)?);
             }
         }
-        println!("A1_MAXIMA_CURSOR {} {}", state.next_slot, state.at + 1);
+        println!("{group}_MAXIMA_CURSOR {} {}", state.next_slot, state.at + 1);
     }
 
     let next = chain

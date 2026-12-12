@@ -323,7 +323,8 @@ fn run_sc3(
         row.constant,
     );
 
-    if context.name() == "A1" && std::env::var_os("FP_MIG01_A1_VALUES_TRACE").is_some() {
+    let group = context.name();
+    if std::env::var_os(format!("FP_MIG01_{group}_VALUES_TRACE")).is_some() {
         let pass = match name {
             "E" => 0,
             "VPM" => 1,
@@ -332,10 +333,10 @@ fn run_sc3(
         };
         let emit = |kind: &str, j: usize, value: E| {
             let [a, b, c] = value.0.map(flashprove_field::Fp::value);
-            println!("A1_VALUES_VALUE {kind} {pass} {j} {a} {b} {c}");
+            println!("{group}_VALUES_VALUE {kind} {pass} {j} {a} {b} {c}");
         };
         println!(
-            "A1_VALUES_CURSOR {pass} {start} {} {} {} {}",
+            "{group}_VALUES_CURSOR {pass} {start} {} {} {} {}",
             sc.end_first,
             sc.next_slot,
             state.at + 1,
