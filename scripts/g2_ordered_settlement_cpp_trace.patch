@@ -1,0 +1,39 @@
+--- a/verifier/src/vf_subproof_segment.h
++++ b/verifier/src/vf_subproof_segment.h
+@@ -375,6 +375,36 @@
+   vector<Ex> LS;
+   Ex c0 = eZ();
+   F.settle(LS, c0, T.used);
++  if (F.G_ == "G2:" && getenv("FP_MIG01_ORDERED_SETTLEMENT_TRACE")) {
++    auto emit = [](const char *kind, size_t j, const Ex &x) {
++      fprintf(stderr, "G2_BATCH_VALUE %s %zu %llu %llu %llu\n", kind, j,
++              (unsigned long long)eC(x, 0), (unsigned long long)eC(x, 1),
++              (unsigned long long)eC(x, 2));
++    };
++    fprintf(stderr, "G2_BATCH_INVENTORY %u %zu\n", F.nClaim, LS.size());
++    emit("chi", 0, F.theta);
++    emit("raw", 0, F.c0);
++    emit("shift", 0, c0 - F.c0);
++    emit("constant", 0, c0);
++    emit("target", 0, eZ() - c0);
++    for (size_t j = 0; j < LS.size(); ++j) emit("mask", j, LS[j]);
++    for (size_t ti = 0; ti < T.nt.size(); ++ti) {
++      const auto &id = (*currentSegment->arrayOf)[ti];
++      if (id.first != currentSegment->link || id.second != "U3") continue;
++      const HTree &tree = F.trees[ti];
++      if (tree.R != 1) refuse("trace-ordered-U3-shape");
++      vector<Ex> weights(tree.K, eZ());
++      for (const auto &r : tree.rows) {
++        if (r.coef.size() != 1 || r.L0 > tree.K || r.L.size() > tree.K - r.L0)
++          refuse("trace-ordered-U3-row");
++        for (size_t j = 0; j < r.L.size(); ++j)
++          weights[r.L0 + j] = weights[r.L0 + j] + r.coef[0] * r.L[j];
++      }
++      fprintf(stderr, "G2_BATCH_U3_LENGTH %zu\n", weights.size());
++      for (size_t j = 0; j < weights.size(); ++j) emit("u3", j, weights[j]);
++    }
++  }
++
+   for (const Ex &x : LS) eq.on_masks.push_back(toBlkE(x));
+   eq.target = toBlkE(eZ() - c0);
+   currentSegment->terms = eq.terms.size();

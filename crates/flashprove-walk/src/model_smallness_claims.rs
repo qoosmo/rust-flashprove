@@ -320,9 +320,6 @@ pub fn run_group(
     forest: &DigitForest,
     model_group: usize,
 ) -> Result<SmallnessClaims, String> {
-    if model_group >= 2 {
-        return Err("SMALLNESS_CLAIMS: invalid group".into());
-    }
 
     let expected_slots = forest.first_slot.checked_add(forest.geometry.slots() as u32).ok_or("SMALLNESS_CLAIMS: slot overflow")?;
     let expected_equations = forest.first_equation + forest.geometry.equations();

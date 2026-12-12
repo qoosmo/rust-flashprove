@@ -1476,7 +1476,8 @@ fn run_audit_core(
 
         println!("G1_U3_READ_COVERAGE=PASS");
         if std::env::var_os("FP_MIG01_FUNCTIONAL_READ_TRACE").is_some() {
-            crate::model_smallness_reads::trace_g1(
+            crate::model_smallness_reads::trace_body(
+                "G1",
                 &smallness,
                 &smallness_claims,
                 &functional_reads,
@@ -2664,7 +2665,105 @@ fn run_audit_core(
             lin_pending_rows_live.push(pending);
             lin_pending_masks.push(mask);
             println!("G2_WEIGHT_HANDOFF group={model_group} next_round={}", lookup.state.at + 1);
-            return Err("G2 SMALLNESS: smallness reception pending".into());
+            let b_columns = usize::try_from(plan.table("b-bits-0")?.len)
+                .map_err(|_| "G2 SMALLNESS: b columns overflow")?;
+            let smallness = crate::model_smallness::run_group(
+                &proof, first, &mut lookup.state, &plan, &policy, b_columns, model_group,
+            )?;
+            let digit_round = lookup.state.at;
+            let digit_forest = crate::model_smallness_forest::run(
+                &proof, first, &mut lookup.state, &smallness, &policy,
+            )?;
+            if lookup.state.at != digit_round + digit_forest.geometry.rounds() {
+                return Err("G2 DIGITS: invalid round growth".into());
+            }
+            digit_forest.trace("G2", &lookup.state);
+            let smallness_claims = crate::model_smallness_claims::run_group(
+                first, &mut lookup.state, &plan, &smallness, &digit_forest, model_group,
+            )?;
+            let reads = crate::model_smallness_reads::run(
+                &plan,
+                &smallness,
+                &smallness_claims,
+                crate::model_smallness_reads::Points {
+                    tree_key: &products.key.rho[..lookup.forest.dt as usize],
+                    tokens: &tokens,
+                    gated: &gated,
+                    bits0: &planes.rows0,
+                    bits1: &planes.rows1,
+                    pin: &planes.counts,
+                },
+            )?;
+            if std::env::var_os("FP_MIG01_FUNCTIONAL_READ_TRACE").is_some() {
+                crate::model_smallness_reads::trace_body("G2", &smallness, &smallness_claims, &reads);
+            }
+            let gated_rows = [
+                flashprove_iop::lookup_u3::U3Equation::new(gated.h1.row),
+                gated.h1.left_binding,
+                gated.h1.right_binding,
+                flashprove_iop::lookup_u3::U3Equation::new(gated.h2.row),
+                gated.h2.left_binding,
+                gated.h2.right_binding,
+            ];
+            let segment_batch = crate::model_segment_batch::run_group(
+                crate::model_segment_batch::GroupInputs {
+                    state: &lookup.state,
+                    semantics: &semantics,
+                    gated: &gated_rows,
+                    planes: [&planes.claims.leaves, &planes.claims.bits, &planes.claims.count],
+                    embedding: None,
+                    digit_forest: &digit_forest,
+                    smallness: &smallness_claims,
+                    reads: &reads,
+                    stack: &stack.pending,
+                    endpoint_a: &bindings.a,
+                    endpoint_b: &bindings.b,
+                    merge: &merge.row,
+                    outgoing_slot: merge.outgoing_slot,
+                    model_group,
+                },
+            )?;
+            let used = lookup.state.next_slot;
+            let outgoing = merge.outgoing_slot;
+            let settled_masks = crate::model_segment_batch::check_free_slot(
+                &segment_batch.row.hidden, &lookup.state.slots, used, outgoing,
+            )?;
+            let u3_len = usize::try_from(plan.total).map_err(|_| "G2 U3 length overflow")?;
+            let u3_capacity = u3_len.checked_next_power_of_two().ok_or("G2 U3 capacity overflow")?;
+            let partial_equation = crate::model_physical_req::partial_equation(
+                &segment_batch.row, &settled_masks, request_group, u3_len, u3_capacity, used as usize,
+            )?;
+            let u3 = &partial_equation.terms[0];
+            if std::env::var_os("FP_MIG01_ORDERED_SETTLEMENT_TRACE").is_some() {
+                let emit = |kind: &str, j, x: flashprove_field::Ext3| {
+                    let [a, b, c] = x.0.map(flashprove_field::Fp::value);
+                    println!("G2_BATCH_VALUE {kind} {j} {a} {b} {c}");
+                };
+                let raw = segment_batch.row.hidden.constant;
+                println!("G2_BATCH_INVENTORY {} {used}", segment_batch.next);
+                emit("chi", 0, smallness_claims.chi);
+                emit("raw", 0, raw);
+                emit("shift", 0, settled_masks.constant - raw);
+                emit("constant", 0, settled_masks.constant);
+                emit("target", 0, partial_equation.target);
+                for (j, &value) in partial_equation.on_masks.iter().enumerate() {
+                    emit("mask", j, value);
+                }
+                println!("G2_BATCH_U3_LENGTH {u3_len}");
+                for j in 0..u3_len {
+                    emit("u3", j, u3.on_columns.at(j as u64)?);
+                }
+            }
+            let physical = crate::model_physical_req::assemble_body(
+                partial_equation, &smallness_claims, &reads, &smallness.plan, &next.layout, request_group,
+            )?;
+            crate::model_physical_req::validate_body_handoff(&physical, &next.layout, request_group, used, outgoing)?;
+            crate::model_physical_req::export_body_physical(&physical, &next.layout, request_group)?;
+            println!(
+                "G2_PHYSICAL_HANDOFF group={request_group} terms={} claims={} masks={used} outgoing={outgoing} next_round={}",
+                physical.terms.len(), segment_batch.next, lookup.state.at + 1,
+            );
+            return Err("G2 REQ: live admission pending".into());
         }
 
         if compare.contains_key("--reply") {

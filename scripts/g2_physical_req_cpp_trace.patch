@@ -1,0 +1,34 @@
+--- a/verifier/src/vf_subproof_segment.h
++++ b/verifier/src/vf_subproof_segment.h
+@@ -340,6 +340,31 @@
+       for (const Ex &x : r.L)
+         if (!isZ(x)) refuse(F.G_ + "internal-f-door");
+   if (currentSegment->arrayOf->size() != T.nt.size()) refuse(F.G_ + "plan-link");
++  if (F.G_ == "G2:" && getenv("FP_MIG01_PHYSICAL_REQ_TRACE")) {
++    size_t terms = 0;
++    auto emit = [](const Ex &x) {
++      fprintf(stderr, "G2_REQ_VALUE %llu %llu %llu\n",
++              (unsigned long long)eC(x, 0), (unsigned long long)eC(x, 1),
++              (unsigned long long)eC(x, 2));
++    };
++    for (size_t ti = 0; ti < T.nt.size(); ++ti) {
++      const auto &id = (*currentSegment->arrayOf)[ti];
++      const HTree &tree = F.trees[ti];
++      for (size_t j = 0; j < tree.rows.size(); ++j) {
++        const HRow &r = tree.rows[j];
++        if (!r.rowForm || r.coef.size() != tree.R || r.L.size() != tree.K || r.L0 || isZ(r.coef[0]))
++          refuse("trace-G1-REQ-row");
++        const Ex pivot = r.coef[0];
++        const Ex inv = eInv(pivot);
++        fprintf(stderr, "G2_REQ_TERM %zu %s %zu %llu %llu\n", (size_t)id.first,
++                id.second.c_str(), j, (unsigned long long)tree.R, (unsigned long long)tree.K);
++        for (const auto &x : r.coef) emit(x * inv);
++        for (const auto &x : r.L) emit(x * pivot);
++        ++terms;
++      }
++    }
++    fprintf(stderr, "G2_REQ_END %zu\n", terms);
++  }
+   blk::ReqEquation eq;
+   for (size_t ti = 0; ti < T.nt.size(); ti++) {
+     if (T.nt[ti].outside) refuse(F.G_ + "internal-t2-order"); // weights that are kept outside the virtual rows could not be passed on

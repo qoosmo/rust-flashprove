@@ -25,7 +25,7 @@ pub struct Batch {
     pub next: usize,
     pub power: E,
     pub chi: E,
-    diagnostic_prefix: &'static str,
+    diagnostic_prefix: String,
 }
 
 impl Batch {
@@ -39,7 +39,7 @@ impl Batch {
             next: 0,
             power: E::ONE,
             chi,
-            diagnostic_prefix: "G0",
+            diagnostic_prefix: "G0".into(),
         })
     }
 
@@ -53,8 +53,8 @@ impl Batch {
         let mut batch = Self::new(chi)?;
 
         batch.diagnostic_prefix = match model_group {
-            0 => "A0",
-            1 => "A1",
+            0 => "A0".into(),
+            1 => "A1".into(),
             _ => return Err("SEGMENT_BATCH: invalid attention group".into()),
         };
 
@@ -64,31 +64,19 @@ impl Batch {
     pub fn feed_forward(chi: E, model_group: usize) -> Result<Self, String> {
         let mut batch = Self::new(chi)?;
 
-        batch.diagnostic_prefix = match model_group {
-            0 => "G0",
-            1 => "G1",
-            _ => return Err("SEGMENT_BATCH: invalid model group".into()),
-        };
+        batch.diagnostic_prefix = format!("G{model_group}");
 
         Ok(batch)
     }
 
     pub fn head(chi: E) -> Result<Self, String> {
         let mut b = Self::new(chi)?;
-        b.diagnostic_prefix = "H";
+        b.diagnostic_prefix = "H".into();
         Ok(b)
     }
 
     fn advance(&mut self) {
-        let enabled = match self.diagnostic_prefix {
-            "A0" => std::env::var_os("RUSTFLASH_A0_DUMP").is_some(),
-            "H" => std::env::var_os("RUSTFLASH_H_DUMP").is_some(),
-            "A1" => std::env::var_os("RUSTFLASH_A1_DUMP").is_some(),
-            "G1" => std::env::var_os("RUSTFLASH_G1_DUMP").is_some(),
-            _ => std::env::var_os("RUSTFLASH_G0_DUMP").is_some(),
-        };
-
-        if enabled {
+        if std::env::var_os(format!("RUSTFLASH_{}_DUMP", self.diagnostic_prefix)).is_some() {
             println!(
                 "{}_CONST_PREFIX {} {:?}",
                 self.diagnostic_prefix, self.next, self.row.hidden.constant
@@ -239,10 +227,6 @@ pub fn run(p: Inputs<'_>) -> Result<Batch, String> {
 /// The optional embedding relation is a genuine
 /// protocol branch, not a zero-valued placeholder.
 pub fn run_group(p: GroupInputs<'_>) -> Result<Batch, String> {
-    if p.model_group >= 2 {
-        return Err("SEGMENT_BATCH: invalid model group".into());
-    }
-
     let g = p.model_group;
     let has_embedding = g == 0;
 

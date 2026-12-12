@@ -205,7 +205,7 @@ pub fn append_digit_bindings(
         return Err("MODEL PHYSICAL: digit claim inventory");
     }
 
-    if !matches!(born,0|2) { return Err("MODEL PHYSICAL: digit segment geometry"); }
+    if born % 2 != 0 { return Err("MODEL PHYSICAL: digit segment geometry"); }
     let first = claims.plan.ordinary.checked_sub(4).ok_or("MODEL PHYSICAL: digit prefix")?
         + claims.plan.forest;
     let zz_cols = claims.ties.iter().try_fold(0usize, |n,t| n.checked_add(t.low_weights.len()))
@@ -308,7 +308,7 @@ pub fn append_smallness_zz(
     reads: &flashprove_iop::smallness_reads::Reads,
     born: usize,
 ) -> Result<(), &'static str> {
-    if !matches!(born,0|2) {return Err("MODEL PHYSICAL: invalid ZZ origin");}
+    if born % 2 != 0 {return Err("MODEL PHYSICAL: invalid ZZ origin");}
     if ties.len() != 9
         || reads.rows.is_empty()
         || reads.covered_entries == 0
@@ -539,7 +539,7 @@ pub fn append_symbol_ties_plan(
     chi:E,
     born:usize,
 ) -> Result<(), &'static str> {
-    if ties.len()!=9 || plan.matrices.len()!=9 || plan.tau!=ZZ_ROWS || chi==E::ZERO || !matches!(born, 0 | 2) {
+    if ties.len()!=9 || plan.matrices.len()!=9 || plan.tau!=ZZ_ROWS || chi==E::ZERO || born % 2 != 0 {
         return Err("MODEL PHYSICAL: symbol plan inventory");
     }
     let mut terms=Vec::with_capacity(9);
@@ -555,9 +555,8 @@ pub fn append_symbol_ties_plan(
         }
         let mut columns=tie.symbol_columns.clone();
         columns.resize(m.columns.next_power_of_two(),E::ZERO);
-        let (origin, array) = if born == 2 {
-            let (origin, name) = G1_SYMBOL_IDENTITIES[mu];
-            (origin, name.to_owned())
+        let (origin, array) = if born != 0 && mu == 8 {
+            (born - 2, "M7".into())
         } else {
             (born, format!("M{mu}"))
         };
@@ -1720,29 +1719,39 @@ pub(crate) const G1_SYMBOL_IDENTITIES: [(usize, &str); 9] = [
     (0, "M7"),
 ];
 
+fn body_symbols(group: usize) -> impl Iterator<Item = (usize, &'static str)> {
+    G1_SYMBOL_IDENTITIES.into_iter().map(move |(born, name)| (born + group - 2, name))
+}
+
+#[cfg(test)]
 fn g1_term_count(born: usize, array: &str) -> Option<usize> {
-    match (born, array) {
-        (2, "U3") => Some(1),
-        (2, "ZZ") => Some(4),
-        (2, "BZ") => Some(3),
-        id if G1_SYMBOL_IDENTITIES.contains(&id) => Some(1),
+    body_term_count(2, born, array)
+}
+
+fn body_term_count(group: usize, born: usize, array: &str) -> Option<usize> {
+    match (born == group, array) {
+        (true, "U3") => Some(1),
+        (true, "ZZ") => Some(4),
+        (true, "BZ") => Some(3),
+        _ if body_symbols(group).any(|identity| identity == (born, array)) => Some(1),
         _ => None,
     }
 }
 
-fn g1_layout_shape(
+fn body_layout_shape(
     layout: &flashprove_iop::req_layout::ReqLayout,
+    group: usize,
     born: usize,
     array: &str,
 ) -> Result<(usize, usize), &'static str> {
-    if g1_term_count(born, array).is_none() {
-        return Err("G1 PHYSICAL: array identity");
+    if group < 2 || group % 2 != 0 || body_term_count(group, born, array).is_none() {
+        return Err("MODEL PHYSICAL: array identity");
     }
-    let entry = layout.find(born, array).ok_or("G1 PHYSICAL: missing layout array")?;
-    let rows = usize::try_from(entry.matrix.size_i).map_err(|_| "G1 PHYSICAL: row size")?;
-    let cols = usize::try_from(entry.matrix.size_c).map_err(|_| "G1 PHYSICAL: column size")?;
+    let entry = layout.find(born, array).ok_or("MODEL PHYSICAL: missing layout array")?;
+    let rows = usize::try_from(entry.matrix.size_i).map_err(|_| "MODEL PHYSICAL: row size")?;
+    let cols = usize::try_from(entry.matrix.size_c).map_err(|_| "MODEL PHYSICAL: column size")?;
     if rows == 0 || cols == 0 {
-        return Err("G1 PHYSICAL: empty layout array");
+        return Err("MODEL PHYSICAL: empty layout array");
     }
     Ok((rows, cols))
 }
@@ -1756,18 +1765,31 @@ pub fn validate_g1_handoff(
     used: u32,
     outgoing: u32,
 ) -> Result<(), &'static str> {
+    validate_body_handoff(equation, layout, 2, used, outgoing)
+}
+
+pub(crate) fn validate_body_handoff(
+    equation: &ReqEquation,
+    layout: &flashprove_iop::req_layout::ReqLayout,
+    group: usize,
+    used: u32,
+    outgoing: u32,
+) -> Result<(), &'static str> {
+    if group < 2 || group % 2 != 0 {
+        return Err("MODEL PHYSICAL: invalid group");
+    }
     use std::collections::BTreeMap;
 
-    let mut expected = BTreeMap::from([((2, "U3"), 1_usize), ((2, "ZZ"), 4), ((2, "BZ"), 3)]);
+    let mut expected = BTreeMap::from([((group, "U3"), 1_usize), ((group, "ZZ"), 4), ((group, "BZ"), 3)]);
 
-    for identity in G1_SYMBOL_IDENTITIES {
+    for identity in body_symbols(group) {
         expected.insert(identity, 1);
     }
 
     let mut actual = BTreeMap::new();
 
     for term in &equation.terms {
-        let (rows, cols) = g1_layout_shape(layout, term.born, &term.array)?;
+        let (rows, cols) = body_layout_shape(layout, group, term.born, &term.array)?;
 
         term.on_rows.at((rows - 1) as u64)?;
         term.on_columns.at((cols - 1) as u64)?;
@@ -1801,14 +1823,25 @@ pub fn validate_g1_handoff(
 /// Only digit binding claims need ordinary
 /// batching powers applied here.
 pub fn assemble_g1(
-    mut equation: ReqEquation,
+    equation: ReqEquation,
     claims: &crate::model_smallness_claims::SmallnessClaims,
     reads: &flashprove_iop::smallness_reads::Reads,
     plan: &flashprove_iop::smallness::Plan,
     layout: &flashprove_iop::req_layout::ReqLayout,
 ) -> Result<ReqEquation, &'static str> {
+    assemble_body(equation, claims, reads, plan, layout, 2)
+}
+
+pub(crate) fn assemble_body(
+    mut equation: ReqEquation,
+    claims: &crate::model_smallness_claims::SmallnessClaims,
+    reads: &flashprove_iop::smallness_reads::Reads,
+    plan: &flashprove_iop::smallness::Plan,
+    layout: &flashprove_iop::req_layout::ReqLayout,
+    group: usize,
+) -> Result<ReqEquation, &'static str> {
     if equation.terms.len() != 1
-        || equation.terms[0].born != 2
+        || equation.terms[0].born != group
         || equation.terms[0].array != "U3"
         || claims.chi == E::ZERO
         || claims.plan.ties != plan.matrices.len()
@@ -1818,21 +1851,21 @@ pub fn assemble_g1(
         return Err("G1 PHYSICAL: initial inventory");
     }
 
-    if g1_layout_shape(layout, 2, "U3")? != (1, reads.covered_entries)
-        || g1_layout_shape(layout, 2, "ZZ")? != (plan.tau, plan.zz_columns())
-        || g1_layout_shape(layout, 2, "BZ")? != (32, 2048)
+    if body_layout_shape(layout, group, group, "U3")? != (1, reads.covered_entries)
+        || body_layout_shape(layout, group, group, "ZZ")? != (plan.tau, plan.zz_columns())
+        || body_layout_shape(layout, group, group, "BZ")? != (32, 2048)
     {
         return Err("G1 PHYSICAL: digit or U3 layout shape");
     }
-    for (&(born, name), matrix) in G1_SYMBOL_IDENTITIES.iter().zip(&plan.matrices) {
-        if g1_layout_shape(layout, born, name)? != (matrix.rows.div_ceil(3), matrix.columns) {
+    for ((born, name), matrix) in body_symbols(group).zip(&plan.matrices) {
+        if body_layout_shape(layout, group, born, name)? != (matrix.rows.div_ceil(3), matrix.columns) {
             return Err("G1 PHYSICAL: symbol layout shape");
         }
     }
 
-    append_digit_bindings(&mut equation, claims, 2)?;
-    append_smallness_zz(&mut equation, &claims.ties, reads, 2)?;
-    append_symbol_ties_plan(&mut equation, &claims.ties, plan, claims.chi, 2)?;
+    append_digit_bindings(&mut equation, claims, group)?;
+    append_smallness_zz(&mut equation, &claims.ties, reads, group)?;
+    append_symbol_ties_plan(&mut equation, &claims.ties, plan, claims.chi, group)?;
     Ok(equation)
 }
 
@@ -1842,7 +1875,16 @@ pub fn export_g1_physical(
     equation: &ReqEquation,
     layout: &flashprove_iop::req_layout::ReqLayout,
 ) -> Result<(), &'static str> {
-    let old_trace = std::env::var_os("RUSTFLASH_G1_DUMP").is_some();
+    export_body_physical(equation, layout, 2)
+}
+
+pub(crate) fn export_body_physical(
+    equation: &ReqEquation,
+    layout: &flashprove_iop::req_layout::ReqLayout,
+    group: usize,
+) -> Result<(), &'static str> {
+    let label = format!("G{}", group / 2);
+    let old_trace = std::env::var_os(format!("RUSTFLASH_{label}_DUMP")).is_some();
     let trace = std::env::var_os("FP_MIG01_PHYSICAL_REQ_TRACE").is_some();
     if !old_trace && !trace {
         return Ok(());
@@ -1850,14 +1892,14 @@ pub fn export_g1_physical(
 
     let mut ordinals = std::collections::BTreeMap::new();
     for (id, term) in equation.terms.iter().enumerate() {
-        let (rows, cols) = g1_layout_shape(layout, term.born, &term.array)?;
+        let (rows, cols) = body_layout_shape(layout, group, term.born, &term.array)?;
         if old_trace {
-            println!("G1_PHYS_RUST_TERM {id} {} {} {rows} {cols}", term.born, term.array);
+            println!("{label}_PHYS_RUST_TERM {id} {} {} {rows} {cols}", term.born, term.array);
             for i in 0..rows {
-                println!("G1_PHYS_RUST row {id} {i} {:?}", term.scale * term.on_rows.at(i as u64)?);
+                println!("{label}_PHYS_RUST row {id} {i} {:?}", term.scale * term.on_rows.at(i as u64)?);
             }
             for j in 0..cols {
-                println!("G1_PHYS_RUST col {id} {j} {:?}", term.on_columns.at(j as u64)?);
+                println!("{label}_PHYS_RUST col {id} {j} {:?}", term.on_columns.at(j as u64)?);
             }
         }
         if trace {
@@ -1873,9 +1915,9 @@ pub fn export_g1_physical(
             let inv = inverse(pivot).ok_or("G1 PHYSICAL: zero trace pivot")?;
             let emit = |x: E| {
                 let [a, b, c] = x.0.map(flashprove_field::Fp::value);
-                println!("G1_REQ_VALUE {a} {b} {c}");
+                println!("{label}_REQ_VALUE {a} {b} {c}");
             };
-            println!("G1_REQ_TERM {} {} {reference_index} {rows} {cols}", term.born, term.array);
+            println!("{label}_REQ_TERM {} {} {reference_index} {rows} {cols}", term.born, term.array);
             for i in 0..rows {
                 emit(term.on_rows.at(i as u64)? * inv);
             }
@@ -1887,10 +1929,10 @@ pub fn export_g1_physical(
     }
 
     if old_trace {
-        println!("G1_PHYS_RUST_END {}", equation.terms.len());
+        println!("{label}_PHYS_RUST_END {}", equation.terms.len());
     }
     if trace {
-        println!("G1_REQ_END {}", equation.terms.len());
+        println!("{label}_REQ_END {}", equation.terms.len());
     }
 
     Ok(())

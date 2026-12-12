@@ -379,18 +379,18 @@ pub fn run(
     Ok(reads)
 }
 
-pub(crate) fn trace_g1(small: &SmallnessState, claims: &SmallnessClaims, reads: &Reads) {
+pub(crate) fn trace_body(group: &str, small: &SmallnessState, claims: &SmallnessClaims, reads: &Reads) {
     let emit = |kind: &str, values: &[E]| {
         for &value in values {
             let [a, b, c] = value.0.map(flashprove_field::Fp::value);
-            println!("G1_READ_VALUE {kind} {a} {b} {c}");
+            println!("{group}_READ_VALUE {kind} {a} {b} {c}");
         }
     };
     let plane_width = small.plan.matrix_rows;
     emit("combination", &reads.combination_weights);
     for tie in &claims.ties {
         println!(
-            "G1_READ_TIE {} {} {} {} {} {} {}",
+            "{group}_READ_TIE {} {} {} {} {} {} {}",
             tie.matrix,
             tie.first_exponent,
             tie.zz_first,
@@ -407,7 +407,7 @@ pub(crate) fn trace_g1(small: &SmallnessState, claims: &SmallnessClaims, reads: 
     }
     for (i, read) in reads.rows.iter().enumerate() {
         println!(
-            "G1_READ_ROW {i} {} {} {} {} {} {} {}",
+            "{group}_READ_ROW {i} {} {} {} {} {} {} {}",
             read.matrix,
             read.segment,
             read.exponent,
@@ -421,7 +421,7 @@ pub(crate) fn trace_g1(small: &SmallnessState, claims: &SmallnessClaims, reads: 
         emit("high", &read.zz_high);
         for (&index, &value) in read.u3_indices.iter().zip(&read.u3_weights) {
             let [a, b, c] = value.0.map(flashprove_field::Fp::value);
-            println!("G1_READ_U3 {index} {a} {b} {c}");
+            println!("{group}_READ_U3 {index} {a} {b} {c}");
         }
     }
 }

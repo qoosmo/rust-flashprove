@@ -1,0 +1,35 @@
+--- a/verifier/src/vf_lookup_argument.h
++++ b/verifier/src/vf_lookup_argument.h
+@@ -304,6 +304,32 @@
+       row = row + ec[c] * (h.tT[of] + eS(h.theta, (u64)of));
+     }
+     h.leavesA = h.alpha - eO() - row;
++  }
++  if (F.G_ == "G2:" && NC == 2 && getenv("FP_MIG01_DIGIT_FOREST_TRACE")) {
++    fprintf(stderr, "G2_DIGIT_TRACE_GEOMETRY %d %d %d %d %d %d %llu %llu %u %u %zu\n",
++            NC, dT, rK, h.NT, v, d, (unsigned long long)h.pub[0],
++            (unsigned long long)h.pub[1], slot0, slot, h.rows.size());
++    auto emit = [](const char *kind, size_t row, size_t index, const Ex &x) {
++      fprintf(stderr, "G2_DIGIT_TRACE_VALUE %s %zu %zu %llu %llu %llu\n",
++              kind, row, index, (unsigned long long)eC(x, 0),
++              (unsigned long long)eC(x, 1), (unsigned long long)eC(x, 2));
++    };
++    emit("theta", 0, 0, h.theta);
++    emit("alpha", 0, 0, h.alpha);
++    emit("padding", 0, 0, h.a);
++    emit("leaves_a", 0, 0, h.leavesA);
++    vector<Ex> key = h.zx;
++    key.insert(key.end(), h.zy.begin(), h.zy.end());
++    const vector<Ex> *points[] = {&key, &rhoT, &h.zb[0], &h.zb[1]};
++    for (size_t row = 0; row < 4; ++row)
++      for (size_t j = 0; j < points[row]->size(); ++j)
++        emit("point", row, j, (*points[row])[j]);
++    for (size_t row = 0; row < h.rows.size(); ++row) {
++      const auto &form = h.rows[row];
++      if (!form.e.empty()) refuse("trace-digit-forest-array");
++      emit("constant", row, 0, form.c);
++      for (const auto &t : form.s) emit("slot", row, t.first, t.second);
++    }
+   }
+   return h;
+ }

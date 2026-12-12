@@ -270,10 +270,10 @@ pub fn run_group(
         model.total,
     );
 
-    if model_group == 1 && std::env::var_os("FP_MIG01_SMALLNESS_TRACE").is_some() {
+    if model_group != 0 && std::env::var_os("FP_MIG01_SMALLNESS_TRACE").is_some() {
         let plan = &result.plan;
         println!(
-            "G1_SMALLNESS_TRACE_PLAN {} {} {} {} {}",
+            "G{model_group}_SMALLNESS_TRACE_PLAN {} {} {} {} {}",
             plan.matrices.len(),
             plan.matrix_rows,
             plan.matrix_columns,
@@ -282,13 +282,13 @@ pub fn run_group(
         );
         for (i, (name, matrix)) in result.names.iter().zip(&plan.matrices).enumerate() {
             println!(
-                "G1_SMALLNESS_TRACE_MATRIX {i} {name} {} {} {} {}",
+                "G{model_group}_SMALLNESS_TRACE_MATRIX {i} {name} {} {} {} {}",
                 matrix.rows, matrix.columns, plan.row_first[i], plan.column_first[i],
             );
         }
         for (i, chunk) in result.trits.chunks(4096).enumerate() {
             let digits: String = chunk.iter().map(|&t| char::from(b'0' + (t + 1) as u8)).collect();
-            println!("G1_SMALLNESS_TRACE_TRITS {} {digits}", i * 4096);
+            println!("G{model_group}_SMALLNESS_TRACE_TRITS {} {digits}", i * 4096);
         }
     }
 
