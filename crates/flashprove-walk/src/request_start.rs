@@ -6197,23 +6197,25 @@ impl Group3Start {
         use flashprove_iop::relation::{Row, RowKind};
         use flashprove_iop::{bat, fold};
 
-        if self.group != 3 || self.next_round != 6398 {
+        let group = self.session.statement().checked_group(self.group)?;
+        if self.group != 3 || self.next_round == 0 || group.in_run
+            || !group.members.contains(&self.carrying)
+            || group.members.contains(&self.fresh_mask)
+        {
             return Err("A1 BAT: invalid entry state".into());
         }
 
-        if self.carrying != 22
-            || self.fresh_mask != 26
-            || self.session.left(25)? != 5115
-            || self
-                .session
-                .statement()
-                .checked_group(self.group)?
-                .rows
-                .len()
-                != 1530
-        {
-            return Err("A1 BAT: invalid admitted state".into());
-        }
+        let ordered = |r: &Row| (r.kind, r.target);
+        let mut expected: Vec<_> = group.rows.iter()
+            .filter(|r| r.kind != RowKind::Generator).map(ordered).collect();
+        let carried_and_req = expected.len();
+        expected.extend(group.members.iter().flat_map(|&id| {
+            self.session.statement().oracle(id).sample_rows.iter().map(ordered)
+        }));
+        let sample_count = expected.len() - carried_and_req;
+        let non_generators = expected.len();
+        expected.extend(group.rows.iter().filter(|r| r.kind == RowKind::Generator).map(ordered));
+        let generator_count = expected.len() - non_generators;
 
         let bat_round = self.next_round;
 
@@ -6229,55 +6231,13 @@ impl Group3Start {
 
         let input = self.session.begin_run(self.group)?;
 
-        if input.layout.k != plan.k
-            || input.layout.h != plan.h
-            || input.layout.k != 7
-            || input.layout.h != 0
-        {
+        if input.layout.k != plan.k || input.layout.h != plan.h {
             return Err("A1 BAT: group geometry".into());
         }
 
         let members = &input.layout.members;
-
-        if members != &[22, 23, 24, 25, 27, 28] {
-            return Err(format!("A1 BAT: member inventory {members:?}"));
-        }
-
-        let sample_count: usize = members
-            .iter()
-            .map(|&id| self.session.statement().oracle(id).sample_rows.len())
-            .sum();
-
-        if sample_count != 6 {
-            return Err("A1 BAT: SEND sample count".into());
-        }
-
-        let non_generators = 4 + sample_count;
-
-        if input.rows.len() != 1536 {
-            return Err(format!("A1 BAT: row inventory {}", input.rows.len(),));
-        }
-
-        // begin_run ordering:
-        // carried relation, old samples, REQ,
-        // new SEND samples, CS generators.
-        if input.rows[0].kind != RowKind::Plain
-            || input.rows[3].kind != RowKind::Plain
-            || input.rows[1..3]
-                .iter()
-                .any(|r| r.kind == RowKind::Generator)
-            || input.rows[4..non_generators]
-                .iter()
-                .any(|r| r.kind != RowKind::Sample)
-            || input.rows[non_generators..]
-                .iter()
-                .any(|r| r.kind != RowKind::Generator)
-        {
+        if !input.rows.iter().map(ordered).eq(expected) {
             return Err("A1 BAT: row ordering".into());
-        }
-
-        if input.rows[non_generators..].len() != 1526 {
-            return Err("A1 BAT: generator inventory".into());
         }
 
         println!(
@@ -6305,10 +6265,30 @@ impl Group3Start {
         println!("A1_BAT_CHALLENGE={theta:?}");
 
         println!(
-            "A1_BAT_INVENTORY carried=1 old_samples=2 req=1 send_samples={} generators=1526 total={}",
-            sample_count,
+            "A1_BAT_INVENTORY carried_and_req={carried_and_req} send_samples={sample_count} generators={generator_count} total={}",
             input.rows.len(),
         );
+
+        let trace = std::env::var_os("FP_MIG01_A1_BAT_TRACE").is_some();
+        let emit = |kind: &str, row, index, x: E| {
+            let [a, b, c] = x.0.map(|limb| limb.value());
+            println!("A1_BAT_TRACE_VALUE {kind} {row} {index} {a} {b} {c}");
+        };
+        if trace {
+            println!(
+                "A1_BAT_TRACE_LAYOUT {bat_round} {} {} {} {} {}",
+                input.layout.k, input.layout.h, input.layout.log_ell,
+                input.layout.log_ell_zk, input.rows.len(),
+            );
+            for (i, &id) in members.iter().enumerate() {
+                println!(
+                    "A1_BAT_TRACE_MEMBER {id} {} {} {}",
+                    u8::from(input.layout.kept[i]), input.layout.main_first[i],
+                    input.layout.mask_first[i],
+                );
+            }
+            emit("theta", 0, 0, theta);
+        }
 
         // Direct scalar recurrence, independent of
         // BAT coefficient aggregation.
@@ -6321,6 +6301,14 @@ impl Group3Start {
                 i, r.kind, r.target,
             );
 
+            if trace {
+                let kind = match r.kind {
+                    RowKind::Plain => 0,
+                    RowKind::Sample => 1,
+                    RowKind::Generator => 2,
+                };
+                emit("input", i, kind, r.target);
+            }
             target += power * r.target;
             power *= theta;
         }
@@ -6383,6 +6371,27 @@ impl Group3Start {
             row.target.0[1].value(),
             row.target.0[2].value(),
         );
+
+        if trace {
+            emit("target", 0, 0, row.target);
+            for (j, &value) in row.d.iter().enumerate() {
+                emit("mask", 0, j, value);
+            }
+            let form = |id: usize, c: &flashprove_iop::tensor::Form, vars: u32| {
+                println!("A1_BAT_TRACE_FORM {id} {vars}");
+                for j in 0..2 {
+                    let point: Vec<_> = (0..vars)
+                        .map(|v| E::from_base(Fp::from_canonical((j + 1) * u64::from(v + 2) + 3).unwrap()))
+                        .collect();
+                    emit("mle", id, j as usize, c.mle(&point, vars));
+                }
+            };
+            form(0, &row.c, fold_shape.layout.k + fold_shape.layout.log_ell);
+            for kept in &row.kept {
+                let vars = self.session.statement().table_bits(kept.oracle, flashprove_iop::relation::Part::Main);
+                form(kept.oracle as usize, &kept.c, vars);
+            }
+        }
 
         println!("A1_BAT_SCALAR_RECURRENCE=PASS");
         println!("A1_FOLD_INPUT_VALIDATED=PASS");

@@ -2426,23 +2426,18 @@ fn run_audit_core(
 
         println!("A1_LIVE_REQ_ADMISSION_NATIVE=PASS");
 
+        let bat_round = admitted.next_round;
+        let fresh_mask = admitted.fresh_mask;
         let a1_bat = admitted.batch_a1(&proof, first)?;
 
-        if a1_bat.group != 3
-            || a1_bat.fresh_mask != 26
-            || a1_bat.next_round != 6399
-            || a1_bat.fold_shape.layout.k != 7
-            || a1_bat.fold_shape.layout.h != 0
-            || a1_bat.row.kept.len() != 1
-            || a1_bat.row.d.len() != 8192
+        if a1_bat.group as usize != context.request_group()
+            || a1_bat.fresh_mask != fresh_mask
+            || a1_bat.next_round != bat_round + 1
         {
             return Err("A1 BAT: invalid FOLD handoff".into());
         }
 
-        if lin_pending.matrix_rows() != 59392
-            || lin_pending.target() != weight_merge.fvp
-            || weight_merge.outgoing_slot != 2004
-        {
+        if lin_pending.matrix_rows() != weight_layout.rows || lin_pending.target() != weight_merge.fvp {
             return Err("A1 BAT: pending G1 LIN obligation lost".into());
         }
 

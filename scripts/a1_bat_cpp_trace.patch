@@ -1,0 +1,42 @@
+--- a/blocks/iop/req.h
++++ b/blocks/iop/req.h
+@@ -701,7 +701,39 @@
+     const FoldShape F = fold_shape(link_, in.layout);
+     const E theta = V_.ch.close_algebraic(R_BAT).draw();
+     V_.ch.require_rows(in.rows().size());
++    const bool trace = link_ == 3 && getenv("FP_MIG01_A1_BAT_TRACE");
++    auto emit = [](const char *kind, size_t row, size_t index, const E &x) {
++      fprintf(stderr, "A1_BAT_TRACE_VALUE %s %zu %zu %llu %llu %llu\n", kind, row, index,
++              (unsigned long long)x.c[0].v, (unsigned long long)x.c[1].v, (unsigned long long)x.c[2].v);
++    };
++    if (trace) {
++      fprintf(stderr, "A1_BAT_TRACE_LAYOUT %zu %u %u %u %u %zu\n",
++              V_.ch.queries(), in.layout.k, in.layout.h, in.layout.log_ell,
++              in.layout.log_ell_zk, in.rows().size());
++      for (size_t j = 0; j < in.layout.members.size(); ++j)
++        fprintf(stderr, "A1_BAT_TRACE_MEMBER %u %u %llu %llu\n",
++                in.layout.members[j], (unsigned)in.layout.kept[j],
++                (unsigned long long)in.layout.main_first[j], (unsigned long long)in.layout.mask_first[j]);
++      emit("theta", 0, 0, theta);
++      for (size_t i = 0; i < in.rows().size(); ++i)
++        emit("input", i, (size_t)in.rows()[i].kind, in.rows()[i].target);
++    }
+     GroupRow row = Bat::combine(V_.st, group_, std::move(in), theta);
++    if (trace) {
++      emit("target", 0, 0, row.target);
++      for (size_t j = 0; j < row.d.size(); ++j) emit("mask", 0, j, row.d[j]);
++      auto form = [&](size_t id, const Form &c, unsigned vars) {
++        fprintf(stderr, "A1_BAT_TRACE_FORM %zu %u\n", id, vars);
++        for (size_t j = 0; j < 2; ++j) {
++          std::vector<E> point(vars);
++          for (unsigned v = 0; v < vars; ++v) point[v] = E::one() * blk::F{(j + 1) * (v + 2) + 3};
++          emit("mle", id, j, c.mle(point.data(), vars));
++        }
++      };
++      form(0, row.c, F.layout.k + F.layout.log_ell);
++      for (const auto &x : row.kept)
++        form(x.oracle, x.c, V_.st.row_bits(x.oracle, Part::MAIN) + F.layout.log_ell);
++    }
+     V_.note("REQ: the group row's target", row.target);  // for comparing verifiers; changes nothing
+     if (!fold_verify(V_, F, std::move(row), std::move(mask_), rows_)) return false;
+     V_.note("REQ: FOLD's target", rows_.target);
