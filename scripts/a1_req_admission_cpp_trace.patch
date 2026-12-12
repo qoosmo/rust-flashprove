@@ -1,0 +1,64 @@
+--- a/verifier/src/vf_request_chain.h
++++ b/verifier/src/vf_request_chain.h
+@@ -74,8 +74,22 @@
+   // The oracle messages of the segment's next commit point and their samples.
+   [[nodiscard]] bool later() {
+     if (!good_ || !in_link_ || moments_ >= frame_.shape().link[frame_.link()].moments()) return good_ = false;
+-    moments_++;
+-    return good_ = frame_.later(sent_);
++    const auto moment = moments_++;
++    const bool trace = frame_.link() == 3 && getenv("FP_MIG01_REQ_ADMISSION_TRACE");
++    const auto round = V_.ch.queries() + 1, trees = V_.book.trees();
++    good_ = frame_.later(sent_);
++    if (trace && good_) {
++      size_t answers = 0;
++      for (auto id : sent_) answers += V_.st.oracle(id).sample_rows.size();
++      fprintf(stderr, "A1_ADMIT_SEND %u %zu %zu %zu\n", moment, round, V_.book.trees() - trees, answers);
++      const auto &messages = frame_.shape().link[frame_.link()].messages;
++      for (size_t m = 0; m < messages.size(); ++m) if (messages[m].moment == moment) {
++        const auto id = frame_.where(frame_.link(), m);
++        const auto place = V_.book.place(id);
++        fprintf(stderr, "A1_ADMIT_ORACLE %u %zu %u %u %u\n", moment, m, id, place.tree, place.part);
++      }
++    }
++    return good_;
+   }
+   // The sub-proof is over: blk::ReqRows::row(), which the prover uses too, makes its equation a
+   // linear claim (`row` in names) on the segment's group; the group's linear claims are batched and
+@@ -84,7 +98,35 @@
+   [[nodiscard]] bool close(const blk::ReqEquation &equation) {
+     if (!good_ || !in_link_ || moments_ != frame_.shape().link[frame_.link()].moments()) return good_ = false;
+     in_link_ = false;
+-    V_.st.add_row(frame_.group(), rows_.row(equation));
++    const bool trace = frame_.link() == 3 && getenv("FP_MIG01_REQ_ADMISSION_TRACE");
++    if (trace) {
++      const auto &messages = frame_.shape().link[frame_.link()].messages;
++      size_t m = 0;
++      while (m < messages.size() && !messages[m].shape.mask_rows) ++m;
++      const auto oracle = frame_.where(frame_.link(), m);
++      const auto before = V_.st.masks(oracle).left();
++      const auto rowsBefore = V_.st.group(frame_.group()).rows.size();
++      V_.st.add_row(frame_.group(), rows_.row(equation));
++      const auto &group = V_.st.group(frame_.group());
++      const auto &row = group.rows.back();
++      fprintf(stderr, "A1_ADMIT_HANDOFF %zu %u %zu %zu %zu %u %u %zu %u\n",
++              V_.ch.queries() + 1, frame_.group(), rowsBefore, group.rows.size(), row.forms.size(),
++              oracle, before, equation.on_masks.size(), V_.st.masks(oracle).left());
++      auto emit = [](const char *kind, size_t j, const blk::E &x) {
++        fprintf(stderr, "A1_ADMIT_VALUE %s %zu %llu %llu %llu\n", kind, j,
++                (unsigned long long)x.c[0].v, (unsigned long long)x.c[1].v, (unsigned long long)x.c[2].v);
++      };
++      emit("target", 0, row.target);
++      for (const auto &form : row.forms)
++        fprintf(stderr, "A1_ADMIT_FORM %u %zu\n", form.oracle, form.c.tensors.size());
++      if (row.runs.size() != 1) abort();
++      const auto &run = row.runs[0];
++      fprintf(stderr, "A1_ADMIT_RUN %u %llu %llu %zu\n", run.oracle,
++              (unsigned long long)run.first, (unsigned long long)run.step, run.size());
++      for (size_t i = 0; i < run.size(); ++i) emit("mask", i, run.at(i));
++    } else {
++      V_.st.add_row(frame_.group(), rows_.row(equation));
++    }
+     return good_ = frame_.close();
+   }
+   // After the last close(): the opening of the last segment's group, and the proximity test.

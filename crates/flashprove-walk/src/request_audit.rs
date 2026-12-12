@@ -2390,27 +2390,21 @@ fn run_audit_core(
 
         println!("A1_PHYSICAL_ASSEMBLY_NATIVE=PASS");
 
+        let before = live.rows.len();
+        let expected_round = settlement.bound.digits.small.reads.maxima.values.scores.attention.lookup.state.at + 1;
         let admitted = group3.admit_a1(&proof, first, &equation)?;
 
-        if admitted.group != 3
-            || admitted.carrying != 22
-            || admitted.fresh_mask != 26
-            || admitted.next_round != 6398
-            || admitted.session.left(25)? != 5115
-            || admitted
-                .session
-                .statement()
-                .checked_group(admitted.group)?
-                .rows
-                .len()
-                != 1530
+        if admitted.group as usize != context.request_group()
+            || admitted.next_round != expected_round
+            || mask_capacity.checked_sub(admitted.session.left(mask_oracle)? as usize)
+                != Some(equation.on_masks.len())
+            || admitted.session.statement().checked_group(admitted.group)?.rows.len() != before + 1
         {
             return Err("A1 REQ: invalid admitted handoff".into());
         }
 
-        if lin_pending.matrix_rows() != 59392
+        if lin_pending.matrix_rows() != weight_layout.rows
             || lin_pending.target() != weight_merge.fvp
-            || weight_merge.outgoing_slot != 2004
         {
             return Err("A1 REQ: pending G1 LIN obligation lost".into());
         }
@@ -2426,7 +2420,7 @@ fn run_audit_core(
                 .checked_group(admitted.group)?
                 .rows
                 .len(),
-            admitted.session.left(25)?,
+            admitted.session.left(mask_oracle)?,
             admitted.next_round,
         );
 

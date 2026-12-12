@@ -5736,6 +5736,7 @@ impl Group3Start {
         moment: u32,
         seed_round: usize,
     ) -> Result<(), String> {
+        let trace = std::env::var_os("FP_MIG01_REQ_ADMISSION_TRACE").is_some();
         let own: Vec<_> = self.request.request.links[3]
             .messages
             .iter()
@@ -5830,11 +5831,18 @@ impl Group3Start {
             }
 
             let place = self.book.place(id).ok_or("A1 SEND: missing placement")?;
+            if trace {
+                println!("A1_ADMIT_ORACLE {moment} {m} {id} {} {}", place.tree, place.part);
+            }
 
             println!(
                 "A1_SEND_BINDING moment={} message={} oracle={} tree={} part={}",
                 moment, m, id, place.tree, place.part,
             );
+        }
+
+        if trace {
+            println!("A1_ADMIT_SEND {moment} {seed_round} {tree_count} {}", answers.len());
         }
 
         println!(
@@ -5854,25 +5862,27 @@ impl Group3Start {
         chain: &ChainWalk,
         equation: &ReqEquation,
     ) -> Result<Self, String> {
-        crate::model_physical_req::validate_a1_handoff(equation)?;
-
-        if self.group != 3
-            || self.next_round != 4869
-            || self.carrying != 22
-            || self.fresh_mask != 26
-        {
+        if self.group != 3 {
             return Err("A1 REQ: invalid entry state".into());
         }
+        let reference = self.next_round == 4869;
+        if reference {
+            crate::model_physical_req::validate_a1_handoff(equation)?;
+            if self.carrying != 22 || self.fresh_mask != 26 {
+                return Err("A1 REQ: invalid reference entry state".into());
+            }
+        }
 
-        let send_rounds: Vec<_> = chain
-            .rounds
-            .iter()
-            .filter(|r| r.round >= 4869 && r.round < 6398 && r.name == "SEND seed")
-            .map(|r| r.round)
-            .collect();
-
-        if send_rounds != [5760, 5763] {
-            return Err(format!("A1 REQ: unexpected SEND rounds {send_rounds:?}"));
+        let rounds = chain.rounds.get(self.next_round - 1..).ok_or("A1 REQ: missing rounds")?;
+        let bat = rounds.iter().position(|round| round.name == "BAT").ok_or("A1 REQ: missing BAT")?;
+        let bat_round = self.next_round + bat;
+        let sends: Vec<_> = rounds[..bat].iter().filter(|round| round.name == "SEND seed")
+            .map(|round| round.round as usize).collect();
+        let [u3_send, digit_send] = sends.as_slice() else {
+            return Err(format!("A1 REQ: unexpected SEND schedule {sends:?}"));
+        };
+        if reference && (*u3_send, *digit_send, bat_round) != (5760, 5763, 6398) {
+            return Err("A1 REQ: unexpected reference boundary".into());
         }
 
         let previous_rows = self
@@ -5882,7 +5892,7 @@ impl Group3Start {
             .rows
             .len();
 
-        if previous_rows != 1529 {
+        if reference && previous_rows != 1529 {
             return Err("A1 REQ: carried CS inventory".into());
         }
 
@@ -5896,8 +5906,8 @@ impl Group3Start {
             return Err("A1 REQ: invalid moment count".into());
         }
 
-        self.later_a1(proof, chain, 1, 5760)?;
-        self.later_a1(proof, chain, 2, 5763)?;
+        self.later_a1(proof, chain, 1, *u3_send)?;
+        self.later_a1(proof, chain, 2, *digit_send)?;
 
         self.layout
             .validate(&self.request.request, self.session.statement().codes())?;
@@ -5919,7 +5929,7 @@ impl Group3Start {
                 .find(born, name)
                 .ok_or("A1 REQ: missing array")?;
 
-            if a.matrix.size_i != nr || a.matrix.size_c != nc {
+            if reference && (a.matrix.size_i != nr || a.matrix.size_c != nc) {
                 return Err(format!("A1 REQ: geometry {born}/{name}"));
             }
 
@@ -5941,13 +5951,13 @@ impl Group3Start {
                 return Err("A1 REQ: inaccessible oracle".into());
             }
 
-            if born == 2 && name == "M6" && oracle != 23 {
+            if reference && born == 2 && name == "M6" && oracle != 23 {
                 return Err("A1 REQ: incorrect inherited M6".into());
             }
 
             println!(
                 "A1_ARRAY_BOUND born={} name={} rows={} cols={} message={} oracle={} tree={} part={}",
-                born, name, nr, nc, a.message,
+                born, name, a.matrix.size_i, a.matrix.size_c, a.message,
                 oracle, place.tree, place.part,
             );
         }
@@ -5969,7 +5979,7 @@ impl Group3Start {
 
         let before = self.session.left(mask_oracle)?;
 
-        if mask_oracle != 25 || before != 8191 {
+        if reference && (mask_oracle != 25 || before != 8191) {
             return Err("A1 REQ: invalid mask ledger".into());
         }
 
@@ -6070,7 +6080,8 @@ impl Group3Start {
 
         let after = self.session.left(mask_oracle)?;
 
-        if before.checked_sub(after) != Some(3076) || after != 5115 {
+        if before.checked_sub(after).map(|used| used as usize) != Some(equation.on_masks.len())
+            || (reference && after != 5115) {
             return Err("A1 REQ: mask accounting".into());
         }
 
@@ -6084,6 +6095,25 @@ impl Group3Start {
 
         if row.target != equation.target || row.forms.len() != equation.terms.len() {
             return Err("A1 REQ: admitted row mismatch".into());
+        }
+
+        if std::env::var_os("FP_MIG01_REQ_ADMISSION_TRACE").is_some() {
+            println!(
+                "A1_ADMIT_HANDOFF {bat_round} {} {rows_before} {} {} {mask_oracle} {before} {} {after}",
+                self.group, group.rows.len(), row.forms.len(), equation.on_masks.len(),
+            );
+            let emit = |kind: &str, j: usize, value: E| {
+                let [a, b, c] = value.0.map(flashprove_field::Fp::value);
+                println!("A1_ADMIT_VALUE {kind} {j} {a} {b} {c}");
+            };
+            emit("target", 0, row.target);
+            for form in &row.forms {
+                println!("A1_ADMIT_FORM {} {}", form.oracle, form.c.tensors.len());
+            }
+            println!("A1_ADMIT_RUN {mask_oracle} 0 1 {}", row.units.len());
+            for unit in &row.units {
+                emit("mask", unit.index as usize, unit.coeff);
+            }
         }
 
         println!(
@@ -6138,7 +6168,7 @@ impl Group3Start {
 
         println!("A1_UNTESTED_SESSION_REJECTED=PASS");
 
-        self.next_round = 6398;
+        self.next_round = bat_round;
 
         println!("A1_REQ_ADMISSION=PASS");
         println!("A1_REQ_DISCHARGE=PENDING");
