@@ -2109,11 +2109,8 @@ fn run_audit_core(
 
         let scores = crate::attention_scores::run(&proof, first, attention)?;
 
-        if scores.attention.lookup.context != context
-            || scores.attention.lookup.state.next_slot != 1548
-            || scores.attention.lookup.state.equations.len() != 72
-            || scores.attention.lookup.state.at + 1 != 5677
-        {
+        // The score kernel checks slot and round growth from the live leaf cursor.
+        if scores.attention.lookup.context != context {
             return Err("A1 SCORE: invalid handoff".into());
         }
 

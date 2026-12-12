@@ -540,6 +540,37 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut attention: A0Leaves) -> Result<A
                 row.constant,
             );
 
+            if context.name() == "A1" && std::env::var_os("FP_MIG01_A1_SCORE_TRACE").is_some() {
+                let e = scores.len();
+                let emit = |kind: &str, j: usize, value: E| {
+                    let [a, b, c] = value.0.map(flashprove_field::Fp::value);
+                    println!("A1_SCORE_VALUE {kind} {e} {j} {a} {b} {c}");
+                };
+                println!(
+                    "A1_SCORE_CURSOR {e} {first_slot} {} {} {} {}",
+                    sc.end_first,
+                    sc.next_slot,
+                    state.at + 1,
+                    sc.pairs
+                );
+                emit("constant", 0, sc.row.constant);
+                for (&j, &value) in &sc.row.slots {
+                    emit("slot", j as usize, value);
+                }
+                for (kind, values) in [("point", &sc.point), ("tile", &wi), ("weight", &weights)] {
+                    for (j, &value) in values.iter().enumerate() {
+                        emit(kind, j, value);
+                    }
+                }
+                for j in sc.end_first..sc.next_slot {
+                    emit(
+                        "endpoint",
+                        (j - sc.end_first) as usize,
+                        state.slots.shown(j)?,
+                    );
+                }
+            }
+
             scores.push(ScoreClaim {
                 plane_claim,
                 segment,

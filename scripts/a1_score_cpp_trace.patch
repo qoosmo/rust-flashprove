@@ -1,0 +1,24 @@
+--- a/verifier/src/vf_attention_check.h
++++ b/verifier/src/vf_attention_check.h
+@@ -449,6 +449,21 @@
+             for (size_t b = 0; b < k.W.size(); b++) k.W[b] = k.pw[b].wp * f;
+           }
+           sc3Row(F, k.sc, k.W, calls[q].c.name);
++          if (G_ == "A1:" && getenv("FP_MIG01_A1_SCORE_TRACE")) {
++            const int e = seg == sFM ? 0 : 1;
++            auto emit = [&](const char *kind, size_t j, const Ex &x) {
++              fprintf(stderr, "A1_SCORE_VALUE %s %d %zu %llu %llu %llu\n", kind, e, j,
++                      (unsigned long long)eC(x, 0), (unsigned long long)eC(x, 1), (unsigned long long)eC(x, 2));
++            };
++            fprintf(stderr, "A1_SCORE_CURSOR %d %u %u %u %zu %zu\n", e, k.s0, k.sc.sEnd,
++                    slot, tr.one.queries() + 1, k.W.size());
++            emit("constant", 0, k.sc.rowU.c);
++            for (const auto &term : k.sc.rowU.s) emit("slot", term.first, term.second);
++            for (size_t j = 0; j < k.sc.r.size(); ++j) emit("point", j, k.sc.r[j]);
++            for (size_t j = 0; j < k.WI.size(); ++j) emit("tile", j, k.WI[j]);
++            for (size_t j = 0; j < k.W.size(); ++j) emit("weight", j, k.W[j]);
++            for (size_t j = 0; j < 2 * k.W.size(); ++j) emit("endpoint", j, F.shown(k.sc.sEnd + j));
++          }
+           kfs.push_back(std::move(k));
+         }
+     // Step 5. ACC, ZO, ZC: acc, Z o, Z at WL's inner point; RH, RHP: rh, rhp there. The SC3 of Z o.

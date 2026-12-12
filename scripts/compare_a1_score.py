@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Check the full-size A1 score trace against pinned C++."""
+
+import sys
+from collections import Counter
+
+from compare_g1_forest import read
+
+PREFIX = "A1_SCORE_VALUE"
+CURSORS = [
+    "A1_SCORE_CURSOR 0 1818 1879 1919 6844 20",
+    "A1_SCORE_CURSOR 1 1919 1971 2011 6861 20",
+]
+
+
+def compare(rust_path, cpp_path):
+    for path in (rust_path, cpp_path):
+        cursors = []
+        inventory = set()
+        with open(path) as trace:
+            for line in trace:
+                if line.startswith("A1_SCORE_CURSOR "):
+                    cursors.append(line.strip())
+                elif line.startswith(PREFIX + " "):
+                    _, kind, row, index, *_ = line.split()
+                    inventory.add((kind, int(row), int(index)))
+        if cursors != CURSORS:
+            raise ValueError(f"{path}: wrong score cursors: {cursors}")
+        for k, counts in (
+            ("point", (17, 14)),
+            ("endpoint", (40, 40)),
+            ("weight", (20, 20)),
+            ("tile", (16, 16)),
+            ("constant", (1, 1)),
+        ):
+            expected = {(row, j) for row, count in enumerate(counts) for j in range(count)}
+            if {(row, j) for kind, row, j in inventory if kind == k} != expected:
+                raise ValueError(f"{path}: incomplete {k} inventory")
+
+    rust = read(rust_path, PREFIX)
+    cpp = read(cpp_path, PREFIX)
+    for key in sorted(rust.keys() | cpp.keys()):
+        if rust.get(key) != cpp.get(key):
+            raise ValueError(f"{key}: Rust {rust.get(key)} != C++ {cpp.get(key)}")
+    slots = Counter(row for k, row, _ in rust if k == "slot")
+    if slots != {0: 55, 1: 46}:
+        raise ValueError(f"Incomplete score relation support: {slots}")
+    for k, count in sorted(Counter(k for k, _, _ in rust).items()):
+        print(f"A1_SCORE_{k.upper()}={count} MATCH")
+    print("A1_SCORE_DIFFERENTIAL=PASS")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        sys.exit("usage: compare_a1_score.py RUST_TRACE CPP_TRACE")
+    compare(*sys.argv[1:])
