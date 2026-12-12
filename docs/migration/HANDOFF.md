@@ -1,6 +1,6 @@
 # FlashProve Rust migration handoff
 
-Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `6a456d0bd60620c9b428e3b24e6ca5e45a9d229c`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
+Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `9668b48fe65a2832f3e41477d3a088ffe1353108`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
 
 Resume CPU prover work from `migration/mig02-merkle-generation` at `864a50bf8aa0da1907ad1873ff7deab4e413df91`. Its five targeted tests, targeted Clippy and the pinned C++ salt vector passed. The milestones cover CPU row encoding, oracle assembly and openings, and OS-generated per-leaf salts. [Leaf salts and reproduction](https://github.com/qoosmo/rust-flashprove/blob/864a50bf8aa0da1907ad1873ff7deab4e413df91/docs/migration/MIG-02-CPU-LEAF-SALTS.md)
 
@@ -80,7 +80,9 @@ A1 BAT derives its geometry and row order from the live admitted group at round 
 
 A1 FOLD derives the live cursor and layout from BAT. Both full-size fixtures match pinned C++ on seven fold polynomials and challenges, 16,384 carried mask coefficients, eight form coefficient probes, four form evaluations, and the final target. The folded relation reaches round 7717 with a retained oracle containing three rows. Both small fixtures still pass the REPLY and output-head path.
 
-Both full-size audits exit 1 at `A1 CS: next layer group admission pending`. The next round is the SEND seed for the carry into G2. Full-size code-switch admission still requires validation.
+The full-size A1 code switch consumes the FOLD carry at rounds 7717 and 7718. Both fixtures match pinned C++ on all 219 positions, 1,314 opened symbols, 1,316 admitted rows and six destination oracles. The next layer group admits at round 7719 with carrying oracle 29 and fresh mask oracle 34. Both small fixtures still pass end to end.
+
+Both full-size audits exit 1 at `G2 LOOKUP: next layer replay pending`. The G2 request session is live. Its lookup, model expressions, and later full-size groups remain to be replayed.
 
 The isolated release workspace passed 815 tests with zero failures and five ignored. Both small-fixture audits reached LIN BATT with all three pending rows and exited successfully. The authorized CLI differential passed 22/22. Existing formatting differences and the two strict Clippy errors for blank lines after doc comments in `flashprove-iop/src/relation.rs` remain.
 
@@ -136,7 +138,7 @@ for profile in full-size full-size-clipped-gap; do
   grep -F 'G1_CS_HANDOFF group=2 fresh=19 kept=2 kept_rows=12 next_round=5838' "$profile-audit.log"
   grep -F 'GROUP3_START_HANDOFF group=3 carrying=22 fresh=26 rows=3288 next_round=5840' "$profile-audit.log"
   grep -F 'A1_LOOKUP_HANDOFF group=3 model_group=1 slots=1720 equations=78 next_round=6773 key_bits=29 table_bits=23' "$profile-audit.log"
-  grep -F 'A1 CS: next layer group admission pending' "$profile-audit.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-audit.log"
 done
 cargo test --workspace --release --offline --locked
 cargo build --release --locked --offline \
@@ -375,7 +377,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_MERGE_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-merge-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 CS: next layer group admission pending' "$profile-g1-merge-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-g1-merge-rust.log"
   python3 scripts/compare_g1_weight_merge.py \
     "$profile-g1-merge-rust.log" "$profile-g1-merge-cpp.log"
 done
@@ -416,7 +418,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_FACTORS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-factors-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 CS: next layer group admission pending' "$profile-g1-factors-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-g1-factors-rust.log"
   python3 scripts/compare_g1_weight_factors.py \
     "$profile-g1-factors-rust.log" "$profile-g1-factors-cpp.log"
 done
@@ -455,7 +457,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_PENDING_LIN_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-pending-lin-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 CS: next layer group admission pending' "$profile-g1-pending-lin-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-g1-pending-lin-rust.log"
   python3 scripts/compare_g1_pending_lin.py \
     "$profile-g1-pending-lin-rust.log" "$profile-g1-pending-lin-cpp.log"
 done
@@ -494,7 +496,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_SMALLNESS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-smallness-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 CS: next layer group admission pending' "$profile-g1-smallness-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-g1-smallness-rust.log"
   python3 scripts/compare_g1_smallness.py \
     "$profile-g1-smallness-rust.log" "$profile-g1-smallness-cpp.log"
 done
@@ -533,7 +535,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_DIGIT_FOREST_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-digit-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 CS: next layer group admission pending' "$profile-g1-digit-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-g1-digit-rust.log"
   python3 scripts/compare_g1_digit_forest.py \
     "$profile-g1-digit-rust.log" "$profile-g1-digit-cpp.log"
 done
@@ -572,7 +574,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_DIGIT_BINDINGS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-bindings-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 CS: next layer group admission pending' "$profile-g1-bindings-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-g1-bindings-rust.log"
   python3 scripts/compare_g1_digit_bindings.py \
     "$profile-g1-bindings-rust.log" "$profile-g1-bindings-cpp.log"
 done
@@ -611,7 +613,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_FUNCTIONAL_READ_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-reads-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 CS: next layer group admission pending' "$profile-g1-reads-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-g1-reads-rust.log"
   python3 scripts/compare_g1_functional_reads.py \
     "$profile-g1-reads-rust.log" "$profile-g1-reads-cpp.log"
 done
@@ -650,7 +652,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_ORDERED_SETTLEMENT_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-ordered-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 CS: next layer group admission pending' "$profile-g1-ordered-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-g1-ordered-rust.log"
   python3 scripts/compare_g1_ordered_settlement.py \
     "$profile-g1-ordered-rust.log" "$profile-g1-ordered-cpp.log"
 done
@@ -689,7 +691,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_PHYSICAL_REQ_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-physical-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 CS: next layer group admission pending' "$profile-g1-physical-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-g1-physical-rust.log"
   python3 scripts/compare_g1_physical_req.py \
     "$profile-g1-physical-rust.log" "$profile-g1-physical-cpp.log"
 done
@@ -728,7 +730,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_REQ_ADMISSION_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-admit-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 CS: next layer group admission pending' "$profile-g1-admit-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-g1-admit-rust.log"
   python3 scripts/compare_g1_req_admission.py \
     "$profile-g1-admit-rust.log" "$profile-g1-admit-cpp.log"
 done
@@ -767,7 +769,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_G1_BAT_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-bat-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 CS: next layer group admission pending' "$profile-g1-bat-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-g1-bat-rust.log"
   python3 scripts/compare_g1_bat.py \
     "$profile-g1-bat-rust.log" "$profile-g1-bat-cpp.log"
 done
@@ -806,7 +808,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_G1_FOLD_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-fold-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 CS: next layer group admission pending' "$profile-g1-fold-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-g1-fold-rust.log"
   python3 scripts/compare_g1_fold.py \
     "$profile-g1-fold-rust.log" "$profile-g1-fold-cpp.log"
 done
@@ -845,7 +847,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_G1_CS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-cs-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 CS: next layer group admission pending' "$profile-g1-cs-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-g1-cs-rust.log"
   python3 scripts/compare_g1_cs.py \
     "$profile-g1-cs-rust.log" "$profile-g1-cs-cpp.log"
 done
@@ -884,7 +886,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_A1_LOOKUP_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-a1-lookup-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 CS: next layer group admission pending' "$profile-a1-lookup-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-a1-lookup-rust.log"
   python3 scripts/compare_a1_lookup.py \
     "$profile-a1-lookup-rust.log" "$profile-a1-lookup-cpp.log"
 done
@@ -928,7 +930,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-leaf-cpp.log" ;;
   esac
   grep -F 'A1_LEAF_HANDOFF group=3 slots=1812 equations=79 next_round=6824 calls=4' "$profile-a1-leaf-rust.log"
-  grep -F 'A1 CS: next layer group admission pending' "$profile-a1-leaf-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-a1-leaf-rust.log"
   python3 scripts/compare_a1_leaf.py \
     "$profile-a1-leaf-rust.log" "$profile-a1-leaf-cpp.log"
 done
@@ -972,7 +974,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-score-cpp.log" ;;
   esac
   grep -F 'A1_SCORE_STATE slots=2011 equations=79 next_round=6861' "$profile-a1-score-rust.log"
-  grep -F 'A1 CS: next layer group admission pending' "$profile-a1-score-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-a1-score-rust.log"
   python3 scripts/compare_a1_score.py \
     "$profile-a1-score-rust.log" "$profile-a1-score-cpp.log"
 done
@@ -1016,7 +1018,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-values-cpp.log" ;;
   esac
   grep -F 'A1_VALUE_STATE slots=2285 equations=79 next_round=6913' "$profile-a1-values-rust.log"
-  grep -F 'A1 CS: next layer group admission pending' "$profile-a1-values-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-a1-values-rust.log"
   python3 scripts/compare_a1_values.py \
     "$profile-a1-values-rust.log" "$profile-a1-values-cpp.log"
 done
@@ -1060,7 +1062,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-maxima-cpp.log" ;;
   esac
   grep -F 'A1_ARITHMETIC_HANDOFF group=3 model_group=1 slots=2884 equations=79 next_round=6986' "$profile-a1-maxima-rust.log"
-  grep -F 'A1 CS: next layer group admission pending' "$profile-a1-maxima-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-a1-maxima-rust.log"
   python3 scripts/compare_a1_maxima.py \
     "$profile-a1-maxima-rust.log" "$profile-a1-maxima-cpp.log"
 done
@@ -1104,7 +1106,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-reads-cpp.log" ;;
   esac
   grep -F 'A1_READ_HANDOFF families=24 coefficients=909312' "$profile-a1-reads-rust.log"
-  grep -F 'A1 CS: next layer group admission pending' "$profile-a1-reads-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-a1-reads-rust.log"
   python3 scripts/compare_a1_reads.py \
     "$profile-a1-reads-rust.log" "$profile-a1-reads-cpp.bin"
 done
@@ -1148,7 +1150,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-smallness-cpp.log" ;;
   esac
   grep -F 'A1_SMALL_STATE matrices=5 trits=1311744 entries=60640 reads=80 next_round=6991' "$profile-a1-smallness-rust.log"
-  grep -F 'A1 CS: next layer group admission pending' "$profile-a1-smallness-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-a1-smallness-rust.log"
   python3 scripts/compare_a1_smallness.py \
     "$profile-a1-smallness-rust.log" "$profile-a1-smallness-cpp.log"
 done
@@ -1192,7 +1194,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-digits-cpp.log" ;;
   esac
   grep -F 'A1_DIGIT_STATE key_bits=26 leaf_bits=16 slots=4190 equations=148 next_round=7707' "$profile-a1-digits-rust.log"
-  grep -F 'A1 CS: next layer group admission pending' "$profile-a1-digits-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-a1-digits-rust.log"
   python3 scripts/compare_a1_digit_forest.py \
     "$profile-a1-digits-rust.log" "$profile-a1-digits-cpp.log"
 done
@@ -1236,7 +1238,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-bindings-cpp.log" ;;
   esac
   grep -F 'A1_SETTLEMENT_STATE group=3 ordinary=609 claims=767 ties=5 reads=80 slots=4190 equations=148 next_round=7708' "$profile-a1-bindings-rust.log"
-  grep -F 'A1 CS: next layer group admission pending' "$profile-a1-bindings-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-a1-bindings-rust.log"
   python3 scripts/compare_a1_digit_bindings.py \
     "$profile-a1-bindings-rust.log" "$profile-a1-bindings-cpp.log"
 done
@@ -1280,7 +1282,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-physical-cpp.log" ;;
   esac
   grep -F 'A1_PHYSICAL_ASSEMBLY_NATIVE=PASS' "$profile-a1-physical-rust.log"
-  grep -F 'A1 CS: next layer group admission pending' "$profile-a1-physical-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-a1-physical-rust.log"
   python3 scripts/compare_a0_physical_exact.py --a1 \
     "$profile-a1-physical-rust.log" "$profile-a1-physical-cpp.log"
 done
@@ -1324,7 +1326,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-admit-cpp.log" ;;
   esac
   grep -F 'A1_LIVE_REQ_ADMISSION_NATIVE=PASS' "$profile-a1-admit-rust.log"
-  grep -F 'A1 CS: next layer group admission pending' "$profile-a1-admit-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-a1-admit-rust.log"
   python3 scripts/compare_a1_req_admission.py \
     "$profile-a1-admit-rust.log" "$profile-a1-admit-cpp.log"
 done
@@ -1368,7 +1370,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-bat-cpp.log" ;;
   esac
   grep -F 'A1_LIVE_BAT_NATIVE=PASS' "$profile-a1-bat-rust.log"
-  grep -F 'A1 CS: next layer group admission pending' "$profile-a1-bat-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-a1-bat-rust.log"
   python3 scripts/compare_a1_bat.py \
     "$profile-a1-bat-rust.log" "$profile-a1-bat-cpp.log"
 done
@@ -1412,16 +1414,60 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-fold-cpp.log" ;;
   esac
   grep -F 'A1_LIVE_FOLD_NATIVE=PASS' "$profile-a1-fold-rust.log"
-  grep -F 'A1 CS: next layer group admission pending' "$profile-a1-fold-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-a1-fold-rust.log"
   python3 scripts/compare_a1_fold.py \
     "$profile-a1-fold-rust.log" "$profile-a1-fold-cpp.log"
 done
 CARGO_TARGET_DIR="$(mktemp -d)" cargo test --workspace --release --offline --locked
 ```
 
+## A1 code switch differential
+
+The comparison uses the pinned C++ source plus only the reads trace patch. These commands reproduce the macOS GCC 15 build. The source digest is the pinned build's digest.
+
+```bash
+TRACE_UPSTREAM=$(mktemp -d)
+A1_CS_TRACE_PATCH="$PWD/scripts/a1_cs_cpp_trace.patch"
+git -C "$UPSTREAM" archive 9e2bdd8ff5bf9c62f18263d7dac189b0400b260c | tar -x -C "$TRACE_UPSTREAM"
+(cd "$TRACE_UPSTREAM" && git apply "$A1_CS_TRACE_PATCH")
+export CP_VERIFY_A1_CS="$TRACE_UPSTREAM/cp_verify"
+(
+  cd "$TRACE_UPSTREAM/verifier/src"
+  g++-15 -isysroot "$(xcrun --show-sdk-path)" -B /usr/bin/ -O2 -fno-ipa-modref \
+    -std=c++17 -pthread -I. -I../../blocks -I../../prover -DBLK_FIELD=2 \
+    -DBLK_COUNT_HASH_CALLS=1 -DSERVING_BUILD=1 -DDIGEST_WORDS=8 \
+    '-DVF_SOURCE_DIGEST="b454276003ab35a2426798e75b3ab9da149d9dbb7b7f148c34996a8e76a3338e"' \
+    cp_verify.cpp -o "$CP_VERIFY_A1_CS"
+)
+cargo build -p flashprove-walk --bin mig01_inference_replay --release --offline --locked
+for profile in full-size full-size-clipped-gap; do
+  p="$UPSTREAM/examples/$profile"
+  args=(-id "$(cat "$p/ID.txt")" -q)
+  if [[ $profile == full-size-clipped-gap ]]; then
+    args+=(-policy clipped-gap,25856,512,1,15,8)
+  fi
+  FP_MIG01_A1_CS_TRACE=1 "$CP_VERIFY_A1_CS" "$p/config" "$p/ivk" \
+    "$p/example.req" "$p/example.y" "$p/example.proof" "${args[@]}" \
+    > "$profile-a1-cs-cpp.log" 2>&1
+  status=0
+  FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_A1_CS_TRACE=1 target/release/mig01_inference_replay \
+    "$p" audit > "$profile-a1-cs-rust.log" 2>&1 || status=$?
+  test "$status" -eq 1
+  case "$profile" in
+    full-size) grep -Fx 'YES' "$profile-a1-cs-cpp.log" ;;
+    full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-cs-cpp.log" ;;
+  esac
+  grep -F 'GROUP4_START_HANDOFF group=4 carrying=29 fresh=34 rows=1316 next_round=7719' "$profile-a1-cs-rust.log"
+  grep -F 'G2 LOOKUP: next layer replay pending' "$profile-a1-cs-rust.log"
+  python3 scripts/compare_a1_cs.py \
+    "$profile-a1-cs-rust.log" "$profile-a1-cs-cpp.log"
+done
+CARGO_TARGET_DIR="$(mktemp -d)" cargo test --workspace --release --offline --locked
+```
+
 ## Next implementation steps
 
-1. Authenticate A1 code-switch symbols and admit the next layer group from the live carry at round 7717. Then validate G2 lookup and its public padding join.
+1. Validate the G2 lookup and public padding join from round 7719, then generalize feed-forward and attention replay for the remaining policy groups.
 2. Replay the remaining layer and attention groups, then the output head and terminal IOPP, BATT and LIN checks. Discharge every pending relation in transcript order.
 3. Validate both full-size profiles through the public authorized verifier. Expand the differential corpus and clear CI failures before closing MIG-01.
 4. Complete the shared CPU prover's field masks and tails, session randomness and draw order, then sumcheck and protocol integration. Native model commitment and native inference generation depend on that engine.
