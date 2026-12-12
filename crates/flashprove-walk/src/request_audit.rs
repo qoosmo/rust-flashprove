@@ -730,7 +730,7 @@ fn run_audit_core(
         )?;
 
         if std::env::var_os("FP_MIG01_G1_FOREST_TRACE").is_some() {
-            crate::lookup_levels::trace_g1_forest(&lookup.state, &products, &planes);
+            crate::lookup_levels::trace_feed_forward_forest("G1", &lookup.state, &products, &planes);
         }
 
         println!(
@@ -2490,7 +2490,47 @@ fn run_audit_core(
                 "GROUP4_START_HANDOFF group={} carrying={} fresh={} rows={} next_round={}",
                 next.group, next.carrying, next.fresh_mask, group.rows.len(), next.next_round,
             );
-            return Err("G2 LOOKUP: next layer replay pending".into());
+            let request_group = next.group as usize;
+            let link = &next.request.request.links[request_group];
+            let mask_message = link.messages.iter().position(|m| m.shape.mask_rows > 0)
+                .ok_or("G2 LOOKUP: missing mask message")?;
+            let mask_oracle = next.bindings.resolve(
+                &next.request.request, request_group, request_group, mask_message,
+            )?;
+            let capacity = next.session.left(mask_oracle)? as usize;
+            let mut lookup = crate::lookup_tie::begin_feed_forward(
+                &proof, first, &policy, request_group, next.next_round, capacity,
+            )?;
+            let products = crate::lookup_levels::reduce_products(
+                &proof, first, &mut lookup.state, &lookup.forest,
+            )?;
+            let u3 = next.layout.find(request_group, "U3").ok_or("G2 PLANES: missing U3")?;
+            if u3.matrix.size_i != 1 {
+                return Err("G2 PLANES: invalid U3 geometry".into());
+            }
+            let planes = crate::lookup_levels::reduce_planes(
+                &proof,
+                first,
+                &mut lookup.state,
+                &products.table,
+                crate::lookup_levels::PlaneInput {
+                    theta: lookup.theta,
+                    alpha: lookup.alpha,
+                    u3_length: u3.matrix.size_c,
+                    padding_keys: lookup.forest.padding_count()?,
+                    forest: &lookup.forest,
+                    log_rows: crate::native_model_smallness::policy_number(&policy, "lmb")? as u32,
+                },
+            )?;
+            if std::env::var_os("FP_MIG01_G2_FOREST_TRACE").is_some() {
+                crate::lookup_levels::trace_feed_forward_forest("G2", &lookup.state, &products, &planes);
+            }
+            println!(
+                "G2_PLANE_HANDOFF group={} slots={} equations={} bit_slot={} u3_length={} next_round={}",
+                lookup.group, lookup.state.next_slot, lookup.state.equations.len(),
+                planes.leaves.bit_slot, u3.matrix.size_c, lookup.state.at + 1,
+            );
+            return Err("G2 JOIN: public padding join replay pending".into());
         }
 
         if compare.contains_key("--reply") {

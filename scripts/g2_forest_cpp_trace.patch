@@ -1,0 +1,48 @@
+diff --git a/verifier/src/vf_lookup_argument.h b/verifier/src/vf_lookup_argument.h
+index 4af036c6..d321d70a 100644
+--- a/verifier/src/vf_lookup_argument.h
++++ b/verifier/src/vf_lookup_argument.h
+@@ -224,6 +224,18 @@ static void forestTie(HFork &F, Tr &tr, u32 &slot, HForest &h, u32 &sZ, vector<E
+   CT = Aff();
+   for (int j = 0; j < 32; j++) affAdd(CT, affSlot(sG[j]), ej[j]);
+ }
++static void traceG1Forest(const char *kind, size_t row, u64 index, const Ex &value) {
++  fprintf(stderr, "G2_FOREST_CPP %s %zu %llu %llu %llu %llu\n", kind, row,
++          (unsigned long long)index, (unsigned long long)eC(value, 0),
++          (unsigned long long)eC(value, 1), (unsigned long long)eC(value, 2));
++}
++static void traceG1ForestRow(const HFork &F, size_t row, const Aff &form) {
++  traceG1Forest("constant", row, 0, form.c);
++  for (const auto &t : form.s) traceG1Forest("slot", row, t.first, t.second);
++  for (const auto &t : form.e)
++    traceG1Forest("u3", row, (u64)t.row * F.trees[t.tree].K + t.idx, t.coef);
++}
++
+ // Runs the lookup's messages (order and caller's duties: at the top). Sets each call's alpha, zk.
+ static HForest forestPad(HFork &F, Tr &tr, const vector<Call *> &cl, const vector<u64> &pub, u32 &slot, int lid) {
+   HForest h = forestShape(cl, lid);
+@@ -305,6 +317,15 @@ static HForest forestPad(HFork &F, Tr &tr, const vector<Call *> &cl, const vecto
+     }
+     h.leavesA = h.alpha - eO() - row;
+   }
++  if (F.G_ == "G2:" && h.NC == 8 && getenv("FP_MIG01_G2_FOREST_TRACE")) {
++    vector<Ex> key = h.zx;
++    key.insert(key.end(), h.zy.begin(), h.zy.end());
++    const vector<Ex> *points[] = {&key, &rhoT, &h.zb[0], &h.zb[1]};
++    for (size_t r = 0; r < 4; ++r)
++      for (size_t j = 0; j < points[r]->size(); ++j)
++        traceG1Forest("point", r, j, (*points[r])[j]);
++    for (size_t r = 0; r < h.rows.size(); ++r) traceG1ForestRow(F, r, h.rows[r]);
++  }
+   return h;
+ }
+ // Adds the claims on mask entries only (h.rows).
+@@ -379,6 +400,8 @@ template <class FB, class FP> static void forestPlaneLins(HFork &F, HForest &h,
+   const string before = F.sectionF, whose = before.empty() ? "" : before + ", ";
+   const vector<Aff> claims = forestPlaneClaims(F, h, lm, TB, TP);
+   if (claims.size() != 3) refuse("internal-forest-join");
++  if (F.G_ == "G2:" && h.NC == 8 && getenv("FP_MIG01_G2_FOREST_TRACE"))
++    for (size_t i = 0; i < claims.size(); ++i) traceG1ForestRow(F, h.rows.size() + i, claims[i]);
+   for (size_t i = 0; i < 3; i++) F.section(whose + FOREST_PLANE_SECTIONS[i]), F.lin(claims[i]);
+   F.section(before);
+   forestPlanesAdded(h);

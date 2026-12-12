@@ -405,7 +405,10 @@ pub fn begin_feed_forward(
         return Err("FF LOOKUP: wrong chain".into());
     }
 
-    if group != 0 && group != 2 {
+    let layers = crate::native_model_smallness::policy_number(policy, "L")?;
+    let group_bits = crate::native_model_smallness::policy_number(policy, "ll")?;
+    let layers_per_group = 1usize.checked_shl(group_bits as u32).ok_or("FF LOOKUP: invalid layer group size")?;
+    if group % 2 != 0 || group / 2 >= layers / layers_per_group {
         return Err("FF LOOKUP: unsupported group".into());
     }
 

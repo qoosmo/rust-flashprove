@@ -542,15 +542,16 @@ pub fn reduce_planes(
     })
 }
 
-/// Diagnostic records for exact comparison with the pinned G1 forest.
-pub(crate) fn trace_g1_forest(
+/// Diagnostic records for exact comparison with a pinned feed-forward forest.
+pub(crate) fn trace_feed_forward_forest(
+    group: &str,
     state: &LookupState,
     products: &ProductReduction,
     planes: &PlaneReduction,
 ) {
     let emit = |kind: &str, row: usize, index: u64, value: E| {
         let [a, b, c] = value.0.map(|limb| limb.value());
-        println!("G1_FOREST_RUST {kind} {row} {index} {a} {b} {c}");
+        println!("{group}_FOREST_RUST {kind} {row} {index} {a} {b} {c}");
     };
     let affine = |row: usize, form: &Affine| {
         emit("constant", row, 0, form.constant);
