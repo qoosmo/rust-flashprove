@@ -2763,7 +2763,19 @@ fn run_audit_core(
                 "G2_PHYSICAL_HANDOFF group={request_group} terms={} claims={} masks={used} outgoing={outgoing} next_round={}",
                 physical.terms.len(), segment_batch.next, lookup.state.at + 1,
             );
-            return Err("G2 REQ: live admission pending".into());
+            let group = next.into_feed_forward().admit_group2_equation(
+                &proof, first, &physical, lookup.state.at + 1, used, outgoing,
+            )?;
+            let bat = group.batch_group2(&proof, first)?;
+            let folded = bat.reduce_group2_fold(&proof, first)?;
+            let next = folded.read_body_cs_symbols(&proof, first, "G2")?
+                .admit_body_group(&proof, first, request_group + 1, "G2")?;
+            let group = next.session.statement().checked_group(next.group)?;
+            println!(
+                "GROUP5_START_HANDOFF group={} carrying={} fresh={} rows={} next_round={}",
+                next.group, next.carrying, next.fresh_mask, group.rows.len(), next.next_round,
+            );
+            return Err("A2 LOOKUP: replay pending".into());
         }
 
         if compare.contains_key("--reply") {
