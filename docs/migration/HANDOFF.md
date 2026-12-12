@@ -4,6 +4,15 @@ Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-2
 
 Resume CPU prover work from `migration/mig02-merkle-generation` at `864a50bf8aa0da1907ad1873ff7deab4e413df91`. Its five targeted tests, targeted Clippy and the pinned C++ salt vector passed. The milestones cover CPU row encoding, oracle assembly and openings, and OS-generated per-leaf salts. [Leaf salts and reproduction](https://github.com/qoosmo/rust-flashprove/blob/864a50bf8aa0da1907ad1873ff7deab4e413df91/docs/migration/MIG-02-CPU-LEAF-SALTS.md)
 
+
+The continuation is preserved on `checkpoint/mig01-full-size-head-wip-20261212`
+at `7b37ebfd4b3bdc69cd9eded12a9833207beee561`. The shared Rust body loop
+reached round 46287 on both full-size fixtures with 12 pending LIN
+obligations and three retained rows. The pinned C++ final body FOLD
+ends at the same round and enters the head at round 46290. The remaining
+cross-language checks for the candidate and the full-size head algebra
+are open. The public verifier remains validated on the two small fixtures.
+
 ## Verifier evidence
 
 The release workspace passed 815 tests, with zero failures and five ignored. The authorized CLI differential passed 22/22, including both genuine small profiles and all 20 rejection cases. See the [rejection harness](AUTHORIZED-REJECTION-DIFFERENTIAL.md). The full-size research branch has pinned C++ comparisons for [LINE](FULL-SIZE-LINE-CHECKPOINT.md), [STACK](FULL-SIZE-STACK-CHECKPOINT.md), [GATED](FULL-SIZE-GATED-CHECKPOINT.md), and [SEMANTICS](FULL-SIZE-SEMANTICS-CHECKPOINT.md). Subsequent commits extend G0 physical requests and carry the first relation into A0. Both full-size audits admitted the carried relation at round 1983, then reached score reconstruction at round 3004. The value reduction now reads dimensions from policy geometry and reconstructs all three SC3 passes with 120 endpoints, reaching slot 2285 and round 3056. For each fixture, the public affine constants, first endpoint slots, variable counts and pair counts for E, VPM and VPD matched pinned C++. The comparison covers those four fields per pass.
