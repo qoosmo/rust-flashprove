@@ -1,0 +1,28 @@
+--- a/verifier/src/vf_lookup_argument.h
++++ b/verifier/src/vf_lookup_argument.h
+@@ -255,6 +255,25 @@
+     h.rows.push_back(o.row);
+   }
+   if (rhoT.size() != (size_t)m) refuse(F.G_ + "internal-forest-point");
++  if (F.G_ == "H:" && getenv("FP_MIG01_HEAD_LOOKUP_TRACE")) {
++    fprintf(stderr, "HEAD_FOREST_GEOMETRY %zu %d %d %d %d %d %u %zu\n",
++            tr.one.queries() + 1, NC, dT, rK, h.NT, d, slot, h.rows.size());
++    auto emit = [](const char *kind, size_t row, size_t j, const Ex &x) {
++      fprintf(stderr, "HEAD_FOREST_VALUE %s %zu %zu %llu %llu %llu\n", kind, row, j,
++              (unsigned long long)eC(x, 0), (unsigned long long)eC(x, 1), (unsigned long long)eC(x, 2));
++    };
++    emit("theta", 0, 0, h.theta);
++    emit("alpha", 0, 0, h.alpha);
++    emit("padding", 0, 0, h.a);
++    for (size_t j = 0; j < h.zx.size(); ++j) emit("point", 0, j, h.zx[j]);
++    for (size_t j = 0; j < h.zy.size(); ++j) emit("point", 0, h.zx.size() + j, h.zy[j]);
++    for (size_t j = 0; j < rhoT.size(); ++j) emit("point", 1, j, rhoT[j]);
++    for (size_t j = 0; j < h.rows.size(); ++j) {
++      if (!h.rows[j].e.empty()) refuse("trace-A1-forest-array");
++      emit("constant", j, 0, h.rows[j].c);
++      for (const auto &t : h.rows[j].s) emit("slot", j, t.first, t.second);
++    }
++  }
+   // The table leaves are 1 + b (alpha - 1 - row): affine in the planes, so no value is shown.
+   // Format: docs/format/11-1-machinery.md, "Step 7: the leaves".
+   h.leaves = pscBegin(F, tr, slot, CT);

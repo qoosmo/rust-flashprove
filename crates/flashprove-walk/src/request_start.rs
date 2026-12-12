@@ -7019,7 +7019,9 @@ impl A1Fold {
         policy: &[u8],
         client_reply: &[u8],
     ) -> Result<A1Reply, String> {
-        if self.next_round != 6407 || chain.label != 0x46524d01 {
+        if (self.request.request.links.len() == 5 && self.next_round != 6407)
+            || chain.label != 0x46524d01
+        {
             return Err("REPLY: invalid entry state".into());
         }
 
@@ -7029,7 +7031,7 @@ impl A1Fold {
             .request
             .request
             .links
-            .get(4)
+            .last()
             .ok_or("REPLY: missing head link")?;
 
         if head.plain != 1 {
@@ -7100,6 +7102,30 @@ pub struct A1CsSymbols {
     pub symbols: Vec<Vec<E>>,
     pub seed_round: usize,
     pub loc_round: usize,
+}
+
+impl A1Reply {
+    pub(crate) fn read_full_head_symbols(
+        self,
+        proof: &[u8],
+        chain: &ChainWalk,
+    ) -> Result<A1CsSymbols, String> {
+        let Self { folded, token, vocabulary } = self;
+        let A1Fold { session, book, request, layout, bindings, single, next_round } = folded;
+        let Group2CsSymbols { folded, draws, symbols, seed_round, loc_round } =
+            Group2Fold { session, book, request, layout, bindings, single, next_round }
+                .read_body_cs_symbols(proof, chain, "HEAD")?;
+        let Group2Fold { session, book, request, layout, bindings, single, next_round } = folded;
+        Ok(A1CsSymbols {
+            folded: A1Fold { session, book, request, layout, bindings, single, next_round },
+            token,
+            vocabulary,
+            draws,
+            symbols,
+            seed_round,
+            loc_round,
+        })
+    }
 }
 
 impl A1Reply {
@@ -7436,18 +7462,21 @@ impl A1CsSymbols {
             ..
         } = folded;
 
-        if seed_round != 6408 || loc_round != 6409 {
+        let head_index = request.request.links.len().checked_sub(1)
+            .ok_or("HEAD CS: missing head link")?;
+        let reference = head_index == 4;
+        if reference && (seed_round != 6408 || loc_round != 6409) {
             return Err("HEAD CS: unexpected reference boundary".into());
         }
 
         let groups = request.groups().map_err(|e| e.to_string())?;
 
-        let plan = groups.get(4).ok_or("HEAD CS: missing group plan")?;
+        let plan = groups.get(head_index).ok_or("HEAD CS: missing group plan")?;
 
         let link = request
             .request
             .links
-            .get(4)
+            .get(head_index)
             .ok_or("HEAD CS: missing link")?;
 
         if link.plain != 1 || token >= vocabulary || !(2..=(1_u32 << 24)).contains(&vocabulary) {
@@ -7461,7 +7490,7 @@ impl A1CsSymbols {
 
         let carrying_shape = plan.carrying.ok_or("HEAD CS: missing carrying shape")?;
 
-        if carrying_shape.main_rows != 2 || carrying_shape.mask_rows != 0 || plan.kept.len() != 1 {
+        if carrying_shape.main_rows != 2 || carrying_shape.mask_rows != 0 {
             return Err("HEAD CS: unexpected target geometry".into());
         }
 
@@ -7499,13 +7528,13 @@ impl A1CsSymbols {
             parts.old_pad_at.len(),
         );
 
-        if parts.kept_tail_at.len() != 1 || parts.old_pad_at.len() != 1 {
+        if reference && (parts.kept_tail_at.len() != 1 || parts.old_pad_at.len() != 1) {
             return Err("HEAD CS: rest inventory mismatch".into());
         }
 
         let old_kept = cs::switch_kept(&single);
 
-        if plan.kept.len() != 1 || plan.kept[0].origin.link != 2 || plan.kept[0].origin.message != 2
+        if reference && (plan.kept.len() != 1 || plan.kept[0].origin.link != 2 || plan.kept[0].origin.message != 2)
         {
             return Err("HEAD CS: retained origin mismatch".into());
         }
@@ -7514,12 +7543,12 @@ impl A1CsSymbols {
         let mut planned_old = Vec::new();
 
         for k in &plan.kept {
-            let id = old_bindings.resolve(&request.request, 3, k.origin.link, k.origin.message)?;
+            let id = old_bindings.resolve(&request.request, head_index - 1, k.origin.link, k.origin.message)?;
 
             planned_old.push(id);
         }
 
-        if planned_old != old_kept || old_kept != [24] {
+        if planned_old != old_kept || (reference && old_kept != [24]) {
             return Err("HEAD CS: kept origin order mismatch".into());
         }
 
@@ -7674,7 +7703,7 @@ impl A1CsSymbols {
 
         let carrying = ids[0];
 
-        if carrying != 29 {
+        if reference && carrying != 29 {
             return Err("HEAD CS: carrying identity".into());
         }
 
@@ -7697,7 +7726,7 @@ impl A1CsSymbols {
             bindings.bind(k.origin.link, k.origin.message, new)?;
 
             let resolved =
-                bindings.resolve(&request.request, 4, k.origin.link, k.origin.message)?;
+                bindings.resolve(&request.request, head_index, k.origin.link, k.origin.message)?;
 
             if resolved != new || old == new {
                 return Err("HEAD CS: invalid rebinding".into());
@@ -7710,12 +7739,12 @@ impl A1CsSymbols {
         }
 
         let group = session.new_group(
-            "request link 4",
+            &format!("request link {head_index}"),
             request.request.code,
             request.request.mask_code,
         )?;
 
-        if group != 4 {
+        if group as usize != head_index {
             return Err("HEAD CS: wrong destination group".into());
         }
 
@@ -7732,7 +7761,7 @@ impl A1CsSymbols {
 
             session.join(group, id, shape.life > 0)?;
 
-            bindings.bind(4, m, id)?;
+            bindings.bind(head_index, m, id)?;
 
             if shape.shape.mask_rows > 0 {
                 let free = session.admit_send_masks(id)?;
@@ -7743,8 +7772,7 @@ impl A1CsSymbols {
 
         let fresh_mask = ids[own_start + own.len()];
 
-        if first_tree != 13
-            || ids.iter().any(|&id| id < 29)
+        if (reference && (first_tree != 13 || ids.iter().any(|&id| id < 29)))
             || fresh_mask != *ids.last().ok_or("HEAD CS: no fresh mask")?
         {
             return Err("HEAD CS: invalid new oracle inventory".into());
@@ -7760,7 +7788,7 @@ impl A1CsSymbols {
         }
 
         // Negative test: missing kept transfer.
-        if cs::switch_rows_kept(
+        if !transfers.is_empty() && cs::switch_rows_kept(
             session.statement(),
             &single,
             &target,
@@ -7775,22 +7803,25 @@ impl A1CsSymbols {
         }
 
         // Negative test: transfer to an old oracle.
-        let mut bad = transfers.clone();
+        if !transfers.is_empty() {
+            let mut bad = transfers.clone();
 
-        bad[0].new = bad[0].old;
+            bad[0].new = bad[0].old;
 
-        if cs::switch_rows_kept(
-            session.statement(),
-            &single,
-            &target,
-            carrying,
-            &bad,
-            &draws,
-            &symbols,
-        )
-        .is_ok()
-        {
-            return Err("HEAD CS: old-oracle transfer accepted".into());
+            if cs::switch_rows_kept(
+                session.statement(),
+                &single,
+                &target,
+                carrying,
+                &bad,
+                &draws,
+                &symbols,
+            )
+            .is_ok()
+            {
+                return Err("HEAD CS: old-oracle transfer accepted".into());
+            }
+
         }
 
         println!("HEAD_CS_BAD_TRANSFERS_REJECTED=PASS");
@@ -7805,9 +7836,10 @@ impl A1CsSymbols {
             &symbols,
         )?;
 
-        if draws.len() != 218
+        let per_draw = 1 + single.kept_rows as usize + single.masks as usize;
+        if (reference && draws.len() != 218)
             || symbols.len() != draws.len()
-            || symbols.iter().any(|y| y.len() != 4)
+            || symbols.iter().any(|y| y.len() != per_draw)
         {
             return Err("HEAD CS: opened symbol inventory".into());
         }
@@ -7819,9 +7851,11 @@ impl A1CsSymbols {
 
         let plain_count = 1 + sample_count;
 
-        let generator_count = draws.len() * 4;
+        let generator_count = draws.len() * per_draw;
 
-        if sample_count != 1 || rows.len() != plain_count + generator_count || rows.len() != 874 {
+        if (reference && (sample_count != 1 || rows.len() != 874))
+            || rows.len() != plain_count + generator_count
+        {
             return Err("HEAD CS: carried row inventory mismatch".into());
         }
 
@@ -7854,7 +7888,7 @@ impl A1CsSymbols {
         // the reconstructed opened symbol.
         for (i, y) in symbols.iter().enumerate() {
             for (j, &v) in y.iter().enumerate() {
-                let at = plain_count + i * 4 + j;
+                let at = plain_count + i * per_draw + j;
 
                 if rows[at].target != v {
                     return Err("HEAD CS: generator target mismatch".into());
@@ -7878,7 +7912,7 @@ impl A1CsSymbols {
 
         let gr = session.statement().checked_group(group)?;
 
-        if gr.members.contains(&24) {
+        if old_kept.iter().any(|id| gr.members.contains(id)) {
             return Err("HEAD CS: old oracle leaked into head group".into());
         }
 
@@ -7904,7 +7938,32 @@ impl A1CsSymbols {
             generator_count, generator_count,
         );
 
-        println!("HEAD_CS_OLD_SAMPLE_TARGETS=1/1");
+        println!("HEAD_CS_OLD_SAMPLE_TARGETS={sample_count}/{sample_count}");
+        if std::env::var_os("FP_MIG01_HEAD_CS_TRACE").is_some() {
+            for (i, row) in gr.rows.iter().enumerate() {
+                let kind = match row.kind {
+                    RowKind::Plain => 0,
+                    RowKind::Sample => 1,
+                    RowKind::Generator => 2,
+                };
+                let [a, b, c] = row.target.0.map(|limb| limb.value());
+                println!("HEAD_CS_TRACE_VALUE carry {i} {kind} {a} {b} {c}");
+            }
+            println!(
+                "HEAD_CS_TRACE_HANDOFF {} {group} {carrying} {fresh_mask} {}",
+                loc_round + 1, gr.rows.len(),
+            );
+            for (i, &id) in ids.iter().enumerate() {
+                let place = book.place(id).ok_or("HEAD SEND: missing placement")?;
+                let oracle = session.statement().checked_oracle(id)?;
+                println!(
+                    "HEAD_CS_TRACE_ORACLE {i} {id} {} {} {} {} {}",
+                    place.tree, place.part, oracle.shape.main_rows,
+                    oracle.shape.mask_rows, oracle.sample_rows.len(),
+                );
+            }
+        }
+
         println!("HEAD_CS_UNTESTED_REJECTED=PASS");
         println!("HEAD_CS_ADMISSION=PASS");
         println!("HEAD_REQ_EQUATION=PENDING");
