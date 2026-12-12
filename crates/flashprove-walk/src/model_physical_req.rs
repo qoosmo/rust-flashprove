@@ -1454,12 +1454,17 @@ pub fn validate_a0_handoff(eq: &ReqEquation) -> Result<(), &'static str> {
 
 /// Convert an attention-local physical identity
 /// into the corresponding second attention identity.
-fn a1_origin(born: usize, name: &str) -> Result<usize, &'static str> {
+fn attention_origin(group: usize, born: usize, name: &str) -> Result<usize, &'static str> {
     match (born, name) {
-        (1, "U3" | "ZZ" | "BZ" | "M0" | "M1" | "M2" | "M3") => Ok(3),
-        (0, "M6") => Ok(2),
-        _ => Err("A1: invalid attention-local origin"),
+        (1, "U3" | "ZZ" | "BZ" | "M0" | "M1" | "M2" | "M3") => Ok(group),
+        (0, "M6") => group.checked_sub(1).ok_or("ATTENTION REQ: invalid group"),
+        _ => Err("ATTENTION REQ: invalid local origin"),
     }
+}
+
+#[cfg(test)]
+fn a1_origin(born: usize, name: &str) -> Result<usize, &'static str> {
+    attention_origin(3, born, name)
 }
 
 fn a1_shape(born: usize, name: &str) -> Result<(usize, usize), &'static str> {
@@ -1473,11 +1478,12 @@ fn a1_shape(born: usize, name: &str) -> Result<(usize, usize), &'static str> {
 /// Check the complete physical inventory, including
 /// logical origins rather than merely array names.
 pub fn validate_a1_handoff(eq: &ReqEquation) -> Result<(), &'static str> {
-    validate_a1_inventory(eq, a1_shape)
+    validate_attention_inventory(eq, 3, a1_shape)
 }
 
-fn validate_a1_inventory(
+fn validate_attention_inventory(
     eq: &ReqEquation,
+    group: usize,
     shape: impl Fn(usize, &str) -> Result<(usize, usize), &'static str>,
 ) -> Result<(), &'static str> {
     if eq.terms.len() != 13 {
@@ -1496,14 +1502,14 @@ fn validate_a1_inventory(
     }
 
     let expected = std::collections::BTreeMap::from([
-        ((3, "U3"), 1_usize),
-        ((3, "ZZ"), 4),
-        ((3, "BZ"), 3),
-        ((3, "M0"), 1),
-        ((3, "M1"), 1),
-        ((3, "M2"), 1),
-        ((3, "M3"), 1),
-        ((2, "M6"), 1),
+        ((group, "U3"), 1_usize),
+        ((group, "ZZ"), 4),
+        ((group, "BZ"), 3),
+        ((group, "M0"), 1),
+        ((group, "M1"), 1),
+        ((group, "M2"), 1),
+        ((group, "M3"), 1),
+        ((group - 1, "M6"), 1),
     ]);
 
     if actual != expected {
@@ -1520,13 +1526,14 @@ fn a1_live_shape(
 ) -> Result<(usize, usize), &'static str> {
     let small = &settlement.bound.digits.small;
     let plan = &small.smallness.plan;
-    match (born, array) {
-        (3, "U3") => Ok((1, small.allocation.total)),
-        (3, "ZZ") => Ok((plan.tau, plan.zz_columns())),
-        (3, "BZ") => Ok((32, 1 << settlement.bound.digits.forest.geometry.d)),
+    let group = small.reads.maxima.values.scores.attention.lookup.context.request_group();
+    match (born == group, array) {
+        (true, "U3") => Ok((1, small.allocation.total)),
+        (true, "ZZ") => Ok((plan.tau, plan.zz_columns())),
+        (true, "BZ") => Ok((32, 1 << settlement.bound.digits.forest.geometry.d)),
         _ => {
             let index = A0_SYMBOLS.iter().position(|&(name, origin, _, _)| {
-                name == array && a1_origin(origin, name) == Ok(born)
+                name == array && attention_origin(group, origin, name) == Ok(born)
             }).ok_or("A1 PHYSICAL: array identity")?;
             let matrix = &plan.matrices[index];
             Ok((matrix.rows.div_ceil(3), matrix.columns))
@@ -1538,16 +1545,18 @@ pub(crate) fn validate_a1_handoff_sized(
     eq: &ReqEquation,
     settlement: &crate::attention_settlement::A0Settlement,
 ) -> Result<(), &'static str> {
-    validate_a1_inventory(eq, |born, array| a1_live_shape(settlement, born, array))
+    let group = settlement.bound.digits.small.reads.maxima.values.scores.attention.lookup.context.request_group();
+    validate_attention_inventory(eq, group, |born, array| a1_live_shape(settlement, born, array))
 }
 
 /// Reuse the validated attention coefficient
 /// construction. Only physical origins change.
 pub fn assemble_a1(a: &crate::attention_batch::A0Batch) -> Result<ReqEquation, &'static str> {
     let mut eq = assemble_a0(a)?;
+    let group = a.endpoints.u3.settlement.bound.digits.small.reads.maxima.values.scores.attention.lookup.context.request_group();
 
     for t in &mut eq.terms {
-        t.born = a1_origin(t.born, &t.array)?;
+        t.born = attention_origin(group, t.born, &t.array)?;
     }
 
     validate_a1_handoff_sized(&eq, &a.endpoints.u3.settlement)?;
@@ -1561,7 +1570,8 @@ pub fn export_a1_physical(
     settlement: &crate::attention_settlement::A0Settlement,
 ) -> Result<(), &'static str> {
 
-    if std::env::var_os("RUSTFLASH_A1_DUMP").is_none() {
+    let label = settlement.bound.digits.small.reads.maxima.values.scores.attention.lookup.context.name();
+    if std::env::var_os(format!("RUSTFLASH_{label}_DUMP")).is_none() {
         return Ok(());
     }
 
@@ -1569,13 +1579,13 @@ pub fn export_a1_physical(
         let (r, c) = a1_live_shape(settlement, t.born, &t.array)?;
 
         println!(
-            "A1_PHYS_RUST_TERM {} {} {} {} {}",
+            "{label}_PHYS_RUST_TERM {} {} {} {} {}",
             id, t.born, t.array, r, c,
         );
 
         for i in 0..r {
             println!(
-                "A1_PHYS_RUST row {} {} {:?}",
+                "{label}_PHYS_RUST row {} {} {:?}",
                 id,
                 i,
                 t.scale * t.on_rows.at(i as u64)?,
@@ -1584,7 +1594,7 @@ pub fn export_a1_physical(
 
         for j in 0..c {
             println!(
-                "A1_PHYS_RUST col {} {} {:?}",
+                "{label}_PHYS_RUST col {} {} {:?}",
                 id,
                 j,
                 t.on_columns.at(j as u64)?,
@@ -1592,7 +1602,7 @@ pub fn export_a1_physical(
         }
     }
 
-    println!("A1_PHYS_RUST_END {}", eq.terms.len());
+    println!("{label}_PHYS_RUST_END {}", eq.terms.len());
 
 
     Ok(())

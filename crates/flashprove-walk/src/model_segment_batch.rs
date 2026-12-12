@@ -52,11 +52,7 @@ impl Batch {
     pub fn attention_group(chi: E, model_group: usize) -> Result<Self, String> {
         let mut batch = Self::new(chi)?;
 
-        batch.diagnostic_prefix = match model_group {
-            0 => "A0".into(),
-            1 => "A1".into(),
-            _ => return Err("SEGMENT_BATCH: invalid attention group".into()),
-        };
+        batch.diagnostic_prefix = format!("A{model_group}");
 
         Ok(batch)
     }

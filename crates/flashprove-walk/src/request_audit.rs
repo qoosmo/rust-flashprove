@@ -2819,7 +2819,27 @@ fn run_audit_core(
                 "A2_ARITHMETIC_HANDOFF group={} slots={} equations={} next_round={}",
                 request_group, state.next_slot, state.equations.len(), state.at + 1,
             );
-            return Err("A2 READS: replay pending".into());
+            let reads = crate::attention_reads::run(maxima)?;
+            let small = crate::attention_smallness::run(&proof, first, &policy, reads)?;
+            let digits = small.reduce_digits(&proof, first, &policy)?;
+            let digit_bindings = digits.bind_digits()?;
+            let settlement = crate::attention_settlement::run(first, digit_bindings)?;
+            let u3 = crate::attention_u3::run(settlement)?;
+            let endpoints = crate::attention_endpoints::run(u3)?;
+            let endpoints = crate::attention_join::run(endpoints)?;
+            let (batch, physical) = crate::attention_batch::run(endpoints)?;
+            let s = &batch.endpoints.u3.settlement;
+            let at = s.bound.digits.small.reads.maxima.values.scores.attention.lookup.state.at;
+            for t in &physical.terms {
+                let array = next.layout.find(t.born, &t.array).ok_or("ATTENTION REQ: missing layout array")?;
+                t.on_rows.at(array.matrix.size_i - 1)?;
+                t.on_columns.at(array.matrix.size_c - 1)?;
+            }
+            println!(
+                "A2_PHYSICAL_HANDOFF group={} terms={} masks={} next_round={}",
+                request_group, physical.terms.len(), physical.on_masks.len(), at + 1,
+            );
+            return Err("A2 REQ: live admission pending".into());
         }
 
         if compare.contains_key("--reply") {

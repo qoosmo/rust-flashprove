@@ -1,0 +1,49 @@
+diff --git a/verifier/src/vf_subproof_segment.h b/verifier/src/vf_subproof_segment.h
+index 81116dbf..f2907bb6 100644
+--- a/verifier/src/vf_subproof_segment.h
++++ b/verifier/src/vf_subproof_segment.h
+@@ -377,6 +377,44 @@ static void doorH(HFork &F, Tail2 &T, Tr &tr, u64 equationsLaid) {
+   F.settle(LS, c0, T.used);
+   for (const Ex &x : LS) eq.on_masks.push_back(toBlkE(x));
+   eq.target = toBlkE(eZ() - c0);
++  if (currentSegment->link == 5 && getenv("FP_A2_PHYSICAL_TRACE")) {
++    auto weight = [](const blk::IndexWeights &w, u64 j) {
++      if (w.values) return w.values->at(j);
++      auto z = blk::E::one();
++      for (size_t b = 0; b < w.lo.size(); ++b) z = z * ((j >> b) & 1 ? w.hi[b] : w.lo[b]);
++      return z;
++    };
++    auto emit = [](const blk::E &v) {
++      fprintf(stderr, " %llu %llu %llu\n", (unsigned long long)v.c[0].v, (unsigned long long)v.c[1].v, (unsigned long long)v.c[2].v);
++    };
++    std::map<std::pair<size_t, string>, vector<const blk::ReqTerm *>> arrays;
++    for (const auto &t : eq.terms) arrays[{t.born, t.array}].push_back(&t);
++    size_t id = 0;
++    for (const auto &[key, terms] : arrays) {
++      const auto &laid = currentSegment->layout->find(key.first, key.second)->laid;
++      fprintf(stderr, "A2_PHYS_CPP_ARRAY %zu %zu %s %llu %llu %zu\n", id, key.first, key.second.c_str(),
++        (unsigned long long)laid.size_i, (unsigned long long)laid.size_c, terms.size());
++      for (size_t k = 0; k < terms.size(); ++k) {
++        const auto &t = *terms[k];
++        for (u64 j = 0; j < laid.size_i; ++j) {
++          fprintf(stderr, "A2_PHYS_CPP row %zu %zu %llu", id, k, (unsigned long long)j);
++          emit(t.scale * weight(t.on_rows,j));
++        }
++        for (u64 j = 0; j < laid.size_c; ++j) {
++          fprintf(stderr, "A2_PHYS_CPP col %zu %zu %llu", id, k, (unsigned long long)j);
++          emit(weight(t.on_columns,j));
++        }
++      }
++      ++id;
++    }
++    fprintf(stderr, "A2_PHYS_CPP_END %zu\n", eq.terms.size());
++    for (size_t i = 0; i < eq.on_masks.size(); ++i) {
++      fprintf(stderr, "A2_PHYS_CPP_MASK %zu", i);
++      emit(eq.on_masks[i]);
++    }
++    fprintf(stderr, "A2_PHYS_CPP_TARGET");
++    emit(eq.target);
++  }
+   currentSegment->terms = eq.terms.size();
+   const double tClose = now();
+   currentSegment->sDoor = tClose - tDoor;

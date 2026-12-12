@@ -292,15 +292,15 @@ def main():
         return 0
 
     args = sys.argv[1:]
-    a1 = args[:1] == ["--a1"]
-    group = "A1" if a1 else "A0"
-    full = a1 or args[:1] == ["--full-size"]
+    attention = {"--a1": 1, "--a2": 2}.get(args[0] if args else "", 0)
+    group = f"A{attention}"
+    full = attention != 0 or args[:1] == ["--full-size"]
     if full:
         args = args[1:]
     assert len(args) == 2
     expected = FULL_SIZE if full else EXPECTED
-    if a1:
-        expected = {(born + 2, name): shape for (born, name), shape in expected.items()}
+    if attention:
+        expected = {(born + 2 * attention, name): shape for (born, name), shape in expected.items()}
     if full:
         compare_full_size_masks(*args, group)
     R, rust = read_rust(args[0], expected, group)
