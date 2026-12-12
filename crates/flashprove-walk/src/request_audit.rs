@@ -1957,12 +1957,17 @@ fn run_audit_core(
         println!("G1_CS_GROUP3_ADMISSION_NATIVE=PASS");
         println!("A1_ENTRY_NATIVE=PASS");
 
-        let context = crate::attention_lookup::AttentionContext::reference(
-            group3.group as usize,
-            group3.next_round,
+        let request_group = group3.group as usize;
+        let context = crate::attention_lookup::AttentionContext::from_live_entry(
+            request_group, group3.next_round, &policy,
         )?;
-
-        let mask_capacity = group3.session.left(25)? as usize;
+        let link = &group3.request.request.links[request_group];
+        let mask_message = link.messages.iter().position(|m| m.shape.mask_rows > 0)
+            .ok_or("A1 LOOKUP: missing mask message")?;
+        let mask_oracle = group3.bindings.resolve(
+            &group3.request.request, request_group, request_group, mask_message,
+        )?;
+        let mask_capacity = group3.session.left(mask_oracle)? as usize;
 
         let attention = crate::attention_lookup::run_group(
             &proof,
@@ -1973,12 +1978,11 @@ fn run_audit_core(
             mask_capacity,
         )?;
 
+        let v = attention.public.forest.key_variables() as usize;
+        let d = attention.public.forest.table_variables() as usize;
+        let link_rounds = 96 + v * (v + 7) / 2 + d * (d + 17) / 2;
         if attention.context != context
-            || attention.state.next_slot != 1335
-            || attention.state.equations.len() != 71
-            || attention.state.at + 1 != 5599
-            || attention.key.rho.len() != 22
-            || attention.table.rho.len() != 23
+            || attention.state.at + 1 != context.first_round() + link_rounds
         {
             return Err("A1 LOOKUP: final handoff mismatch".into());
         }

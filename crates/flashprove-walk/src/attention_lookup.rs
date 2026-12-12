@@ -466,6 +466,22 @@ impl AttentionContext {
         })
     }
 
+    pub(crate) fn from_live_entry(
+        request_group: usize,
+        first_round: usize,
+        policy: &[u8],
+    ) -> Result<Self, String> {
+        use crate::native_first_metadata::{SegmentKind, SegmentTopology};
+
+        let topology = SegmentTopology::from_policy(policy)?;
+        let segment = topology.segments.get(request_group)
+            .ok_or("attention: live segment outside policy topology")?;
+        if segment.kind != SegmentKind::Attention || segment.group > 1 || first_round < 1667 {
+            return Err("attention: invalid live segment".into());
+        }
+        Ok(Self { request_group, model_group: segment.group, first_round })
+    }
+
     pub fn request_group(self) -> usize {
         self.request_group
     }
@@ -537,7 +553,7 @@ pub fn run_group(
     context: AttentionContext,
     mask_capacity: usize,
 ) -> Result<A0Lookup, String> {
-    if chain.label != 0x46524d01 || mask_capacity != 8191 {
+    if chain.label != 0x46524d01 || mask_capacity == 0 {
         return Err("attention: invalid chain or mask capacity".into());
     }
 
@@ -697,6 +713,33 @@ pub fn run_group(
         mask_terms,
         state.next_slot,
     );
+
+    if context.model_group() == 1 && std::env::var_os("FP_MIG01_A1_LOOKUP_TRACE").is_some() {
+        let f = &public.forest;
+        println!(
+            "A1_FOREST_GEOMETRY {} {} {} {} {} {d} {} {}",
+            state.at + 1, public.calls.len(), f.dt, f.rk, f.nt,
+            state.next_slot, state.equations.len(),
+        );
+        let emit = |kind: &str, row, j, value: E| {
+            let [a, b, c] = value.0.map(Fp::value);
+            println!("A1_FOREST_VALUE {kind} {row} {j} {a} {b} {c}");
+        };
+        emit("theta", 0, 0, theta);
+        emit("alpha", 0, 0, alpha);
+        emit("padding", 0, 0, padding);
+        for (row, point) in [&key.rho, &table.rho].into_iter().enumerate() {
+            for (j, &value) in point.iter().enumerate() {
+                emit("point", row, j as u64, value);
+            }
+        }
+        for (row, form) in state.equations.iter().enumerate() {
+            emit("constant", row, 0, form.constant);
+            for (&slot, &value) in &form.slots {
+                emit("slot", row, slot.into(), value);
+            }
+        }
+    }
 
     println!("{}_ROOT_TIES_NATIVE=PASS", context.name());
     println!("{}_PRODUCT_LEVELS_NATIVE=PASS", context.name());
