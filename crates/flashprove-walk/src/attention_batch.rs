@@ -265,7 +265,7 @@ pub fn run(
     if context.request_group() == 1 {
         crate::model_physical_req::export_a0_physical(&eq, &result.endpoints.u3.settlement)?;
     } else {
-        crate::model_physical_req::export_a1_physical(&eq)?;
+        crate::model_physical_req::export_a1_physical(&eq, &result.endpoints.u3.settlement)?;
     }
 
     println!(

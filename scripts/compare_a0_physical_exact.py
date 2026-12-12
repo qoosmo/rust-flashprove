@@ -58,7 +58,7 @@ def put(data, key, value):
     data[key] = canonical(value)
 
 
-def read_rust(path, expected):
+def read_rust(path, expected, group):
     arrays = defaultdict(list)
 
     inventory = {}
@@ -71,7 +71,7 @@ def read_rust(path, expected):
         if not p:
             continue
 
-        if p[0] == "A0_PHYS_RUST_TERM":
+        if p[0] == f"{group}_PHYS_RUST_TERM":
             assert len(p) == 6, line
 
             _, t, born, name, nr, nc = p
@@ -91,7 +91,7 @@ def read_rust(path, expected):
 
             arrays[key].append(t)
 
-        elif p[0] == "A0_PHYS_RUST":
+        elif p[0] == f"{group}_PHYS_RUST":
             kind = p[1]
             t = int(p[2])
             j = int(p[3])
@@ -113,12 +113,12 @@ def read_rust(path, expected):
 
             put(factors, (t, kind, j), value)
 
-        elif p[0] == "A0_PHYS_RUST_END":
+        elif p[0] == f"{group}_PHYS_RUST_END":
             assert len(p) == 2
 
             ends.append(int(p[1]))
 
-        elif p[0].startswith("A0_PHYS_RUST"):
+        elif p[0].startswith(f"{group}_PHYS_RUST"):
             raise AssertionError(("unknown Rust record", line))
 
     assert ends == [13], ends
@@ -144,12 +144,12 @@ def read_rust(path, expected):
 
     assert len(factors) == count
 
-    print("A0_RUST_FACTOR_RECORDS", count)
+    print(f"{group}_RUST_FACTOR_RECORDS", count)
 
     return arrays, factors
 
 
-def read_cpp(path, expected):
+def read_cpp(path, expected, group):
     arrays = defaultdict(list)
 
     inventory = {}
@@ -162,7 +162,7 @@ def read_cpp(path, expected):
         if not p:
             continue
 
-        if p[0] == "A0_PHYS_CPP_ARRAY":
+        if p[0] == f"{group}_PHYS_CPP_ARRAY":
             assert len(p) == 7, line
 
             _, t, born, name, nr, nc, nt = p
@@ -186,7 +186,7 @@ def read_cpp(path, expected):
                 (t, k) for k in range(nt)
             )
 
-        elif p[0] == "A0_PHYS_CPP":
+        elif p[0] == f"{group}_PHYS_CPP":
             assert len(p) == 8, line
 
             _, kind, t, k, j, x, y, z = p
@@ -212,11 +212,11 @@ def read_cpp(path, expected):
                 value,
             )
 
-        elif p[0] == "A0_PHYS_CPP_END":
+        elif p[0] == f"{group}_PHYS_CPP_END":
             ends.append(p[1:])
 
-        elif p[0].startswith("A0_PHYS_CPP") and p[0] not in (
-            "A0_PHYS_CPP_MASK", "A0_PHYS_CPP_TARGET",
+        elif p[0].startswith(f"{group}_PHYS_CPP") and p[0] not in (
+            f"{group}_PHYS_CPP_MASK", f"{group}_PHYS_CPP_TARGET",
         ):
             raise AssertionError(("unknown C++ record", line))
 
@@ -247,20 +247,22 @@ def read_cpp(path, expected):
 
     assert len(factors) == count
 
-    print("A0_CPP_FACTOR_RECORDS", count)
+    print(f"{group}_CPP_FACTOR_RECORDS", count)
 
     return arrays, factors
 
 
-def compare_full_size_masks(rust_path, cpp_path):
+def compare_full_size_masks(rust_path, cpp_path, group):
     masks = {}
     target = None
     with Path(rust_path).open() as trace:
         for line in trace:
             fields = line.split()
-            if fields[:2] == ["A0_DIFF", "mask"]:
+            if fields[:1] == [f"{group}_PHYS_RUST_END"]:
+                break
+            if fields[:2] == [f"{group}_DIFF", "mask"]:
                 put(masks, int(fields[2]), tuple(map(int, re.findall(r"Fp\((\d+)\)", line))))
-            if fields[:2] == ["A0_DIFF", "target"]:
+            if fields[:2] == [f"{group}_DIFF", "target"]:
                 assert target is None
                 target = canonical(tuple(map(int, re.findall(r"Fp\((\d+)\)", line))))
     seen = set()
@@ -268,19 +270,19 @@ def compare_full_size_masks(rust_path, cpp_path):
     with Path(cpp_path).open() as trace:
         for line in trace:
             fields = line.split()
-            if fields[:1] == ["A0_PHYS_CPP_MASK"]:
+            if fields[:1] == [f"{group}_PHYS_CPP_MASK"]:
                 index = int(fields[1])
                 assert index not in seen
                 seen.add(index)
                 value = canonical(tuple(map(int, fields[2:])))
                 assert masks[index] == value, ("mask mismatch", index, masks[index], value)
-            if fields[:1] == ["A0_PHYS_CPP_TARGET"]:
+            if fields[:1] == [f"{group}_PHYS_CPP_TARGET"]:
                 assert cpp_target is None
                 cpp_target = canonical(tuple(map(int, fields[1:])))
     assert seen == set(masks) == set(range(4190))
     assert target is not None and target == cpp_target, (target, cpp_target)
-    print("A0_EXACT_MASKS=4190/4190")
-    print("A0_EXACT_TARGET=PASS")
+    print(f"{group}_EXACT_MASKS=4190/4190")
+    print(f"{group}_EXACT_TARGET=PASS")
 
 
 def main():
@@ -290,15 +292,19 @@ def main():
         return 0
 
     args = sys.argv[1:]
-    full = args[:1] == ["--full-size"]
+    a1 = args[:1] == ["--a1"]
+    group = "A1" if a1 else "A0"
+    full = a1 or args[:1] == ["--full-size"]
     if full:
         args = args[1:]
     assert len(args) == 2
     expected = FULL_SIZE if full else EXPECTED
+    if a1:
+        expected = {(born + 2, name): shape for (born, name), shape in expected.items()}
     if full:
-        compare_full_size_masks(*args)
-    R, rust = read_rust(args[0], expected)
-    C, cpp = read_cpp(args[1], expected)
+        compare_full_size_masks(*args, group)
+    R, rust = read_rust(args[0], expected, group)
+    C, cpp = read_cpp(args[1], expected, group)
 
     assert set(R) == set(C) == set(expected)
 
@@ -353,7 +359,7 @@ def main():
         checked_total += checked
 
         print(
-            "A0_EXACT_ARRAY", key,
+            f"{group}_EXACT_ARRAY", key,
             f"shape={nr}x{nc}",
             f"terms={nt}",
             f"rank={rank}",
@@ -368,28 +374,28 @@ def main():
 
         else:
             print(
-                "A0_PHYSICAL_MISMATCH", key,
+                f"{group}_PHYSICAL_MISMATCH", key,
                 "(row,col,cpp,rust,delta)",
                 mismatch,
                 flush=True,
             )
 
     print(
-        f"A0_EXACT_ARRAYS={passed}/{len(expected)}"
+        f"{group}_EXACT_ARRAYS={passed}/{len(expected)}"
     )
 
     print(
-        "A0_TOTAL_BASIS_ENTRIES_CHECKED",
+        f"{group}_TOTAL_BASIS_ENTRIES_CHECKED",
         checked_total,
     )
 
     print(
-        "A0_PROVEN_EQUAL_LOGICAL_CELLS",
+        f"{group}_PROVEN_EQUAL_LOGICAL_CELLS",
         logical,
     )
 
     print(
-        "A0_EXPECTED_LOGICAL_CELLS",
+        f"{group}_EXPECTED_LOGICAL_CELLS",
         expected_logical,
     )
 
@@ -399,7 +405,7 @@ def main():
     )
 
     print(
-        "A0_PHYSICAL_EXACT="
+        f"{group}_PHYSICAL_EXACT="
         + ("PASS" if ok else "FAIL")
     )
 

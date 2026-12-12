@@ -1474,6 +1474,13 @@ fn a1_shape(born: usize, name: &str) -> Result<(usize, usize), &'static str> {
 /// Check the complete physical inventory, including
 /// logical origins rather than merely array names.
 pub fn validate_a1_handoff(eq: &ReqEquation) -> Result<(), &'static str> {
+    validate_a1_inventory(eq, a1_shape)
+}
+
+fn validate_a1_inventory(
+    eq: &ReqEquation,
+    shape: impl Fn(usize, &str) -> Result<(usize, usize), &'static str>,
+) -> Result<(), &'static str> {
     if eq.terms.len() != 13 {
         return Err("A1: wrong physical term count");
     }
@@ -1481,7 +1488,7 @@ pub fn validate_a1_handoff(eq: &ReqEquation) -> Result<(), &'static str> {
     let mut actual = std::collections::BTreeMap::new();
 
     for t in &eq.terms {
-        let (r, c) = a1_shape(t.born, &t.array)?;
+        let (r, c) = shape(t.born, &t.array)?;
 
         t.on_rows.at((r - 1) as u64)?;
         t.on_columns.at((c - 1) as u64)?;
@@ -1507,6 +1514,34 @@ pub fn validate_a1_handoff(eq: &ReqEquation) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn a1_live_shape(
+    settlement: &crate::attention_settlement::A0Settlement,
+    born: usize,
+    array: &str,
+) -> Result<(usize, usize), &'static str> {
+    let small = &settlement.bound.digits.small;
+    let plan = &small.smallness.plan;
+    match (born, array) {
+        (3, "U3") => Ok((1, small.allocation.total)),
+        (3, "ZZ") => Ok((plan.tau, plan.zz_columns())),
+        (3, "BZ") => Ok((32, 1 << settlement.bound.digits.forest.geometry.d)),
+        _ => {
+            let index = A0_SYMBOLS.iter().position(|&(name, origin, _, _)| {
+                name == array && a1_origin(origin, name) == Ok(born)
+            }).ok_or("A1 PHYSICAL: array identity")?;
+            let matrix = &plan.matrices[index];
+            Ok((matrix.rows.div_ceil(3), matrix.columns))
+        }
+    }
+}
+
+pub(crate) fn validate_a1_handoff_sized(
+    eq: &ReqEquation,
+    settlement: &crate::attention_settlement::A0Settlement,
+) -> Result<(), &'static str> {
+    validate_a1_inventory(eq, |born, array| a1_live_shape(settlement, born, array))
+}
+
 /// Reuse the validated attention coefficient
 /// construction. Only physical origins change.
 pub fn assemble_a1(a: &crate::attention_batch::A0Batch) -> Result<ReqEquation, &'static str> {
@@ -1516,21 +1551,23 @@ pub fn assemble_a1(a: &crate::attention_batch::A0Batch) -> Result<ReqEquation, &
         t.born = a1_origin(t.born, &t.array)?;
     }
 
-    validate_a1_handoff(&eq)?;
+    validate_a1_handoff_sized(&eq, &a.endpoints.u3.settlement)?;
 
     Ok(eq)
 }
 
 /// Export every rank-one coefficient factor.
-pub fn export_a1_physical(eq: &ReqEquation) -> Result<(), &'static str> {
-    validate_a1_handoff(eq)?;
+pub fn export_a1_physical(
+    eq: &ReqEquation,
+    settlement: &crate::attention_settlement::A0Settlement,
+) -> Result<(), &'static str> {
 
     if std::env::var_os("RUSTFLASH_A1_DUMP").is_none() {
         return Ok(());
     }
 
     for (id, t) in eq.terms.iter().enumerate() {
-        let (r, c) = a1_shape(t.born, &t.array)?;
+        let (r, c) = a1_live_shape(settlement, t.born, &t.array)?;
 
         println!(
             "A1_PHYS_RUST_TERM {} {} {} {} {}",
@@ -1556,7 +1593,8 @@ pub fn export_a1_physical(eq: &ReqEquation) -> Result<(), &'static str> {
         }
     }
 
-    println!("A1_PHYS_RUST_END {}", eq.terms.len(),);
+    println!("A1_PHYS_RUST_END {}", eq.terms.len());
+
 
     Ok(())
 }

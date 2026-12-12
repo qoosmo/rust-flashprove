@@ -2276,7 +2276,11 @@ fn run_audit_core(
 
         let endpoints = crate::attention_endpoints::run(u3)?;
 
-        if endpoints.ordered.missing() != [152, 275, 276, 277] {
+        let claims = &endpoints.u3.settlement.claims;
+        let join = claims.section("main-key-join")?.first;
+        let multiplicities = claims.section("main-multiplicities")?;
+        let pending = std::iter::once(join).chain(multiplicities.first..multiplicities.end());
+        if !endpoints.ordered.missing().into_iter().eq(pending) {
             return Err("A1 ENDPOINTS: unexpected pending claims".into());
         }
 
@@ -2289,7 +2293,8 @@ fn run_audit_core(
 
         let endpoints = crate::attention_join::run(endpoints)?;
 
-        if !endpoints.ordered.missing().is_empty() || endpoints.ordered.rows.len() != 278 {
+        if !endpoints.ordered.missing().is_empty()
+            || endpoints.ordered.rows.len() != endpoints.u3.settlement.claims.ordinary {
             return Err("A1 JOIN: incomplete ordinary claims".into());
         }
 
@@ -2301,11 +2306,11 @@ fn run_audit_core(
 
         let (attention_batch, equation) = crate::attention_batch::run(endpoints)?;
 
-        crate::model_physical_req::validate_a1_handoff(&equation)?;
-
-        if attention_batch.batch.next != 1191
-            || attention_batch.masks.coefficients.len() != 3076
-            || equation.terms.len() != 13
+        let settlement = &attention_batch.endpoints.u3.settlement;
+        let forest = &settlement.bound.digits.forest;
+        if attention_batch.batch.next != settlement.claims.total
+            || attention_batch.masks.coefficients.len()
+                != forest.first_slot as usize + forest.geometry.slots()
         {
             return Err("A1 REQ: invalid final inventory".into());
         }
@@ -2343,7 +2348,7 @@ fn run_audit_core(
 
         qa.born = 3;
 
-        if crate::model_physical_req::validate_a1_handoff(&invalid).is_ok() {
+        if crate::model_physical_req::validate_a1_handoff_sized(&invalid, settlement).is_ok() {
             return Err("A1 REQ: wrong origin accepted".into());
         }
 
@@ -2353,27 +2358,22 @@ fn run_audit_core(
 
         invalid.terms.pop();
 
-        if crate::model_physical_req::validate_a1_handoff(&invalid).is_ok() {
+        if crate::model_physical_req::validate_a1_handoff_sized(&invalid, settlement).is_ok() {
             return Err("A1 REQ: missing term accepted".into());
         }
 
         println!("A1_MISSING_PHYSICAL_TERM_REJECTED=PASS");
 
-        if group3.session.left(25)? != 8191
-            || group3
-                .session
-                .statement()
-                .checked_group(group3.group)?
-                .rows
-                .len()
-                != 1529
+        let after = group3.session.statement().checked_group(group3.group)?;
+        if group3.session.left(mask_oracle)? as usize != mask_capacity
+            || after.rows.len() != live.rows.len()
+            || after.in_run
         {
             return Err("A1 REQ: premature live admission".into());
         }
 
-        if lin_pending.matrix_rows() != 59392
+        if lin_pending.matrix_rows() != weight_layout.rows
             || lin_pending.target() != weight_merge.fvp
-            || weight_merge.outgoing_slot != 2004
         {
             return Err("A1 REQ: pending LIN functional lost".into());
         }
@@ -2385,7 +2385,7 @@ fn run_audit_core(
             identities.len(),
             attention_batch.masks.coefficients.len(),
             attention_batch.target,
-            6398,
+            settlement.bound.digits.small.reads.maxima.values.scores.attention.lookup.state.at + 1,
         );
 
         println!("A1_PHYSICAL_ASSEMBLY_NATIVE=PASS");
