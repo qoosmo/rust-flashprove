@@ -338,10 +338,12 @@ pub fn run(
 
     let first_round = state.at;
     let first_slot = state.next_slot;
+    let first_equation = state.equations.len();
     let smallness = model_smallness::receive(proof, chain, state, plan, names)?;
 
     if state.at != first_round + 5
         || state.next_slot != first_slot
+        || state.equations.len() != first_equation
         || smallness.first_slot != first_slot
         || smallness.trits.len() != expected_trits
     {
@@ -370,6 +372,28 @@ pub fn run(
 
     println!("{}_SMALLNESS_FOREST=PENDING", context.name());
     println!("{}_SAMPLE_BINDING=PENDING", context.name());
+
+    if context.name() == "A1" && std::env::var_os("FP_MIG01_SMALLNESS_TRACE").is_some() {
+        let plan = &smallness.plan;
+        println!(
+            "A1_SMALLNESS_TRACE_PLAN {} {} {} {} {}",
+            plan.matrices.len(),
+            plan.matrix_rows,
+            plan.matrix_columns,
+            plan.tau,
+            smallness.trits.len(),
+        );
+        for (i, (name, matrix)) in smallness.names.iter().zip(&plan.matrices).enumerate() {
+            println!(
+                "A1_SMALLNESS_TRACE_MATRIX {i} {name} {} {} {} {}",
+                matrix.rows, matrix.columns, plan.row_first[i], plan.column_first[i],
+            );
+        }
+        for (i, chunk) in smallness.trits.chunks(4096).enumerate() {
+            let digits: String = chunk.iter().map(|&t| char::from(b'0' + (t + 1) as u8)).collect();
+            println!("A1_SMALLNESS_TRACE_TRITS {} {digits}", i * 4096);
+        }
+    }
 
     Ok(A0Smallness {
         reads,

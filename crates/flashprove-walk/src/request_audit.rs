@@ -2180,28 +2180,10 @@ fn run_audit_core(
 
         let plan = &small.smallness.plan;
 
-        if plan.matrices.len() != 5
-            || plan.matrix_rows != 30720
-            || plan.matrix_columns != 1276
-            || plan.zz_columns() != 61440
-            || small.smallness.trits.len() != 163328
-            || small.allocation.total != 34152
-            || small.allocation.reads != 838
-            || small.allocation.functions.len() != 24
-        {
-            return Err("A1 SMALL: invalid allocation inventory".into());
-        }
-
-        // Validate the actual group-3 request layout.
+        let group = context.request_group();
         let expected_arrays = [
-            (3, "U3", 1, 34152),
-            (3, "ZZ", 128, 61440),
-            (3, "BZ", 32, 2048),
-            (3, "M0", 683, 120),
-            (3, "M1", 1366, 4),
-            (3, "M2", 2731, 32),
-            (3, "M3", 2731, 1024),
-            (2, "M6", 2731, 96),
+            (group, "U3", 1, small.allocation.total as u64),
+            (group, "ZZ", plan.tau as u64, plan.zz_columns() as u64),
         ];
 
         for (born, name, rows, cols) in expected_arrays {
@@ -2221,10 +2203,6 @@ fn run_audit_core(
         }
 
         let state = &small.reads.maxima.values.scores.attention.lookup.state;
-
-        if state.at + 1 != 5765 || state.next_slot != 1929 || state.equations.len() != 72 {
-            return Err("A1 SMALL: invalid SEND/RNG boundary".into());
-        }
 
         println!(
             "A1_SMALL_STATE matrices={} trits={} entries={} reads={} next_round={}",

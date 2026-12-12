@@ -1,0 +1,27 @@
+--- a/verifier/src/vf_smallness_test_members.inc
++++ b/verifier/src/vf_smallness_test_members.inc
+@@ -463,6 +463,24 @@
+    * round while answers to a sample are missing. */
+   fixedBeforeTheMatrixF(F);
+   drawMatrixF(tr);
++  if (F.G_ == "A1:" && getenv("FP_MIG01_SMALLNESS_TRACE")) {
++    fprintf(stderr, "A1_SMALLNESS_TRACE_PLAN %zu %llu %llu %u %zu\n",
++            mats.size(), (unsigned long long)mz, (unsigned long long)cfFirst.back(),
++            (unsigned)T2TAU, cfF.size());
++    for (size_t i = 0; i < mats.size(); ++i) {
++      const auto &m = mats[i];
++      fprintf(stderr, "A1_SMALLNESS_TRACE_MATRIX %zu %s %llu %llu %llu %llu\n",
++              i, m.name.c_str(), (unsigned long long)m.m, (unsigned long long)m.k,
++              (unsigned long long)off[i], (unsigned long long)cfFirst[i]);
++    }
++    std::string digits;
++    for (size_t first = 0; first < cfF.size(); first += 4096) {
++      digits.clear();
++      for (size_t j = first; j < std::min(first + 4096, cfF.size()); ++j)
++        digits.push_back(char('1' + cfF[j]));
++      fprintf(stderr, "A1_SMALLNESS_TRACE_TRITS %zu %s\n", first, digits.c_str());
++    }
++  }
+   foldDrawn++;
+   rootInH(F, tr, {ix.ZZ, ix.BZ});
+   // Both roots must be known before the first challenge of the lookup calls.
