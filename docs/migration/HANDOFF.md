@@ -1,6 +1,6 @@
 # FlashProve Rust migration handoff
 
-Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `32a1ec669f88a3037868be3a37610d4f9dbf1ca6`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
+Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `8e42f0e8a0d35cd6e9b3c20ff3d759322eb2320a`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
 
 Resume CPU prover work from `migration/mig02-merkle-generation` at `864a50bf8aa0da1907ad1873ff7deab4e413df91`. Its five targeted tests, targeted Clippy and the pinned C++ salt vector passed. The milestones cover CPU row encoding, oracle assembly and openings, and OS-generated per-leaf salts. [Leaf salts and reproduction](https://github.com/qoosmo/rust-flashprove/blob/864a50bf8aa0da1907ad1873ff7deab4e413df91/docs/migration/MIG-02-CPU-LEAF-SALTS.md)
 
@@ -92,7 +92,7 @@ G2 weight merge, ordered factors and pending LIN match pinned C++ on both full-s
 
 G2 smallness, digit forest, functional reads, ordered settlement and the physical request match pinned C++ on both fixtures. Per fixture the comparison covers nine matrices, all 3,083,008 trits, 70 digit equations, 183 functional reads, 407,226 U3 entries, 801 ordered claims and 4,602,337 normalized physical factor coefficients across 17 terms. The physical request admits at round 9685. The eight FOLD polynomials and 16,384 mask factors match pinned C++, and the code switch matches 219 draws, 3,285 symbols and 3,288 admitted rows. A2 enters at round 9697.
 
-A2 lookup reaches round 10630 with 78 equations and 1,720 slots on both fixtures. All 52 point coordinates and 1,716 nonzero hidden-slot coefficients match pinned C++. Both full-size audits exit 1 at `A2 LEAVES: replay pending`. The release workspace passed 815 tests with zero failures and five ignored, both small audits passed, and the authorized differential passed 22/22. Existing workspace formatting and strict Clippy failures remain.
+A2 lookup reaches round 10630 with 78 equations and 1,720 slots on both fixtures. All 52 point coordinates and 1,716 nonzero hidden-slot coefficients match pinned C++. Both A2 leaf, score, value and maxima reductions match pinned C++ through round 10843. The final arithmetic state has 2,884 slots and 79 equations. Both full-size audits exit 1 at `A2 READS: replay pending`. The release workspace passed 815 tests with zero failures and five ignored, both small audits passed, and the authorized differential passed 22/22. Existing workspace formatting and strict Clippy failures remain.
 
 The isolated release workspace passed 815 tests with zero failures and five ignored. Both small-fixture audits reached LIN BATT with all three pending rows and exited successfully. The authorized CLI differential passed 22/22. Existing formatting differences and the two strict Clippy errors for blank lines after doc comments in `flashprove-iop/src/relation.rs` remain.
 
@@ -148,7 +148,7 @@ for profile in full-size full-size-clipped-gap; do
   grep -F 'G1_CS_HANDOFF group=2 fresh=19 kept=2 kept_rows=12 next_round=5838' "$profile-audit.log"
   grep -F 'GROUP3_START_HANDOFF group=3 carrying=22 fresh=26 rows=3288 next_round=5840' "$profile-audit.log"
   grep -F 'A1_LOOKUP_HANDOFF group=3 model_group=1 slots=1720 equations=78 next_round=6773 key_bits=29 table_bits=23' "$profile-audit.log"
-  grep -F 'A2 LEAVES: replay pending' "$profile-audit.log"
+  grep -F 'A2 READS: replay pending' "$profile-audit.log"
 done
 cargo test --workspace --release --offline --locked
 cargo build --release --locked --offline \
@@ -387,7 +387,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_MERGE_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-merge-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A2 LEAVES: replay pending' "$profile-g1-merge-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-g1-merge-rust.log"
   python3 scripts/compare_g1_weight_merge.py \
     "$profile-g1-merge-rust.log" "$profile-g1-merge-cpp.log"
 done
@@ -428,7 +428,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_FACTORS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-factors-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A2 LEAVES: replay pending' "$profile-g1-factors-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-g1-factors-rust.log"
   python3 scripts/compare_g1_weight_factors.py \
     "$profile-g1-factors-rust.log" "$profile-g1-factors-cpp.log"
 done
@@ -467,7 +467,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_PENDING_LIN_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-pending-lin-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A2 LEAVES: replay pending' "$profile-g1-pending-lin-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-g1-pending-lin-rust.log"
   python3 scripts/compare_g1_pending_lin.py \
     "$profile-g1-pending-lin-rust.log" "$profile-g1-pending-lin-cpp.log"
 done
@@ -506,7 +506,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_SMALLNESS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-smallness-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A2 LEAVES: replay pending' "$profile-g1-smallness-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-g1-smallness-rust.log"
   python3 scripts/compare_g1_smallness.py \
     "$profile-g1-smallness-rust.log" "$profile-g1-smallness-cpp.log"
 done
@@ -545,7 +545,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_DIGIT_FOREST_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-digit-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A2 LEAVES: replay pending' "$profile-g1-digit-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-g1-digit-rust.log"
   python3 scripts/compare_g1_digit_forest.py \
     "$profile-g1-digit-rust.log" "$profile-g1-digit-cpp.log"
 done
@@ -584,7 +584,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_DIGIT_BINDINGS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-bindings-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A2 LEAVES: replay pending' "$profile-g1-bindings-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-g1-bindings-rust.log"
   python3 scripts/compare_g1_digit_bindings.py \
     "$profile-g1-bindings-rust.log" "$profile-g1-bindings-cpp.log"
 done
@@ -623,7 +623,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_FUNCTIONAL_READ_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-reads-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A2 LEAVES: replay pending' "$profile-g1-reads-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-g1-reads-rust.log"
   python3 scripts/compare_g1_functional_reads.py \
     "$profile-g1-reads-rust.log" "$profile-g1-reads-cpp.log"
 done
@@ -662,7 +662,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_ORDERED_SETTLEMENT_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-ordered-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A2 LEAVES: replay pending' "$profile-g1-ordered-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-g1-ordered-rust.log"
   python3 scripts/compare_g1_ordered_settlement.py \
     "$profile-g1-ordered-rust.log" "$profile-g1-ordered-cpp.log"
 done
@@ -701,7 +701,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_PHYSICAL_REQ_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-physical-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A2 LEAVES: replay pending' "$profile-g1-physical-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-g1-physical-rust.log"
   python3 scripts/compare_g1_physical_req.py \
     "$profile-g1-physical-rust.log" "$profile-g1-physical-cpp.log"
 done
@@ -740,7 +740,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_REQ_ADMISSION_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-admit-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A2 LEAVES: replay pending' "$profile-g1-admit-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-g1-admit-rust.log"
   python3 scripts/compare_g1_req_admission.py \
     "$profile-g1-admit-rust.log" "$profile-g1-admit-cpp.log"
 done
@@ -779,7 +779,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_G1_BAT_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-bat-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A2 LEAVES: replay pending' "$profile-g1-bat-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-g1-bat-rust.log"
   python3 scripts/compare_g1_bat.py \
     "$profile-g1-bat-rust.log" "$profile-g1-bat-cpp.log"
 done
@@ -818,7 +818,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_G1_FOLD_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-fold-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A2 LEAVES: replay pending' "$profile-g1-fold-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-g1-fold-rust.log"
   python3 scripts/compare_g1_fold.py \
     "$profile-g1-fold-rust.log" "$profile-g1-fold-cpp.log"
 done
@@ -857,7 +857,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_G1_CS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-cs-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A2 LEAVES: replay pending' "$profile-g1-cs-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-g1-cs-rust.log"
   python3 scripts/compare_g1_cs.py \
     "$profile-g1-cs-rust.log" "$profile-g1-cs-cpp.log"
 done
@@ -896,7 +896,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_A1_LOOKUP_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-a1-lookup-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A2 LEAVES: replay pending' "$profile-a1-lookup-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-a1-lookup-rust.log"
   python3 scripts/compare_a1_lookup.py \
     "$profile-a1-lookup-rust.log" "$profile-a1-lookup-cpp.log"
 done
@@ -940,7 +940,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-leaf-cpp.log" ;;
   esac
   grep -F 'A1_LEAF_HANDOFF group=3 slots=1812 equations=79 next_round=6824 calls=4' "$profile-a1-leaf-rust.log"
-  grep -F 'A2 LEAVES: replay pending' "$profile-a1-leaf-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-a1-leaf-rust.log"
   python3 scripts/compare_a1_leaf.py \
     "$profile-a1-leaf-rust.log" "$profile-a1-leaf-cpp.log"
 done
@@ -984,7 +984,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-score-cpp.log" ;;
   esac
   grep -F 'A1_SCORE_STATE slots=2011 equations=79 next_round=6861' "$profile-a1-score-rust.log"
-  grep -F 'A2 LEAVES: replay pending' "$profile-a1-score-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-a1-score-rust.log"
   python3 scripts/compare_a1_score.py \
     "$profile-a1-score-rust.log" "$profile-a1-score-cpp.log"
 done
@@ -1028,7 +1028,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-values-cpp.log" ;;
   esac
   grep -F 'A1_VALUE_STATE slots=2285 equations=79 next_round=6913' "$profile-a1-values-rust.log"
-  grep -F 'A2 LEAVES: replay pending' "$profile-a1-values-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-a1-values-rust.log"
   python3 scripts/compare_a1_values.py \
     "$profile-a1-values-rust.log" "$profile-a1-values-cpp.log"
 done
@@ -1072,7 +1072,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-maxima-cpp.log" ;;
   esac
   grep -F 'A1_ARITHMETIC_HANDOFF group=3 model_group=1 slots=2884 equations=79 next_round=6986' "$profile-a1-maxima-rust.log"
-  grep -F 'A2 LEAVES: replay pending' "$profile-a1-maxima-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-a1-maxima-rust.log"
   python3 scripts/compare_a1_maxima.py \
     "$profile-a1-maxima-rust.log" "$profile-a1-maxima-cpp.log"
 done
@@ -1116,7 +1116,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-reads-cpp.log" ;;
   esac
   grep -F 'A1_READ_HANDOFF families=24 coefficients=909312' "$profile-a1-reads-rust.log"
-  grep -F 'A2 LEAVES: replay pending' "$profile-a1-reads-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-a1-reads-rust.log"
   python3 scripts/compare_a1_reads.py \
     "$profile-a1-reads-rust.log" "$profile-a1-reads-cpp.bin"
 done
@@ -1160,7 +1160,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-smallness-cpp.log" ;;
   esac
   grep -F 'A1_SMALL_STATE matrices=5 trits=1311744 entries=60640 reads=80 next_round=6991' "$profile-a1-smallness-rust.log"
-  grep -F 'A2 LEAVES: replay pending' "$profile-a1-smallness-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-a1-smallness-rust.log"
   python3 scripts/compare_a1_smallness.py \
     "$profile-a1-smallness-rust.log" "$profile-a1-smallness-cpp.log"
 done
@@ -1204,7 +1204,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-digits-cpp.log" ;;
   esac
   grep -F 'A1_DIGIT_STATE key_bits=26 leaf_bits=16 slots=4190 equations=148 next_round=7707' "$profile-a1-digits-rust.log"
-  grep -F 'A2 LEAVES: replay pending' "$profile-a1-digits-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-a1-digits-rust.log"
   python3 scripts/compare_a1_digit_forest.py \
     "$profile-a1-digits-rust.log" "$profile-a1-digits-cpp.log"
 done
@@ -1248,7 +1248,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-bindings-cpp.log" ;;
   esac
   grep -F 'A1_SETTLEMENT_STATE group=3 ordinary=609 claims=767 ties=5 reads=80 slots=4190 equations=148 next_round=7708' "$profile-a1-bindings-rust.log"
-  grep -F 'A2 LEAVES: replay pending' "$profile-a1-bindings-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-a1-bindings-rust.log"
   python3 scripts/compare_a1_digit_bindings.py \
     "$profile-a1-bindings-rust.log" "$profile-a1-bindings-cpp.log"
 done
@@ -1292,7 +1292,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-physical-cpp.log" ;;
   esac
   grep -F 'A1_PHYSICAL_ASSEMBLY_NATIVE=PASS' "$profile-a1-physical-rust.log"
-  grep -F 'A2 LEAVES: replay pending' "$profile-a1-physical-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-a1-physical-rust.log"
   python3 scripts/compare_a0_physical_exact.py --a1 \
     "$profile-a1-physical-rust.log" "$profile-a1-physical-cpp.log"
 done
@@ -1336,7 +1336,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-admit-cpp.log" ;;
   esac
   grep -F 'A1_LIVE_REQ_ADMISSION_NATIVE=PASS' "$profile-a1-admit-rust.log"
-  grep -F 'A2 LEAVES: replay pending' "$profile-a1-admit-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-a1-admit-rust.log"
   python3 scripts/compare_a1_req_admission.py \
     "$profile-a1-admit-rust.log" "$profile-a1-admit-cpp.log"
 done
@@ -1380,7 +1380,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-bat-cpp.log" ;;
   esac
   grep -F 'A1_LIVE_BAT_NATIVE=PASS' "$profile-a1-bat-rust.log"
-  grep -F 'A2 LEAVES: replay pending' "$profile-a1-bat-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-a1-bat-rust.log"
   python3 scripts/compare_a1_bat.py \
     "$profile-a1-bat-rust.log" "$profile-a1-bat-cpp.log"
 done
@@ -1424,7 +1424,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-fold-cpp.log" ;;
   esac
   grep -F 'A1_LIVE_FOLD_NATIVE=PASS' "$profile-a1-fold-rust.log"
-  grep -F 'A2 LEAVES: replay pending' "$profile-a1-fold-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-a1-fold-rust.log"
   python3 scripts/compare_a1_fold.py \
     "$profile-a1-fold-rust.log" "$profile-a1-fold-cpp.log"
 done
@@ -1468,7 +1468,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-cs-cpp.log" ;;
   esac
   grep -F 'GROUP4_START_HANDOFF group=4 carrying=29 fresh=34 rows=1316 next_round=7719' "$profile-a1-cs-rust.log"
-  grep -F 'A2 LEAVES: replay pending' "$profile-a1-cs-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-a1-cs-rust.log"
   python3 scripts/compare_a1_cs.py \
     "$profile-a1-cs-rust.log" "$profile-a1-cs-cpp.log"
 done
@@ -1512,7 +1512,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-g2-forest-cpp.log" ;;
   esac
   grep -F 'G2_PLANE_HANDOFF group=4 slots=1930 equations=81 bit_slot=1929 u3_length=407226 next_round=8765' "$profile-g2-forest-rust.log"
-  grep -F 'A2 LEAVES: replay pending' "$profile-g2-forest-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-g2-forest-rust.log"
   python3 scripts/compare_g2_forest.py \
     "$profile-g2-forest-rust.log" "$profile-g2-forest-cpp.log"
 done
@@ -1556,7 +1556,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-g2-join-cpp.log" ;;
   esac
   grep -F 'G2_PUBLIC_JOIN_HANDOFF group=4 calls=8 segments=34 next_round=8765' "$profile-g2-join-rust.log"
-  grep -F 'A2 LEAVES: replay pending' "$profile-g2-join-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-g2-join-rust.log"
   python3 scripts/compare_g2_padding_join.py \
     "$profile-g2-join-rust.log" "$profile-g2-join-cpp.log"
 done
@@ -1600,7 +1600,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-g2-stack-cpp.log" ;;
   esac
   grep -F 'G2_STACK_HANDOFF group=4 panels=18 ends=37 next_slot=2546 next_round=8852' "$profile-g2-stack-rust.log"
-  grep -F 'A2 LEAVES: replay pending' "$profile-g2-stack-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-g2-stack-rust.log"
   python3 scripts/compare_full_size_line.py compare \
     "$profile-g2-stack-rust.log" "$profile-g2-stack-cpp.log" --g2
   python3 scripts/compare_full_size_stack.py compare \
@@ -1646,7 +1646,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-g2-semantics-cpp.log" ;;
   esac
   grep -F 'G2_SEMANTICS_HANDOFF equations=439 slots=2656 next_round=8911' "$profile-g2-semantics-rust.log"
-  grep -F 'A2 LEAVES: replay pending' "$profile-g2-semantics-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-g2-semantics-rust.log"
   python3 scripts/compare_full_size_gated.py compare \
     "$profile-g2-semantics-rust.log" "$profile-g2-semantics-cpp.log" 26 24 --g2
   python3 scripts/compare_full_size_semantics.py compare \
@@ -1693,7 +1693,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-g2-weights-cpp.log" ;;
   esac
   grep -F 'G2_SEMANTICS_HANDOFF equations=439 slots=2656 next_round=8911' "$profile-g2-weights-rust.log"
-  grep -F 'A2 LEAVES: replay pending' "$profile-g2-weights-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-g2-weights-rust.log"
   for compare in compare_g2_weight_merge.py compare_g2_weight_factors.py compare_g2_pending_lin.py; do
     python3 "scripts/$compare" "$profile-g2-weights-rust.log" "$profile-g2-weights-cpp.log"
   done
@@ -1804,16 +1804,58 @@ for profile in full-size full-size-clipped-gap; do
     "$p" audit > "$profile-a2-lookup-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
   grep -F 'A2_LOOKUP_HANDOFF group=5 slots=1720 equations=78 next_round=10630' "$profile-a2-lookup-rust.log"
-  grep -F 'A2 LEAVES: replay pending' "$profile-a2-lookup-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-a2-lookup-rust.log"
   python3 scripts/compare_a2_lookup.py \
     "$profile-a2-lookup-rust.log" "$profile-a2-lookup-cpp.log"
 done
 CARGO_TARGET_DIR="$(mktemp -d)" cargo test --workspace --release --offline --locked
 ```
 
+## A2 leaf through maxima differential
+
+The comparison uses the pinned C++ source plus only the leaf, score, value and maxima trace patches. These commands reproduce the macOS GCC 15 build. The source digest is the pinned build's digest.
+
+```bash
+TRACE_UPSTREAM=$(mktemp -d)
+git -C "$UPSTREAM" archive 9e2bdd8ff5bf9c62f18263d7dac189b0400b260c | tar -x -C "$TRACE_UPSTREAM"
+for stage in leaf score values maxima; do
+  git -C "$TRACE_UPSTREAM" apply "$PWD/scripts/a2_${stage}_cpp_trace.patch"
+done
+export CP_VERIFY_A2_ARITHMETIC="$TRACE_UPSTREAM/cp_verify"
+(
+  cd "$TRACE_UPSTREAM/verifier/src"
+  g++-15 -isysroot "$(xcrun --show-sdk-path)" -B /usr/bin/ -O2 -fno-ipa-modref \
+    -std=c++17 -pthread -I. -I../../blocks -I../../prover -DBLK_FIELD=2 \
+    -DBLK_COUNT_HASH_CALLS=1 -DSERVING_BUILD=1 -DDIGEST_WORDS=8 \
+    '-DVF_SOURCE_DIGEST="b454276003ab35a2426798e75b3ab9da149d9dbb7b7f148c34996a8e76a3338e"' \
+    cp_verify.cpp -o "$CP_VERIFY_A2_ARITHMETIC"
+)
+cargo build -p flashprove-walk --bin mig01_inference_replay --release --offline --locked
+for profile in full-size full-size-clipped-gap; do
+  p="$UPSTREAM/examples/$profile"
+  args=(-id "$(cat "$p/ID.txt")" -q)
+  if [[ $profile == full-size-clipped-gap ]]; then
+    args+=(-policy clipped-gap,25856,512,1,15,8)
+  fi
+  FP_MIG01_A2_LEAF_TRACE=1 FP_MIG01_A2_SCORE_TRACE=1 FP_MIG01_A2_VALUES_TRACE=1 FP_MIG01_A2_MAXIMA_TRACE=1 "$CP_VERIFY_A2_ARITHMETIC" "$p/config" "$p/ivk" \
+    "$p/example.req" "$p/example.y" "$p/example.proof" "${args[@]}" \
+    > "$profile-a2-arithmetic-cpp.log" 2>&1
+  status=0
+  FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_A2_LEAF_TRACE=1 FP_MIG01_A2_SCORE_TRACE=1 FP_MIG01_A2_VALUES_TRACE=1 FP_MIG01_A2_MAXIMA_TRACE=1 target/release/mig01_inference_replay \
+    "$p" audit > "$profile-a2-arithmetic-rust.log" 2>&1 || status=$?
+  test "$status" -eq 1
+  grep -F 'A2_ARITHMETIC_HANDOFF group=5 slots=2884 equations=79 next_round=10843' "$profile-a2-arithmetic-rust.log"
+  grep -F 'A2 READS: replay pending' "$profile-a2-arithmetic-rust.log"
+  for stage in leaf score values maxima; do
+    python3 "scripts/compare_a2_$stage.py" "$profile-a2-arithmetic-rust.log" "$profile-a2-arithmetic-cpp.log"
+  done
+done
+CARGO_TARGET_DIR="$(mktemp -d)" cargo test --workspace --release --offline --locked
+```
+
 ## Next implementation steps
 
-1. Validate the A2 leaf, score, value and maxima reductions through the U3 SEND boundary. Continue with physical settlement and use the validated feed-forward and attention kernels for the remaining policy groups.
+1. Replay A2 functional reads, smallness and complete physical settlement from round 10843. Compare the physical equation against pinned C++ before live admission and carry.
 2. Replay the remaining layer and attention groups, then the output head and terminal IOPP, BATT and LIN checks. Discharge every pending relation in transcript order.
 3. Validate both full-size profiles through the public authorized verifier. Expand the differential corpus and clear CI failures before closing MIG-01.
 4. Complete the shared CPU prover's field masks and tails, session randomness and draw order, then sumcheck and protocol integration. Native model commitment and native inference generation depend on that engine.
