@@ -438,6 +438,390 @@ fn trace_attention_leaves(attention: &crate::attention_lookup::A0Leaves) -> Resu
 }
 
 #[allow(clippy::too_many_arguments)]
+fn replay_full_body(
+    proof: &[u8],
+    first: &crate::ChainWalk,
+    policy: &[u8],
+    scales: &[u8],
+    folded: crate::request_start::A1Fold,
+    source: usize,
+    index_masks: u32,
+    lin_pending_rows_live: &mut Vec<crate::model_weight_pending::PendingWeight>,
+    lin_pending_masks: &mut Vec<flashprove_iop::psc_relations::MaskId>,
+) -> Result<crate::request_start::A1Fold, String> {
+    let expected_round = folded.next_round + 2;
+    let mut next = folded.enter_next_body_group(proof, first, source)?;
+    let group = next.session.statement().checked_group(next.group)?;
+    if next.group as usize != source + 1 || next.next_round != expected_round || group.in_run {
+        return Err("FEED-FORWARD CS: invalid live entry".into());
+    }
+    println!(
+        "GROUP{}_START_HANDOFF group={} carrying={} fresh={} rows={} next_round={}",
+        next.group, next.group, next.carrying, next.fresh_mask, group.rows.len(), next.next_round,
+    );
+    loop {
+        let request_group = next.group as usize;
+        let label = format!("G{}", request_group / 2);
+        let link = &next.request.request.links[request_group];
+        let mask_message = link.messages.iter().position(|m| m.shape.mask_rows > 0)
+            .ok_or("FEED-FORWARD LOOKUP: missing mask message")?;
+        let mask_oracle = next.bindings.resolve(
+            &next.request.request, request_group, request_group, mask_message,
+        )?;
+        let capacity = next.session.left(mask_oracle)? as usize;
+        let mut lookup = crate::lookup_tie::begin_feed_forward(
+            proof, first, policy, request_group, next.next_round, capacity,
+        )?;
+        let products = crate::lookup_levels::reduce_products(
+            proof, first, &mut lookup.state, &lookup.forest,
+        )?;
+        let u3 = next.layout.find(request_group, "U3").ok_or("FEED-FORWARD PLANES: missing U3")?;
+        if u3.matrix.size_i != 1 {
+            return Err("FEED-FORWARD PLANES: invalid U3 geometry".into());
+        }
+        let planes = crate::lookup_levels::reduce_planes(
+            proof,
+            first,
+            &mut lookup.state,
+            &products.table,
+            crate::lookup_levels::PlaneInput {
+                theta: lookup.theta,
+                alpha: lookup.alpha,
+                u3_length: u3.matrix.size_c,
+                padding_keys: lookup.forest.padding_count()?,
+                forest: &lookup.forest,
+                log_rows: crate::native_model_smallness::policy_number(policy, "lmb")? as u32,
+            },
+        )?;
+        if std::env::var_os(format!("FP_MIG01_{label}_FOREST_TRACE")).is_some() {
+            crate::lookup_levels::trace_feed_forward_forest(&label, &lookup.state, &products, &planes);
+        }
+        println!(
+            "{label}_PLANE_HANDOFF group={} slots={} equations={} bit_slot={} u3_length={} next_round={}",
+            lookup.group, lookup.state.next_slot, lookup.state.equations.len(),
+            planes.leaves.bit_slot, u3.matrix.size_c, lookup.state.at + 1,
+        );
+        let join = flashprove_iop::lookup_join::JoinGeometry::new(
+            &lookup.forest,
+            &products.key.rho,
+            crate::native_model_smallness::policy_number(policy, "ll")?,
+            crate::native_model_smallness::policy_number(policy, "lt")?,
+        )?;
+        let partial = crate::lookup_padding_join::run(
+            &lookup.forest,
+            &lookup.placed,
+            &join,
+            lookup.theta,
+            lookup.alpha,
+            &products.key.claim,
+            std::env::var_os(format!("FP_MIG01_{label}_JOIN_TRACE")).is_some().then_some(&label),
+        )?;
+        println!(
+            "{label}_PUBLIC_JOIN_HANDOFF group={} calls={} segments={} next_round={}",
+            request_group, join.calls.len(), partial.segments.len(), lookup.state.at + 1,
+        );
+        let model_group = request_group / 2;
+        let plan = flashprove_iop::model_plan::ModelPlan::reference(policy, model_group)?;
+        plan.validate_coverage()?;
+        if plan.total != u3.matrix.size_c {
+            return Err("FEED-FORWARD LINE: policy U3 length differs from live layout".into());
+        }
+        let model = crate::model_lines::run_group(
+            policy, scales, &lookup.placed, &join, model_group,
+        )?;
+        let mut partial_join = flashprove_iop::lookup_u3::U3Equation::new(partial.start);
+        partial_join.add_scaled(&model, flashprove_field::Ext3::ONE);
+        let tokens = crate::model_token::run(
+            proof,
+            first,
+            &mut lookup.state,
+            &products.key.rho,
+            lookup.forest.dt as usize,
+            policy,
+            model_group,
+        )?;
+        if !tokens.ze.is_empty() || !tokens.tkh.is_empty() {
+            return Err("FEED-FORWARD TOKEN: unexpected embedding state".into());
+        }
+        partial_join.hidden.add_scaled(
+            &flashprove_iop::hidden::Affine::slot(tokens.tt.claim_slot),
+            flashprove_field::Ext3::ZERO - flashprove_field::Ext3::ONE,
+        );
+        let mut stack = crate::model_stack::run_policy(
+            proof, first, &mut lookup.state, &partial_join, &tokens.kt, policy, model_group,
+        )?;
+        let layer_scales = flashprove_iop::model_access::LayerScales::parse_for_layers(
+            scales, stack.geometry.layers,
+        )?;
+        let panels = crate::model_panels::run_group(
+            &lookup.placed, &join, &layer_scales, &tokens, &mut stack, model_group,
+        )?;
+        if panels.panels.len() != 18 || panels.summand != panels.a * panels.b {
+            return Err("FEED-FORWARD STACK: panel inventory mismatch".into());
+        }
+        println!(
+            "{label}_STACK_HANDOFF group={} panels={} ends={} next_slot={} next_round={}",
+            request_group, panels.panels.len(), stack.ends.len(),
+            lookup.state.next_slot, lookup.state.at + 1,
+        );
+        let bindings = crate::model_panel_bindings::run(
+            &plan, &lookup.placed, &join, &tokens, &stack, &panels,
+        )?;
+        bindings.a.materialize_masks(&lookup.state.slots)?;
+        bindings.b.materialize_masks(&lookup.state.slots)?;
+        let gated = crate::model_gated::run(
+            proof,
+            first,
+            &mut lookup.state,
+            &plan,
+            &products.key.rho,
+            lookup.forest.dt as usize,
+            &tokens,
+            &stack,
+        )?;
+        let semantics = crate::model_semantics::run_group(
+            &plan, policy, &layer_scales, &tokens, &lookup.state, model_group,
+        )?;
+        println!(
+            "{label}_SEMANTICS_HANDOFF equations={} slots={} next_round={}",
+            semantics.all().len(), lookup.state.next_slot, lookup.state.at + 1,
+        );
+        if gated.h1.left_binding.entries.is_empty() || gated.h2.right_binding.entries.is_empty() {
+            return Err("FEED-FORWARD GATED: missing endpoint coefficients".into());
+        }
+        let merge = crate::model_weight_merge::run_without_embedding(
+            proof, first, &mut lookup.state, &stack, policy,
+        )?;
+        let merge_view = merge.view();
+        let factors = build_body_weight_factors(
+            crate::model_weight_dense::GroupDenseInputs {
+                policy: policy,
+                placed: &lookup.placed,
+                join: &join,
+                scales: &layer_scales,
+                tokens: &tokens,
+                stack: &stack,
+                merge: merge_view,
+                model_group,
+            },
+            &panels,
+        )?;
+        let pending = crate::model_weight_pending::build_group(&factors, merge_view, model_group)?;
+        if lin_pending_rows_live.len() != model_group || lin_pending_masks.len() != model_group {
+            return Err("FEED-FORWARD LIN: pending order mismatch".into());
+        }
+        let mask = next.session.take_masks(index_masks, 1)?[0];
+        if std::env::var_os("FP_MIG01_PENDING_LIN_TRACE").is_some() {
+            println!(
+                "{label}_PENDING_LIN_GEOMETRY {} {} {} {} {} {} {}",
+                pending.matrix_rows(), pending.first(), pending.last(), pending.psi().len(),
+                merge.outgoing_slot, mask.oracle, mask.index,
+            );
+            let emit = |name: &str, index: usize, value: flashprove_field::Ext3| {
+                let [a, b, c] = value.0.map(flashprove_field::Fp::value);
+                println!("{label}_PENDING_LIN_VALUE {name} {index} {a} {b} {c}");
+            };
+            emit("target", 0, pending.target());
+            emit("beta", 0, pending.beta());
+            for (i, &value) in pending.psi().iter().enumerate() {
+                emit("point", i, value);
+            }
+        }
+        lin_pending_rows_live.push(pending);
+        lin_pending_masks.push(mask);
+        println!("{label}_WEIGHT_HANDOFF group={model_group} next_round={}", lookup.state.at + 1);
+        let b_columns = usize::try_from(plan.table("b-bits-0")?.len)
+            .map_err(|_| "FEED-FORWARD SMALLNESS: b columns overflow")?;
+        let smallness = crate::model_smallness::run_group(
+            proof, first, &mut lookup.state, &plan, policy, b_columns, model_group,
+        )?;
+        let digit_round = lookup.state.at;
+        let digit_forest = crate::model_smallness_forest::run(
+            proof, first, &mut lookup.state, &smallness, policy,
+        )?;
+        if lookup.state.at != digit_round + digit_forest.geometry.rounds() {
+            return Err("FEED-FORWARD DIGITS: invalid round growth".into());
+        }
+        digit_forest.trace(&label, &lookup.state);
+        let smallness_claims = crate::model_smallness_claims::run_group(
+            first, &mut lookup.state, &plan, &smallness, &digit_forest, model_group,
+        )?;
+        let reads = crate::model_smallness_reads::run(
+            &plan,
+            &smallness,
+            &smallness_claims,
+            crate::model_smallness_reads::Points {
+                tree_key: &products.key.rho[..lookup.forest.dt as usize],
+                tokens: &tokens,
+                gated: &gated,
+                bits0: &planes.rows0,
+                bits1: &planes.rows1,
+                pin: &planes.counts,
+            },
+        )?;
+        if std::env::var_os("FP_MIG01_FUNCTIONAL_READ_TRACE").is_some() {
+            crate::model_smallness_reads::trace_body(&label, &smallness, &smallness_claims, &reads);
+        }
+        let gated_rows = [
+            flashprove_iop::lookup_u3::U3Equation::new(gated.h1.row),
+            gated.h1.left_binding,
+            gated.h1.right_binding,
+            flashprove_iop::lookup_u3::U3Equation::new(gated.h2.row),
+            gated.h2.left_binding,
+            gated.h2.right_binding,
+        ];
+        let segment_batch = crate::model_segment_batch::run_group(
+            crate::model_segment_batch::GroupInputs {
+                state: &lookup.state,
+                semantics: &semantics,
+                gated: &gated_rows,
+                planes: [&planes.claims.leaves, &planes.claims.bits, &planes.claims.count],
+                embedding: None,
+                digit_forest: &digit_forest,
+                smallness: &smallness_claims,
+                reads: &reads,
+                stack: &stack.pending,
+                endpoint_a: &bindings.a,
+                endpoint_b: &bindings.b,
+                merge: &merge.row,
+                outgoing_slot: merge.outgoing_slot,
+                model_group,
+            },
+        )?;
+        let used = lookup.state.next_slot;
+        let outgoing = merge.outgoing_slot;
+        let settled_masks = crate::model_segment_batch::check_free_slot(
+            &segment_batch.row.hidden, &lookup.state.slots, used, outgoing,
+        )?;
+        let u3_len = usize::try_from(plan.total).map_err(|_| "FEED-FORWARD U3 length overflow")?;
+        let u3_capacity = u3_len.checked_next_power_of_two().ok_or("FEED-FORWARD U3 capacity overflow")?;
+        let partial_equation = crate::model_physical_req::partial_equation(
+            &segment_batch.row, &settled_masks, request_group, u3_len, u3_capacity, used as usize,
+        )?;
+        let u3 = &partial_equation.terms[0];
+        if std::env::var_os("FP_MIG01_ORDERED_SETTLEMENT_TRACE").is_some() {
+            let emit = |kind: &str, j, x: flashprove_field::Ext3| {
+                let [a, b, c] = x.0.map(flashprove_field::Fp::value);
+                println!("{label}_BATCH_VALUE {kind} {j} {a} {b} {c}");
+            };
+            let raw = segment_batch.row.hidden.constant;
+            println!("{label}_BATCH_INVENTORY {} {used}", segment_batch.next);
+            emit("chi", 0, smallness_claims.chi);
+            emit("raw", 0, raw);
+            emit("shift", 0, settled_masks.constant - raw);
+            emit("constant", 0, settled_masks.constant);
+            emit("target", 0, partial_equation.target);
+            for (j, &value) in partial_equation.on_masks.iter().enumerate() {
+                emit("mask", j, value);
+            }
+            println!("{label}_BATCH_U3_LENGTH {u3_len}");
+            for j in 0..u3_len {
+                emit("u3", j, u3.on_columns.at(j as u64)?);
+            }
+        }
+        let physical = crate::model_physical_req::assemble_body(
+            partial_equation, &smallness_claims, &reads, &smallness.plan, &next.layout, request_group,
+        )?;
+        crate::model_physical_req::validate_body_handoff(&physical, &next.layout, request_group, used, outgoing)?;
+        crate::model_physical_req::export_body_physical(&physical, &next.layout, request_group)?;
+        println!(
+            "{label}_PHYSICAL_HANDOFF group={request_group} terms={} claims={} masks={used} outgoing={outgoing} next_round={}",
+            physical.terms.len(), segment_batch.next, lookup.state.at + 1,
+        );
+        let group = next.into_feed_forward().admit_group2_equation(
+            proof, first, &physical, lookup.state.at + 1, used, outgoing,
+        )?;
+        let bat = group.batch_group2(proof, first)?;
+        let folded = bat.reduce_group2_fold(proof, first)?;
+        next = folded.read_body_cs_symbols(proof, first, &label)?
+            .admit_body_group(proof, first, request_group + 1, &label)?;
+        let group = next.session.statement().checked_group(next.group)?;
+        println!(
+            "GROUP{}_START_HANDOFF group={} carrying={} fresh={} rows={} next_round={}",
+            next.group, next.group, next.carrying, next.fresh_mask, group.rows.len(), next.next_round,
+        );
+        let request_group = next.group as usize;
+        let label = format!("A{}", request_group / 2);
+        let last_attention = request_group + 2 == next.request.request.links.len();
+        let context = crate::attention_lookup::AttentionContext::from_live_entry(
+            request_group, next.next_round, policy,
+        )?;
+        let link = &next.request.request.links[request_group];
+        let mask_message = link.messages.iter().position(|m| m.shape.mask_rows > 0)
+            .ok_or("ATTENTION LOOKUP: missing mask message")?;
+        let mask_oracle = next.bindings.resolve(
+            &next.request.request, request_group, request_group, mask_message,
+        )?;
+        let mask_capacity = next.session.left(mask_oracle)? as usize;
+        let attention = crate::attention_lookup::run_group(
+            proof, first, policy, scales, context, mask_capacity,
+        )?;
+        println!(
+            "{label}_LOOKUP_HANDOFF group={} slots={} equations={} next_round={}",
+            request_group,
+            attention.state.next_slot,
+            attention.state.equations.len(),
+            attention.state.at + 1,
+        );
+        let attention = attention.reduce_leaves(proof, first)?;
+        trace_attention_leaves(&attention)?;
+        let scores = crate::attention_scores::run(proof, first, attention)?;
+        let values = crate::attention_values::run(proof, first, scores)?;
+        let maxima = crate::attention_maxima::run(proof, first, values)?;
+        let state = &maxima.values.scores.attention.lookup.state;
+        let live = next.session.statement().checked_group(next.group)?;
+        if live.in_run || next.session.left(mask_oracle)? as usize != mask_capacity {
+            return Err("ATTENTION: session mutated before REQ admission".into());
+        }
+        if maxima.values.scores.attention.lookup.context != context {
+            return Err("ATTENTION: invalid arithmetic context".into());
+        }
+        println!(
+            "{label}_ARITHMETIC_HANDOFF group={} slots={} equations={} next_round={}",
+            request_group, state.next_slot, state.equations.len(), state.at + 1,
+        );
+        let reads = crate::attention_reads::run(maxima)?;
+        let small = crate::attention_smallness::run(proof, first, policy, reads)?;
+        let digits = small.reduce_digits(proof, first, &policy)?;
+        let digit_bindings = digits.bind_digits()?;
+        let settlement = crate::attention_settlement::run(first, digit_bindings)?;
+        let u3 = crate::attention_u3::run(settlement)?;
+        let endpoints = crate::attention_endpoints::run(u3)?;
+        let endpoints = crate::attention_join::run(endpoints)?;
+        let (batch, physical) = crate::attention_batch::run(endpoints)?;
+        let s = &batch.endpoints.u3.settlement;
+        let at = s.bound.digits.small.reads.maxima.values.scores.attention.lookup.state.at;
+        for t in &physical.terms {
+            let array = next.layout.find(t.born, &t.array).ok_or("ATTENTION REQ: missing layout array")?;
+            t.on_rows.at(array.matrix.size_i - 1)?;
+            t.on_columns.at(array.matrix.size_c - 1)?;
+        }
+        println!(
+            "{label}_PHYSICAL_HANDOFF group={} terms={} masks={} next_round={}",
+            request_group, physical.terms.len(), physical.on_masks.len(), at + 1,
+        );
+        let admitted = next.admit_a1(proof, first, &physical)?;
+        if admitted.next_round != at + 1 {
+            return Err("ATTENTION REQ: invalid live cursor".into());
+        }
+        let bat = admitted.batch_a1(proof, first)?;
+        let folded = bat.reduce_a1_fold(proof, first)?;
+        if last_attention {
+            return Ok(folded);
+        }
+        next = folded.enter_next_body_group(proof, first, request_group)?;
+        let group = next.session.statement().checked_group(next.group)?;
+        if next.group as usize != request_group + 1 || group.in_run {
+            return Err("FEED-FORWARD CS: invalid continued entry".into());
+        }
+        println!(
+            "GROUP{}_START_HANDOFF group={} carrying={} fresh={} rows={} next_round={}",
+            next.group, next.group, next.carrying, next.fresh_mask, group.rows.len(), next.next_round,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_audit_core(
     proof: Vec<u8>,
     request: Vec<u8>,
@@ -2492,366 +2876,45 @@ fn run_audit_core(
         println!("A1_LIVE_FOLD_NATIVE=PASS");
 
         if a1_fold.request.request.links.len() != 5 {
-            let expected_round = a1_fold.next_round + 2;
-            let mut next = a1_fold.enter_next_body_group(&proof, first, context.request_group())?;
-            let group = next.session.statement().checked_group(next.group)?;
-            if next.group != 4 || next.next_round != expected_round || group.in_run {
-                return Err("G2 CS: invalid live entry".into());
-            }
-            println!(
-                "GROUP4_START_HANDOFF group={} carrying={} fresh={} rows={} next_round={}",
-                next.group, next.carrying, next.fresh_mask, group.rows.len(), next.next_round,
-            );
-            let request_group = next.group as usize;
-            let link = &next.request.request.links[request_group];
-            let mask_message = link.messages.iter().position(|m| m.shape.mask_rows > 0)
-                .ok_or("G2 LOOKUP: missing mask message")?;
-            let mask_oracle = next.bindings.resolve(
-                &next.request.request, request_group, request_group, mask_message,
-            )?;
-            let capacity = next.session.left(mask_oracle)? as usize;
-            let mut lookup = crate::lookup_tie::begin_feed_forward(
-                &proof, first, &policy, request_group, next.next_round, capacity,
-            )?;
-            let products = crate::lookup_levels::reduce_products(
-                &proof, first, &mut lookup.state, &lookup.forest,
-            )?;
-            let u3 = next.layout.find(request_group, "U3").ok_or("G2 PLANES: missing U3")?;
-            if u3.matrix.size_i != 1 {
-                return Err("G2 PLANES: invalid U3 geometry".into());
-            }
-            let planes = crate::lookup_levels::reduce_planes(
+            let full_fold = replay_full_body(
                 &proof,
                 first,
-                &mut lookup.state,
-                &products.table,
-                crate::lookup_levels::PlaneInput {
-                    theta: lookup.theta,
-                    alpha: lookup.alpha,
-                    u3_length: u3.matrix.size_c,
-                    padding_keys: lookup.forest.padding_count()?,
-                    forest: &lookup.forest,
-                    log_rows: crate::native_model_smallness::policy_number(&policy, "lmb")? as u32,
-                },
-            )?;
-            if std::env::var_os("FP_MIG01_G2_FOREST_TRACE").is_some() {
-                crate::lookup_levels::trace_feed_forward_forest("G2", &lookup.state, &products, &planes);
-            }
-            println!(
-                "G2_PLANE_HANDOFF group={} slots={} equations={} bit_slot={} u3_length={} next_round={}",
-                lookup.group, lookup.state.next_slot, lookup.state.equations.len(),
-                planes.leaves.bit_slot, u3.matrix.size_c, lookup.state.at + 1,
-            );
-            let join = flashprove_iop::lookup_join::JoinGeometry::new(
-                &lookup.forest,
-                &products.key.rho,
-                crate::native_model_smallness::policy_number(&policy, "ll")?,
-                crate::native_model_smallness::policy_number(&policy, "lt")?,
-            )?;
-            let partial = crate::lookup_padding_join::run(
-                &lookup.forest,
-                &lookup.placed,
-                &join,
-                lookup.theta,
-                lookup.alpha,
-                &products.key.claim,
-                std::env::var_os("FP_MIG01_G2_JOIN_TRACE").is_some().then_some("G2"),
-            )?;
-            println!(
-                "G2_PUBLIC_JOIN_HANDOFF group={} calls={} segments={} next_round={}",
-                request_group, join.calls.len(), partial.segments.len(), lookup.state.at + 1,
-            );
-            let model_group = request_group / 2;
-            let plan = flashprove_iop::model_plan::ModelPlan::reference(&policy, model_group)?;
-            plan.validate_coverage()?;
-            if plan.total != u3.matrix.size_c {
-                return Err("G2 LINE: policy U3 length differs from live layout".into());
-            }
-            let model = crate::model_lines::run_group(
-                &policy, &scales, &lookup.placed, &join, model_group,
-            )?;
-            let mut partial_join = flashprove_iop::lookup_u3::U3Equation::new(partial.start);
-            partial_join.add_scaled(&model, flashprove_field::Ext3::ONE);
-            let tokens = crate::model_token::run(
-                &proof,
-                first,
-                &mut lookup.state,
-                &products.key.rho,
-                lookup.forest.dt as usize,
                 &policy,
-                model_group,
-            )?;
-            if !tokens.ze.is_empty() || !tokens.tkh.is_empty() {
-                return Err("G2 TOKEN: unexpected embedding state".into());
-            }
-            partial_join.hidden.add_scaled(
-                &flashprove_iop::hidden::Affine::slot(tokens.tt.claim_slot),
-                flashprove_field::Ext3::ZERO - flashprove_field::Ext3::ONE,
-            );
-            let mut stack = crate::model_stack::run_policy(
-                &proof, first, &mut lookup.state, &partial_join, &tokens.kt, &policy, model_group,
-            )?;
-            let layer_scales = flashprove_iop::model_access::LayerScales::parse_for_layers(
-                &scales, stack.geometry.layers,
-            )?;
-            let panels = crate::model_panels::run_group(
-                &lookup.placed, &join, &layer_scales, &tokens, &mut stack, model_group,
-            )?;
-            if panels.panels.len() != 18 || panels.summand != panels.a * panels.b {
-                return Err("G2 STACK: panel inventory mismatch".into());
-            }
-            println!(
-                "G2_STACK_HANDOFF group={} panels={} ends={} next_slot={} next_round={}",
-                request_group, panels.panels.len(), stack.ends.len(),
-                lookup.state.next_slot, lookup.state.at + 1,
-            );
-            let bindings = crate::model_panel_bindings::run(
-                &plan, &lookup.placed, &join, &tokens, &stack, &panels,
-            )?;
-            bindings.a.materialize_masks(&lookup.state.slots)?;
-            bindings.b.materialize_masks(&lookup.state.slots)?;
-            let gated = crate::model_gated::run(
-                &proof,
-                first,
-                &mut lookup.state,
-                &plan,
-                &products.key.rho,
-                lookup.forest.dt as usize,
-                &tokens,
-                &stack,
-            )?;
-            let semantics = crate::model_semantics::run_group(
-                &plan, &policy, &layer_scales, &tokens, &lookup.state, model_group,
+                &scales,
+                a1_fold,
+                context.request_group(),
+                index_masks,
+                &mut lin_pending_rows_live,
+                &mut lin_pending_masks,
             )?;
             println!(
-                "G2_SEMANTICS_HANDOFF equations={} slots={} next_round={}",
-                semantics.all().len(), lookup.state.next_slot, lookup.state.at + 1,
+                "FULL_SIZE_BODY_HANDOFF next_round={} pending_lin={} kept_rows={}",
+                full_fold.next_round, lin_pending_rows_live.len(), full_fold.single.kept_rows,
             );
-            if gated.h1.left_binding.entries.is_empty() || gated.h2.right_binding.entries.is_empty() {
-                return Err("G2 GATED: missing endpoint coefficients".into());
-            }
-            let merge = crate::model_weight_merge::run_without_embedding(
-                &proof, first, &mut lookup.state, &stack, &policy,
-            )?;
-            let merge_view = merge.view();
-            let factors = build_body_weight_factors(
-                crate::model_weight_dense::GroupDenseInputs {
-                    policy: &policy,
-                    placed: &lookup.placed,
-                    join: &join,
-                    scales: &layer_scales,
-                    tokens: &tokens,
-                    stack: &stack,
-                    merge: merge_view,
-                    model_group,
-                },
-                &panels,
-            )?;
-            let pending = crate::model_weight_pending::build_group(&factors, merge_view, model_group)?;
-            if lin_pending_rows_live.len() != model_group || lin_pending_masks.len() != model_group {
-                return Err("G2 LIN: pending order mismatch".into());
-            }
-            let mask = next.session.take_masks(index_masks, 1)?[0];
-            if std::env::var_os("FP_MIG01_PENDING_LIN_TRACE").is_some() {
-                println!(
-                    "G2_PENDING_LIN_GEOMETRY {} {} {} {} {} {} {}",
-                    pending.matrix_rows(), pending.first(), pending.last(), pending.psi().len(),
-                    merge.outgoing_slot, mask.oracle, mask.index,
-                );
-                let emit = |name: &str, index: usize, value: flashprove_field::Ext3| {
-                    let [a, b, c] = value.0.map(flashprove_field::Fp::value);
-                    println!("G2_PENDING_LIN_VALUE {name} {index} {a} {b} {c}");
-                };
-                emit("target", 0, pending.target());
-                emit("beta", 0, pending.beta());
-                for (i, &value) in pending.psi().iter().enumerate() {
-                    emit("point", i, value);
-                }
-            }
-            lin_pending_rows_live.push(pending);
-            lin_pending_masks.push(mask);
-            println!("G2_WEIGHT_HANDOFF group={model_group} next_round={}", lookup.state.at + 1);
-            let b_columns = usize::try_from(plan.table("b-bits-0")?.len)
-                .map_err(|_| "G2 SMALLNESS: b columns overflow")?;
-            let smallness = crate::model_smallness::run_group(
-                &proof, first, &mut lookup.state, &plan, &policy, b_columns, model_group,
-            )?;
-            let digit_round = lookup.state.at;
-            let digit_forest = crate::model_smallness_forest::run(
-                &proof, first, &mut lookup.state, &smallness, &policy,
-            )?;
-            if lookup.state.at != digit_round + digit_forest.geometry.rounds() {
-                return Err("G2 DIGITS: invalid round growth".into());
-            }
-            digit_forest.trace("G2", &lookup.state);
-            let smallness_claims = crate::model_smallness_claims::run_group(
-                first, &mut lookup.state, &plan, &smallness, &digit_forest, model_group,
-            )?;
-            let reads = crate::model_smallness_reads::run(
-                &plan,
-                &smallness,
-                &smallness_claims,
-                crate::model_smallness_reads::Points {
-                    tree_key: &products.key.rho[..lookup.forest.dt as usize],
-                    tokens: &tokens,
-                    gated: &gated,
-                    bits0: &planes.rows0,
-                    bits1: &planes.rows1,
-                    pin: &planes.counts,
-                },
-            )?;
-            if std::env::var_os("FP_MIG01_FUNCTIONAL_READ_TRACE").is_some() {
-                crate::model_smallness_reads::trace_body("G2", &smallness, &smallness_claims, &reads);
-            }
-            let gated_rows = [
-                flashprove_iop::lookup_u3::U3Equation::new(gated.h1.row),
-                gated.h1.left_binding,
-                gated.h1.right_binding,
-                flashprove_iop::lookup_u3::U3Equation::new(gated.h2.row),
-                gated.h2.left_binding,
-                gated.h2.right_binding,
-            ];
-            let segment_batch = crate::model_segment_batch::run_group(
-                crate::model_segment_batch::GroupInputs {
-                    state: &lookup.state,
-                    semantics: &semantics,
-                    gated: &gated_rows,
-                    planes: [&planes.claims.leaves, &planes.claims.bits, &planes.claims.count],
-                    embedding: None,
-                    digit_forest: &digit_forest,
-                    smallness: &smallness_claims,
-                    reads: &reads,
-                    stack: &stack.pending,
-                    endpoint_a: &bindings.a,
-                    endpoint_b: &bindings.b,
-                    merge: &merge.row,
-                    outgoing_slot: merge.outgoing_slot,
-                    model_group,
-                },
-            )?;
-            let used = lookup.state.next_slot;
-            let outgoing = merge.outgoing_slot;
-            let settled_masks = crate::model_segment_batch::check_free_slot(
-                &segment_batch.row.hidden, &lookup.state.slots, used, outgoing,
-            )?;
-            let u3_len = usize::try_from(plan.total).map_err(|_| "G2 U3 length overflow")?;
-            let u3_capacity = u3_len.checked_next_power_of_two().ok_or("G2 U3 capacity overflow")?;
-            let partial_equation = crate::model_physical_req::partial_equation(
-                &segment_batch.row, &settled_masks, request_group, u3_len, u3_capacity, used as usize,
-            )?;
-            let u3 = &partial_equation.terms[0];
-            if std::env::var_os("FP_MIG01_ORDERED_SETTLEMENT_TRACE").is_some() {
-                let emit = |kind: &str, j, x: flashprove_field::Ext3| {
-                    let [a, b, c] = x.0.map(flashprove_field::Fp::value);
-                    println!("G2_BATCH_VALUE {kind} {j} {a} {b} {c}");
-                };
-                let raw = segment_batch.row.hidden.constant;
-                println!("G2_BATCH_INVENTORY {} {used}", segment_batch.next);
-                emit("chi", 0, smallness_claims.chi);
-                emit("raw", 0, raw);
-                emit("shift", 0, settled_masks.constant - raw);
-                emit("constant", 0, settled_masks.constant);
-                emit("target", 0, partial_equation.target);
-                for (j, &value) in partial_equation.on_masks.iter().enumerate() {
-                    emit("mask", j, value);
-                }
-                println!("G2_BATCH_U3_LENGTH {u3_len}");
-                for j in 0..u3_len {
-                    emit("u3", j, u3.on_columns.at(j as u64)?);
-                }
-            }
-            let physical = crate::model_physical_req::assemble_body(
-                partial_equation, &smallness_claims, &reads, &smallness.plan, &next.layout, request_group,
-            )?;
-            crate::model_physical_req::validate_body_handoff(&physical, &next.layout, request_group, used, outgoing)?;
-            crate::model_physical_req::export_body_physical(&physical, &next.layout, request_group)?;
+            let client_reply = reply_bytes.as_ref().ok_or("missing reply bytes")?;
+            let reply = full_fold.bind_reply(&proof, first, &policy, client_reply)?;
             println!(
-                "G2_PHYSICAL_HANDOFF group={request_group} terms={} claims={} masks={used} outgoing={outgoing} next_round={}",
-                physical.terms.len(), segment_batch.next, lookup.state.at + 1,
+                "FULL_SIZE_REPLY_HANDOFF next_round={} token={} vocabulary={}",
+                reply.folded.next_round, reply.token, reply.vocabulary,
             );
-            let group = next.into_feed_forward().admit_group2_equation(
-                &proof, first, &physical, lookup.state.at + 1, used, outgoing,
-            )?;
-            let bat = group.batch_group2(&proof, first)?;
-            let folded = bat.reduce_group2_fold(&proof, first)?;
-            let next = folded.read_body_cs_symbols(&proof, first, "G2")?
-                .admit_body_group(&proof, first, request_group + 1, "G2")?;
-            let group = next.session.statement().checked_group(next.group)?;
+            let head = reply.read_full_head_symbols(&proof, first)?.admit_head(&proof, first)?;
             println!(
-                "GROUP5_START_HANDOFF group={} carrying={} fresh={} rows={} next_round={}",
-                next.group, next.carrying, next.fresh_mask, group.rows.len(), next.next_round,
+                "FULL_SIZE_HEAD_HANDOFF group={} carrying={} fresh={} next_round={}",
+                head.group, head.carrying, head.fresh_mask, head.next_round,
             );
-            let request_group = next.group as usize;
-            let context = crate::attention_lookup::AttentionContext::from_live_entry(
-                request_group, next.next_round, &policy,
-            )?;
-            let link = &next.request.request.links[request_group];
-            let mask_message = link.messages.iter().position(|m| m.shape.mask_rows > 0)
-                .ok_or("A2 LOOKUP: missing mask message")?;
-            let mask_oracle = next.bindings.resolve(
-                &next.request.request, request_group, request_group, mask_message,
-            )?;
-            let mask_capacity = next.session.left(mask_oracle)? as usize;
-            let attention = crate::attention_lookup::run_group(
-                &proof, first, &policy, &scales, context, mask_capacity,
-            )?;
+            let group = head.group as usize;
+            let mask_message = head.request.request.links[group].messages.iter()
+                .position(|m| m.shape.mask_rows > 0)
+                .ok_or("HEAD LOOKUP: missing mask message")?;
+            let mask_oracle = head.bindings.resolve(&head.request.request, group, group, mask_message)?;
+            let capacity = head.session.left(mask_oracle)? as usize;
+            let public = crate::head_lookup::reconstruct(&policy, head.token, head.vocabulary)?;
+            let lookup = crate::head_lookup::reduce(&proof, first, public, head.next_round, capacity)?;
             println!(
-                "A2_LOOKUP_HANDOFF group={} slots={} equations={} next_round={}",
-                request_group,
-                attention.state.next_slot,
-                attention.state.equations.len(),
-                attention.state.at + 1,
+                "FULL_SIZE_HEAD_LOOKUP_HANDOFF next_round={} slots={} equations={}",
+                lookup.state.at + 1, lookup.state.next_slot, lookup.state.equations.len(),
             );
-            let attention = attention.reduce_leaves(&proof, first)?;
-            trace_attention_leaves(&attention)?;
-            let scores = crate::attention_scores::run(&proof, first, attention)?;
-            let values = crate::attention_values::run(&proof, first, scores)?;
-            let maxima = crate::attention_maxima::run(&proof, first, values)?;
-            let state = &maxima.values.scores.attention.lookup.state;
-            let live = next.session.statement().checked_group(next.group)?;
-            if live.in_run || next.session.left(mask_oracle)? as usize != mask_capacity {
-                return Err("A2: session mutated before REQ admission".into());
-            }
-            if maxima.values.scores.attention.lookup.context != context {
-                return Err("A2: invalid arithmetic context".into());
-            }
-            println!(
-                "A2_ARITHMETIC_HANDOFF group={} slots={} equations={} next_round={}",
-                request_group, state.next_slot, state.equations.len(), state.at + 1,
-            );
-            let reads = crate::attention_reads::run(maxima)?;
-            let small = crate::attention_smallness::run(&proof, first, &policy, reads)?;
-            let digits = small.reduce_digits(&proof, first, &policy)?;
-            let digit_bindings = digits.bind_digits()?;
-            let settlement = crate::attention_settlement::run(first, digit_bindings)?;
-            let u3 = crate::attention_u3::run(settlement)?;
-            let endpoints = crate::attention_endpoints::run(u3)?;
-            let endpoints = crate::attention_join::run(endpoints)?;
-            let (batch, physical) = crate::attention_batch::run(endpoints)?;
-            let s = &batch.endpoints.u3.settlement;
-            let at = s.bound.digits.small.reads.maxima.values.scores.attention.lookup.state.at;
-            for t in &physical.terms {
-                let array = next.layout.find(t.born, &t.array).ok_or("ATTENTION REQ: missing layout array")?;
-                t.on_rows.at(array.matrix.size_i - 1)?;
-                t.on_columns.at(array.matrix.size_c - 1)?;
-            }
-            println!(
-                "A2_PHYSICAL_HANDOFF group={} terms={} masks={} next_round={}",
-                request_group, physical.terms.len(), physical.on_masks.len(), at + 1,
-            );
-            let admitted = next.admit_a1(&proof, first, &physical)?;
-            if admitted.next_round != at + 1 {
-                return Err("A2 REQ: invalid live cursor".into());
-            }
-            let bat = admitted.batch_a1(&proof, first)?;
-            let folded = bat.reduce_a1_fold(&proof, first)?;
-            let next = folded.enter_next_body_group(&proof, first, request_group)?;
-            let group = next.session.statement().checked_group(next.group)?;
-            println!(
-                "GROUP6_START_HANDOFF group={} carrying={} fresh={} rows={} next_round={}",
-                next.group, next.carrying, next.fresh_mask, group.rows.len(), next.next_round,
-            );
-            return Err("G3 LOOKUP: replay pending".into());
+            return Err("HEAD: full-size plane binding and normalization pending".into());
         }
 
         if compare.contains_key("--reply") {
