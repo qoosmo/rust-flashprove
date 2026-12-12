@@ -1867,7 +1867,7 @@ Build the pinned C++ CLI as above, applying each of
 `scripts/a2_physical_cpp_trace.patch`, `scripts/a2_req_admission_cpp_trace.patch`,
 `scripts/a2_fold_cpp_trace.patch` and `scripts/a2_cs_cpp_trace.patch`
 to the clean pinned checkout for its respective capture. Enable
-`FP_MIG01_PHYSICAL_TRACE`, `FP_MIG01_REQ_ADMISSION_TRACE`,
+`FP_A2_PHYSICAL_TRACE`, `FP_MIG01_REQ_ADMISSION_TRACE`,
 `FP_MIG01_A2_FOLD_TRACE` or `FP_MIG01_A2_CS_TRACE` as named in each patch.
 Capture both fixture audits using the authenticated audit command above.
 For each fixture, compare the corresponding Rust and C++ logs.
