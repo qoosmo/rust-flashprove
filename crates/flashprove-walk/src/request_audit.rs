@@ -2598,7 +2598,27 @@ fn run_audit_core(
             )?;
             bindings.a.materialize_masks(&lookup.state.slots)?;
             bindings.b.materialize_masks(&lookup.state.slots)?;
-            return Err("G2 GATED: gated products replay pending".into());
+            let gated = crate::model_gated::run(
+                &proof,
+                first,
+                &mut lookup.state,
+                &plan,
+                &products.key.rho,
+                lookup.forest.dt as usize,
+                &tokens,
+                &stack,
+            )?;
+            let semantics = crate::model_semantics::run_group(
+                &plan, &policy, &layer_scales, &tokens, &lookup.state, model_group,
+            )?;
+            println!(
+                "G2_SEMANTICS_HANDOFF equations={} slots={} next_round={}",
+                semantics.all().len(), lookup.state.next_slot, lookup.state.at + 1,
+            );
+            if gated.h1.left_binding.entries.is_empty() || gated.h2.right_binding.entries.is_empty() {
+                return Err("G2 GATED: missing endpoint coefficients".into());
+            }
+            return Err("G2 MERGE: weight merge replay pending".into());
         }
 
         if compare.contains_key("--reply") {

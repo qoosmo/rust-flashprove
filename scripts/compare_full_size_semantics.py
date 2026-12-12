@@ -5,7 +5,7 @@ import argparse
 from pathlib import Path
 
 
-def instrument(root, g1=False):
+def instrument(root, group=0):
     path = root / "verifier/src/vf_layers_check.inc"
     source = path.read_text()
     if "SEMANTICS_CPP" in source:
@@ -44,18 +44,24 @@ def instrument(root, g1=False):
       F.lin(form);
     };
 """
-    if g1:
-        helper = helper.replace('if (g == 0)', 'if (g == 1)')
+    if group:
+        helper = helper.replace('if (g == 0)', f'if (g == {group})')
     path.write_text(source[:start] + helper + norms + source[gated:selectors] + one_hot + source[end:])
 
 
-def read_trace(path, side, g1=False):
+def read_trace(path, side, group=0):
     records = {}
-    active = side != "RUST" or not g1
+    active = side != "RUST" or group == 0
+    marker = {1: "G1_ROOT_TIE_HANDOFF", 2: "G2_PUBLIC_JOIN_HANDOFF"}.get(group)
     with path.open() as stream:
         for line in stream:
-            if side == "RUST" and line.startswith("G1_ROOT_TIE_HANDOFF "):
-                active = g1
+            if side == "RUST":
+                if line.startswith("G1_ROOT_TIE_HANDOFF "):
+                    active = group == 1
+                elif line.startswith("G2_PUBLIC_JOIN_HANDOFF "):
+                    active = group == 2
+                elif marker is not None and line.startswith(marker + " "):
+                    active = True
             if not active:
                 continue
             if not line.startswith(f"SEMANTICS_{side} "):
@@ -68,8 +74,8 @@ def read_trace(path, side, g1=False):
     return records
 
 
-def compare(rust, cpp, g1=False):
-    actual, expected = read_trace(rust, "RUST", g1), read_trace(cpp, "CPP")
+def compare(rust, cpp, group=0):
+    actual, expected = read_trace(rust, "RUST", group), read_trace(cpp, "CPP")
     for records in (actual, expected):
         rows = {row for row, kind, _ in records if kind == "constant"}
         if rows != set(range(439)):
@@ -88,13 +94,17 @@ if __name__ == "__main__":
     modes = parser.add_subparsers(dest="mode", required=True)
     installer = modes.add_parser("instrument")
     installer.add_argument("source", type=Path)
-    installer.add_argument("--g1", action="store_true")
+    installer_group = installer.add_mutually_exclusive_group()
+    installer_group.add_argument("--g1", action="store_const", dest="group", const=1, default=0)
+    installer_group.add_argument("--g2", action="store_const", dest="group", const=2)
     comparer = modes.add_parser("compare")
     comparer.add_argument("rust", type=Path)
     comparer.add_argument("cpp", type=Path)
-    comparer.add_argument("--g1", action="store_true")
+    comparer_group = comparer.add_mutually_exclusive_group()
+    comparer_group.add_argument("--g1", action="store_const", dest="group", const=1, default=0)
+    comparer_group.add_argument("--g2", action="store_const", dest="group", const=2)
     args = parser.parse_args()
     if args.mode == "instrument":
-        instrument(args.source, args.g1)
+        instrument(args.source, args.group)
     else:
-        compare(args.rust, args.cpp, args.g1)
+        compare(args.rust, args.cpp, args.group)
