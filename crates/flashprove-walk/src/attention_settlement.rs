@@ -338,6 +338,14 @@ pub fn run(chain: &ChainWalk, mut bound: A0DigitBindings) -> Result<A0Settlement
         reads.next_exponent,
     );
 
+    if context.name() == "A1" && std::env::var_os("FP_MIG01_DIGIT_BINDINGS_TRACE").is_some() {
+        let qa = plan.matrices.last().ok_or("A1 SETTLEMENT: missing qa")?;
+        println!(
+            "A1_BINDING_PLAN {} {} {} {}",
+            qa.columns, plan.matrices.len(), reads.rows.len(), claims.total,
+        );
+    }
+
     println!("{}_SETTLEMENT_CHI={chi:?}", context.name());
 
     let state = &mut bound

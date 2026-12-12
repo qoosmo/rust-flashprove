@@ -1,0 +1,94 @@
+--- a/verifier/src/vf_smallness_test.h
++++ b/verifier/src/vf_smallness_test.h
+@@ -126,6 +126,48 @@
+    * digits". That page's theta is f9.theta; its chi is HFork::theta. A piece (HPiece) splits zk,
+    * both calls' point, as (zp | zr | zc); `zrOf` returns (zr | zc); its row has
+    * coef[r0 + r] = eq(zr, r). */
++  void traceDigitBinding(const HFork &F, unsigned id, const Aff &a, const vector<Run2> &runs) const {
++    if (F.G_ != "A1:" || !getenv("FP_MIG01_DIGIT_BINDINGS_TRACE")) return;
++    auto value = [](const Ex &x) {
++      fprintf(stderr, " %llu %llu %llu\n", (unsigned long long)eC(x, 0),
++              (unsigned long long)eC(x, 1), (unsigned long long)eC(x, 2));
++    };
++    if (!a.e.empty()) refuse("trace-digit-binding-array");
++    fprintf(stderr, "A1_BINDING_ROW %u %zu", id, runs.size());
++    value(a.c);
++    std::map<u32, Ex> slots;
++    for (const auto &term : a.s) {
++      auto it = slots.emplace(term.first, eZ()).first;
++      it->second = it->second + term.second;
++    }
++    for (const auto &term : slots) if (!isZ(term.second)) {
++      fprintf(stderr, "A1_BINDING_SLOT %u %u", id, term.first);
++      value(term.second);
++    }
++    for (const auto &r : runs) {
++      vector<Ex> rows;
++      const char *array;
++      if (r.tree == (u32)ix.ZZ && zzBlocks() == 1 && r.row < 2) {
++        const auto &c = z[1 + r.row];
++        const auto &p = c.pc[0];
++        rows = eqTab(zrOf(c, p), p.a);
++        array = "ZZ";
++      } else if (r.tree == (u32)ix.BZ && r.row < 3) {
++        rows = r.row < 2 ? eqTab(f9.zb[r.row].data(), 5) : vector<Ex>(32, eO());
++        array = "BZ";
++      } else refuse("trace-digit-binding-layout");
++      fprintf(stderr, "A1_BINDING_TERM %u %s %llu %zu %llu\n", id, array,
++              (unsigned long long)r.first, rows.size(), (unsigned long long)r.n);
++      for (const auto &x : rows) {
++        fprintf(stderr, "A1_BINDING_R");
++        value(x);
++      }
++      for (u64 i = 0; i < r.n; ++i) {
++        fprintf(stderr, "A1_BINDING_C");
++        value(r.coef * (*r.w)[r.w0 + i]);
++      }
++    }
++  }
+   void linJoin9(HFork &F) const {
+     // At a padding key's index the claim reads nothing: right only if that key, unshifted, is 0.
+     for (int q = 0; q < 2; q++)
+@@ -179,6 +221,7 @@
+     // t2Lin() gives the join the number F.nClaim.
+     joinObj9 = F.nClaim;
+     F.section(string("smallness test, ") + FOREST_JOIN_SECTION);
++    traceDigitBinding(F, 0, a - f9.Cend, runs);
+     t2Lin(F, a - f9.Cend, runs);
+     forestJoinAdded(f9); // records the join as added; else `settle` (vf_subproof_engine.h) ends NOT CHECKED
+   }
+@@ -200,13 +243,19 @@
+     const vector<Ex> w0 = eqTab(f9.zb[0].data() + 5, f9.kT + f9.cK), w1 = eqTab(f9.zb[1].data() + 5, f9.kT + f9.cK);
+     bitFactor9 = f9.leaves.eps * f9.leavesA;
+     F.section(string("smallness test, ") + FOREST_PLANE_SECTIONS[0]);
+-    t2Lin(F, pscRow(F, f9.leaves, eO(), Aff()), {on(0, bitFactor9, w0)});
++    const auto binding1 = pscRow(F, f9.leaves, eO(), Aff());
++    traceDigitBinding(F, 1, binding1, {on(0, bitFactor9, w0)});
++    t2Lin(F, binding1, {on(0, bitFactor9, w0)});
+     F.section(string("smallness test, ") + FOREST_PLANE_SECTIONS[1]);
+-    t2Lin(F, affSlot(f9.sBit), {on(1, eZ() - eO(), w1)});
++    const auto binding2 = affSlot(f9.sBit);
++    traceDigitBinding(F, 2, binding2, {on(1, eZ() - eO(), w1)});
++    t2Lin(F, binding2, {on(1, eZ() - eO(), w1)});
+     vector<Ex> w(KB);
+     for (u64 u = 0; u < KB; u++) w[u] = eB(1ull << (u & 31));
+     F.section(string("smallness test, ") + FOREST_PLANE_SECTIONS[2]);
+-    t2Lin(F, affC(eZ() - eB((1ull << f9.v()) - f9.padding())), {on(2, eO(), w)});
++    const auto binding3 = affC(eZ() - eB((1ull << f9.v()) - f9.padding()));
++    traceDigitBinding(F, 3, binding3, {on(2, eO(), w)});
++    t2Lin(F, binding3, {on(2, eO(), w)});
+     forestPlanesAdded(f9); // likewise: the three claims above
+   }
+   Ex bitFactor9 = eZ(); // the factor of b at zb[0] in the first claim above, for `tileSelfTestF`
+--- a/verifier/src/vf_smallness_test_members.inc
++++ b/verifier/src/vf_smallness_test_members.inc
+@@ -662,6 +662,9 @@
+         }
+       }
+   }
++  if (F.G_ == "A1:" && getenv("FP_MIG01_DIGIT_BINDINGS_TRACE"))
++    fprintf(stderr, "A1_BINDING_PLAN %llu %zu %zu %u\n",
++            (unsigned long long)mats.back().k, mats.size(), (size_t)nX4Laid, F.planClaimsF);
+   F.section(sectionBefore);
+   for (auto &Fn : fun)
+     if (Fn.M < 0 || (size_t)Fn.M >= NM || (Fn.tree != 0 && Fn.tree != 2)) refuse("internal-t2f-functional-" + Fn.name);

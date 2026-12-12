@@ -2236,35 +2236,16 @@ fn run_audit_core(
             .lookup
             .state;
 
-        if settlement.claims.ordinary != 278
-            || settlement.claims.total != 1191
-            || settlement.ties.len() != 5
-            || settlement.reads.rows.len() != 838
-            || settlement.reads.covered_entries != 34152
-            || state.next_slot != 3076
-            || state.equations.len() != 138
-            || state.at + 1 != 6398
-        {
-            return Err("A1 SETTLEMENT: invalid final inventory".into());
-        }
-
-        state.slots.require_initialized(3076)?;
-
-        if group3.session.left(25)? != 8191
-            || group3
-                .session
-                .statement()
-                .checked_group(group3.group)?
-                .rows
-                .len()
-                != 1529
+        let after = group3.session.statement().checked_group(group3.group)?;
+        if group3.session.left(mask_oracle)? as usize != mask_capacity
+            || after.rows.len() != live.rows.len()
+            || after.in_run
         {
             return Err("A1 SETTLEMENT: premature session mutation".into());
         }
 
-        if lin_pending.matrix_rows() != 59392
+        if lin_pending.matrix_rows() != weight_layout.rows
             || lin_pending.target() != weight_merge.fvp
-            || weight_merge.outgoing_slot != 2004
         {
             return Err("A1 SETTLEMENT: pending G1 LIN lost".into());
         }

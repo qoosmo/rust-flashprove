@@ -546,12 +546,28 @@ impl A0Digits {
 
         let mut term_count = 0_usize;
 
-        for (binding, (name, count)) in bindings.iter().zip(expected) {
+        let trace = context.name() == "A1"
+            && std::env::var_os("FP_MIG01_DIGIT_BINDINGS_TRACE").is_some();
+        let limbs = |value: flashprove_field::Ext3| {
+            let [a, b, c] = value.0.map(flashprove_field::Fp::value);
+            format!("{a} {b} {c}")
+        };
+
+        for (i, (binding, (name, count))) in bindings.iter().zip(expected).enumerate() {
             if binding.name != name || binding.terms.len() != count {
                 return Err("A0 BIND: equation order".into());
             }
 
             let row = state.slots.materialize(&binding.affine)?;
+
+            if trace {
+                println!("A1_BINDING_ROW {i} {count} {}", limbs(binding.affine.constant));
+                for (&j, &value) in &binding.affine.slots {
+                    if value != flashprove_field::Ext3::ZERO {
+                        println!("A1_BINDING_SLOT {i} {j} {}", limbs(value));
+                    }
+                }
+            }
 
             for t in &binding.terms {
                 term_count += 1;
@@ -576,6 +592,19 @@ impl A0Digits {
                         }
                     }
                     _ => return Err("A0 BIND: unknown array".into()),
+                }
+
+                if trace {
+                    println!(
+                        "A1_BINDING_TERM {i} {} {} {} {}",
+                        t.array, t.first_column, t.rows.len(), t.columns.len(),
+                    );
+                    for &value in &t.rows {
+                        println!("A1_BINDING_R {}", limbs(value));
+                    }
+                    for &value in &t.columns {
+                        println!("A1_BINDING_C {}", limbs(t.scale * value));
+                    }
                 }
 
                 println!(
