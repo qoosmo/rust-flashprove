@@ -576,9 +576,10 @@ mod attention_namespace_tests {
     }
 
     #[test]
-    fn attention_namespace_rejects_invalid_group() {
-        for group in [2, 3, usize::MAX] {
-            assert!(Batch::attention_group(E::ONE, group).is_err());
+    fn attention_namespace_labels_later_groups() {
+        for group in [2, 3, 11] {
+            let batch = Batch::attention_group(E::ONE, group).unwrap();
+            assert_eq!(batch.diagnostic_prefix, format!("A{group}"));
         }
     }
 
