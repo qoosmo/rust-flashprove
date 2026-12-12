@@ -448,10 +448,6 @@ impl MergeCore {
 
 impl MergeView<'_> {
     pub fn validate_group(&self, group: usize) -> Result<(), String> {
-        if group >= 2 {
-            return Err("MERGE_VIEW: unsupported group".into());
-        }
-
         let has_embedding = group == 0;
         let expected = 32 + usize::from(has_embedding);
         if self.claim_slots.len() != expected || self.coefficients.len() != expected

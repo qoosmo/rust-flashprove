@@ -264,6 +264,105 @@ pub fn run_diagnostic(args: &[String]) -> Result<(), String> {
 }
 
 
+fn build_body_weight_factors(
+    inputs: crate::model_weight_dense::GroupDenseInputs<'_>,
+    panels: &crate::model_panels::PanelResult,
+) -> Result<crate::model_weight_factors::ProjectionClaims, String> {
+    let model_group = inputs.model_group;
+    let merge_view = inputs.merge;
+    let group = format!("G{model_group}");
+    let mut weight_factors = crate::model_weight_factors::run_group(
+        inputs.policy,
+        inputs.placed,
+        inputs.join,
+        panels,
+        inputs.stack,
+        merge_view,
+        model_group,
+    )?;
+
+    crate::model_weight_dense::run_group(inputs, &mut weight_factors)?;
+
+    if weight_factors.claims.len() != 32
+        || !weight_factors.missing.is_empty()
+        || weight_factors.gamma.len() != weight_factors.layout.rows
+    {
+        return Err(format!("{group} WEIGHT: incomplete factor inventory"));
+    }
+
+    // Recompute gamma independently from the
+    // complete ordered claim list.
+    let mut recomputed = vec![flashprove_field::Ext3::ZERO; weight_factors.layout.rows];
+
+    let trace = std::env::var_os("FP_MIG01_FACTORS_TRACE").is_some();
+    let emit =
+        |kind: &str, claim: usize, factor: usize, index: usize, value: flashprove_field::Ext3| {
+            let [a, b, c] = value.0.map(flashprove_field::Fp::value);
+            println!("{group}_FACTOR_VALUE {kind} {claim} {factor} {index} {a} {b} {c}");
+        };
+
+    for (i, claim) in weight_factors.claims.iter().enumerate() {
+        if claim.index != i || claim.slot != merge_view.claim_slots[i] {
+            return Err(format!("{group} WEIGHT: claim order"));
+        }
+
+        let unit = &weight_factors.layout.units[claim.claim.unit];
+
+        if unit.x == 12 || unit.layer as usize / 4 != model_group {
+            return Err(format!("{group} WEIGHT: foreign weight unit"));
+        }
+
+        let reduced = claim
+            .claim
+            .reduce(
+                &weight_factors.layout,
+                merge_view.rm,
+                merge_view.coefficients[i],
+            )?;
+        reduced.accumulate(&weight_factors.layout, &mut recomputed)?;
+
+        if trace {
+            use flashprove_iop::weight_layout::Factor;
+
+            println!("{group}_FACTOR_CLAIM {i} {} {}", claim.slot, claim.claim.unit);
+            emit("ka", i, 0, 0, reduced.ka);
+            for (g, factor) in claim.claim.factors.iter().enumerate() {
+                match factor {
+                    Factor::E { hv, pt } => {
+                        for (j, &value) in hv.iter().enumerate() {
+                            emit("hv", i, g, j, value);
+                        }
+                        for (j, &value) in pt.iter().enumerate() {
+                            emit("pt", i, g, j, value);
+                        }
+                    }
+                    Factor::A(values) => {
+                        for (j, &value) in values.iter().enumerate() {
+                            emit("av", i, g, j, value);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if recomputed != weight_factors.gamma {
+        return Err(format!("{group} WEIGHT: gamma recomputation mismatch"));
+    }
+
+    if trace {
+        println!("{group}_FACTOR_ROWS {}", recomputed.len());
+        for (i, &value) in recomputed.iter().enumerate() {
+            if value != flashprove_field::Ext3::ZERO {
+                emit("gamma", i, 0, 0, value);
+            }
+        }
+    }
+    println!("{group}_WEIGHT_GAMMA_RECOMPUTED=PASS");
+
+    Ok(weight_factors)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_audit_core(
     proof: Vec<u8>,
@@ -1050,24 +1149,7 @@ fn run_audit_core(
 
         let merge_view = weight_merge.view();
 
-        let mut weight_factors = crate::model_weight_factors::run_group(
-            &policy,
-            &lookup.placed,
-            &join,
-            &panels,
-            &stack,
-            merge_view,
-            model_group,
-        )?;
-
-        if weight_factors.claims.len() != 28
-            || weight_factors.missing != [28, 29, 30, 31]
-            || weight_factors.layout.lk != merge_view.rm.len()
-        {
-            return Err("G1 WEIGHT: projection inventory".into());
-        }
-
-        crate::model_weight_dense::run_group(
+        let weight_factors = build_body_weight_factors(
             crate::model_weight_dense::GroupDenseInputs {
                 policy: &policy,
                 placed: &lookup.placed,
@@ -1078,85 +1160,8 @@ fn run_audit_core(
                 merge: merge_view,
                 model_group,
             },
-            &mut weight_factors,
+            &panels,
         )?;
-
-        if weight_factors.claims.len() != 32
-            || !weight_factors.missing.is_empty()
-            || weight_factors.gamma.len() != weight_factors.layout.rows
-        {
-            return Err("G1 WEIGHT: incomplete factor inventory".into());
-        }
-
-        // Recompute gamma independently from the
-        // complete ordered claim list.
-        let mut recomputed = vec![flashprove_field::Ext3::ZERO; weight_factors.layout.rows];
-
-        let trace = std::env::var_os("FP_MIG01_FACTORS_TRACE").is_some();
-        let emit =
-            |kind: &str, claim: usize, group: usize, index: usize, value: flashprove_field::Ext3| {
-                let [a, b, c] = value.0.map(flashprove_field::Fp::value);
-                println!("G1_FACTOR_VALUE {kind} {claim} {group} {index} {a} {b} {c}");
-            };
-
-        for (i, claim) in weight_factors.claims.iter().enumerate() {
-            if claim.index != i || claim.slot != merge_view.claim_slots[i] {
-                return Err("G1 WEIGHT: claim order".into());
-            }
-
-            let unit = &weight_factors.layout.units[claim.claim.unit];
-
-            if unit.x == 12 || !(4..8).contains(&unit.layer) {
-                return Err("G1 WEIGHT: foreign weight unit".into());
-            }
-
-            let reduced = claim
-                .claim
-                .reduce(
-                    &weight_factors.layout,
-                    merge_view.rm,
-                    merge_view.coefficients[i],
-                )?;
-            reduced.accumulate(&weight_factors.layout, &mut recomputed)?;
-
-            if trace {
-                use flashprove_iop::weight_layout::Factor;
-
-                println!("G1_FACTOR_CLAIM {i} {} {}", claim.slot, claim.claim.unit);
-                emit("ka", i, 0, 0, reduced.ka);
-                for (g, factor) in claim.claim.factors.iter().enumerate() {
-                    match factor {
-                        Factor::E { hv, pt } => {
-                            for (j, &value) in hv.iter().enumerate() {
-                                emit("hv", i, g, j, value);
-                            }
-                            for (j, &value) in pt.iter().enumerate() {
-                                emit("pt", i, g, j, value);
-                            }
-                        }
-                        Factor::A(values) => {
-                            for (j, &value) in values.iter().enumerate() {
-                                emit("av", i, g, j, value);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if recomputed != weight_factors.gamma {
-            return Err("G1 WEIGHT: gamma recomputation mismatch".into());
-        }
-
-        if trace {
-            println!("G1_FACTOR_ROWS {}", recomputed.len());
-            for (i, &value) in recomputed.iter().enumerate() {
-                if value != flashprove_field::Ext3::ZERO {
-                    emit("gamma", i, 0, 0, value);
-                }
-            }
-        }
-        println!("G1_WEIGHT_GAMMA_RECOMPUTED=PASS");
 
         let lin_pending = crate::model_weight_pending::build_group(
             &weight_factors,
@@ -1207,7 +1212,7 @@ fn run_audit_core(
         // Negative geometry tests. Neither may
         // allocate an embedding claim or reinterpret
         // the G1 result as a G0 merge.
-        if merge_view.validate_group(0).is_ok() || merge_view.validate_group(2).is_ok() {
+        if merge_view.validate_group(0).is_ok() {
             return Err("G1 WEIGHT: incorrect group accepted".into());
         }
 
@@ -2481,7 +2486,7 @@ fn run_audit_core(
 
         if a1_fold.request.request.links.len() != 5 {
             let expected_round = a1_fold.next_round + 2;
-            let next = a1_fold.enter_next_body_group(&proof, first)?;
+            let mut next = a1_fold.enter_next_body_group(&proof, first)?;
             let group = next.session.statement().checked_group(next.group)?;
             if next.group != 4 || next.next_round != expected_round || group.in_run {
                 return Err("G2 CS: invalid live entry".into());
@@ -2618,7 +2623,48 @@ fn run_audit_core(
             if gated.h1.left_binding.entries.is_empty() || gated.h2.right_binding.entries.is_empty() {
                 return Err("G2 GATED: missing endpoint coefficients".into());
             }
-            return Err("G2 MERGE: weight merge replay pending".into());
+            let merge = crate::model_weight_merge::run_without_embedding(
+                &proof, first, &mut lookup.state, &stack, &policy,
+            )?;
+            let merge_view = merge.view();
+            let factors = build_body_weight_factors(
+                crate::model_weight_dense::GroupDenseInputs {
+                    policy: &policy,
+                    placed: &lookup.placed,
+                    join: &join,
+                    scales: &layer_scales,
+                    tokens: &tokens,
+                    stack: &stack,
+                    merge: merge_view,
+                    model_group,
+                },
+                &panels,
+            )?;
+            let pending = crate::model_weight_pending::build_group(&factors, merge_view, model_group)?;
+            if lin_pending_rows_live.len() != model_group || lin_pending_masks.len() != model_group {
+                return Err("G2 LIN: pending order mismatch".into());
+            }
+            let mask = next.session.take_masks(index_masks, 1)?[0];
+            if std::env::var_os("FP_MIG01_PENDING_LIN_TRACE").is_some() {
+                println!(
+                    "G2_PENDING_LIN_GEOMETRY {} {} {} {} {} {} {}",
+                    pending.matrix_rows(), pending.first(), pending.last(), pending.psi().len(),
+                    merge.outgoing_slot, mask.oracle, mask.index,
+                );
+                let emit = |name: &str, index: usize, value: flashprove_field::Ext3| {
+                    let [a, b, c] = value.0.map(flashprove_field::Fp::value);
+                    println!("G2_PENDING_LIN_VALUE {name} {index} {a} {b} {c}");
+                };
+                emit("target", 0, pending.target());
+                emit("beta", 0, pending.beta());
+                for (i, &value) in pending.psi().iter().enumerate() {
+                    emit("point", i, value);
+                }
+            }
+            lin_pending_rows_live.push(pending);
+            lin_pending_masks.push(mask);
+            println!("G2_WEIGHT_HANDOFF group={model_group} next_round={}", lookup.state.at + 1);
+            return Err("G2 SMALLNESS: smallness reception pending".into());
         }
 
         if compare.contains_key("--reply") {

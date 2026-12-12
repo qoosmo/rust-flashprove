@@ -170,7 +170,7 @@ pub fn build_group(
             .get(c.claim.unit)
             .ok_or("WEIGHT_PENDING: unit bounds")?;
 
-        if model_group == 1 && (unit.x == 12 || !(4..8).contains(&unit.layer)) {
+        if model_group != 0 && (unit.x == 12 || unit.layer as usize / 4 != model_group) {
             return Err("WEIGHT_PENDING: foreign model unit".into());
         }
 

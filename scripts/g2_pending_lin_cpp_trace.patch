@@ -1,0 +1,43 @@
+--- a/verifier/src/vf_segments.inc
++++ b/verifier/src/vf_segments.inc
+@@ -272,9 +272,29 @@
+   return o;
+ };
+ // One sub-proof's pending claim (vf_weights_pending_claim.h), masked by the index-mask message's next free entry.
+-auto pendingRowH = [&](blk::VerifierContext &V, blk::OracleId indexMasks, const WsForkOut &o, size_t claims, const blk::LinShape &S) {
++auto pendingRowH = [&](blk::VerifierContext &V, blk::OracleId indexMasks, const WsForkOut &o, size_t claims, const blk::LinShape &S, bool trace) {
+   WsPending p = wsPending(wsLay, o, claims, S);
+-  return blk::member_pending_row(std::move(p.g), std::move(p.psi), V.st.masks(indexMasks).take(), p.beta, p.target);
++  auto mask = V.st.masks(indexMasks).take();
++  if (trace) {
++    u64 first = wsLay.m0, last = 0;
++    for (const auto &claim : o.rec) {
++      const auto &unit = wsLay.U[claim.ui];
++      first = std::min<u64>(first, unit.off);
++      last = std::max<u64>(last, unit.off + unit.rows);
++    }
++    fprintf(stderr, "G2_PENDING_LIN_GEOMETRY %zu %llu %llu %zu %u %u %u\n",
++            (size_t)S.matrix_rows, (unsigned long long)first, (unsigned long long)last,
++            p.psi.size(), o.sFv, mask.oracle(), mask.index());
++    auto emit = [](const char *name, size_t i, const blk::E &x) {
++      fprintf(stderr, "G2_PENDING_LIN_VALUE %s %zu %llu %llu %llu\n",
++              name, i, (unsigned long long)x.c[0].v,
++              (unsigned long long)x.c[1].v, (unsigned long long)x.c[2].v);
++    };
++    emit("target", 0, p.target);
++    emit("beta", 0, p.beta);
++    for (size_t i = 0; i < p.psi.size(); ++i) emit("point", i, p.psi[i]);
++  }
++  return blk::member_pending_row(std::move(p.g), std::move(p.psi), std::move(mask), p.beta, p.target);
+ };
+ /* Checks a proof's segments in turn, for `blk::check_proof` (blocks/frame/check.h). A sub-proof's
+  * function ends the process on a fault (`refuse`). Returns false if the frame's `first` or `finish`
+@@ -324,7 +344,7 @@
+     if (!C.handed || !C.done) refuse("plan-link"); // the function did not close its segment
+     if (X.fv)
+       out.pending.push_back(pendingRowH(V, out.index_masks, forkOut[X.kind == 2 ? NGr : X.g], X.kind == 2 ? PH2.NCL : hidPlans2[X.g].NCL,
+-                                        V.ch.get(x.lin.shape)));
++                                        V.ch.get(x.lin.shape), X.kind == 0 && X.g == 2 && getenv("FP_MIG01_PENDING_LIN_TRACE")));
+     const double sAll = now() - t0;
+     if (!quiet)
+       printf("%s   its equation: %zu terms of rank one, %zu written-out weights in all; %zu virtual rows had no product form and were cut row by row\n"
