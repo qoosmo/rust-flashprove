@@ -6434,9 +6434,11 @@ impl A1Bat {
 
         let first = self.next_round;
 
-        if k != 7 || h != 0 || first != 6399 {
-            return Err("A1 FOLD: unexpected reference geometry".into());
+        if k == 0 || h != 0 || first == 0 {
+            return Err("A1 FOLD: unsupported BAT geometry".into());
         }
+        fold::fold_shape_check(self.session.statement(), &self.fold_shape)?;
+        fold::fold_row_check(self.session.statement(), &self.fold_shape, &self.row)?;
 
         // The FOLD mask was committed during initial SEND.
         // Consequently this round contains only sigma.
@@ -6462,6 +6464,21 @@ impl A1Bat {
             "A1_FOLD_START round={} k={} h={} sigma={:?} epsilon={:?} target={:?}",
             first, k, h, sigma, eps, direct
         );
+
+        println!("A1_FOLD_BAT_TARGET={:?}", self.row.target,);
+
+        let trace = std::env::var_os("FP_MIG01_A1_FOLD_TRACE").is_some();
+        let emit = |kind: &str, row, index, value: E| {
+            let [a, b, c] = value.0.map(|limb| limb.value());
+            println!("A1_FOLD_TRACE_VALUE {kind} {row} {index} {a} {b} {c}");
+        };
+        if trace {
+            println!("A1_FOLD_TRACE_START {first} {k} {h}");
+            emit("sigma", 0, 0, sigma);
+            emit("epsilon", 0, 0, eps);
+            emit("bat", 0, 0, self.row.target);
+            emit("initial", 0, 0, direct);
+        }
 
         let mut gamma = Vec::with_capacity(k as usize);
 
@@ -6503,12 +6520,19 @@ impl A1Bat {
                 return Err("A1 FOLD: recurrence mismatch".into());
             }
 
-            gamma.push(g);
-
             println!(
-                "A1_FOLD_POLYNOMIAL index={} c0={:?} c1={:?} c2={:?} gamma={:?}",
-                j, c0, c1, c2, g,
+                "A1_FOLD_POLYNOMIAL index={} round={} c0={:?} c1={:?} c2={:?} gamma={:?}",
+                j, r, c0, c1, c2, g,
             );
+
+            if trace {
+                emit("c0", j, 0, c0);
+                emit("c1", j, 0, c1);
+                emit("c2", j, 0, c2);
+                emit("gamma", j, 0, g);
+                emit("target", j, 0, direct);
+            }
+            gamma.push(g);
 
             println!(
                 "A1_FOLD_ROUND index={} round={} rows_before={} rows_after={} target={:?}",
@@ -6522,22 +6546,20 @@ impl A1Bat {
 
         let next = first + k as usize + 1;
 
-        if next != 6407 {
-            return Err("A1 FOLD: wrong REPLY boundary".into());
-        }
-
-        // FOLD ends at the additional A1 REPLY.
-        // Inspect its boundary only.
-        // Do not consume or accept its contents here.
+        // Validate that reduction ends precisely
+        // at the next SEND/CS commitment boundary.
         let next_record = chain
             .rounds
             .get(next - 1)
             .ok_or("A1 FOLD: missing next boundary")?;
 
-        if next_record.round != next as u64
-            || next_record.name != "REPLY"
-            || next_record.message_bytes != 24
-        {
+        let reply = self.request.request.links.len() == 5;
+        let boundary_ok = if reply {
+            next_record.name == "REPLY" && next_record.message_bytes == 24
+        } else {
+            next_record.name == "SEND seed" && next_record.kind == RoundKind::Seed
+        };
+        if next_record.round != next as u64 || !boundary_ok {
             return Err(format!(
                 "A1 FOLD: unexpected next round {} {:?}",
                 next_record.round, next_record.name
@@ -6560,9 +6582,11 @@ impl A1Bat {
 
         let kept_before = self.row.kept.clone();
 
-        if kept_before.len() != 1 || kept_before[0].oracle != 24 || self.fresh_mask != 26 {
-            return Err("A1 FOLD: unexpected oracle identity".into());
-        }
+        let kept_rows: u64 = self.fold_shape.layout.members.iter()
+            .zip(&self.fold_shape.layout.kept)
+            .filter(|&(_, &kept)| kept)
+            .map(|(&id, _)| st.oracle(id).shape.main_rows)
+            .sum();
         let main_before = self.row.c.clone();
 
         let single = fold::fold_output(
@@ -6636,7 +6660,7 @@ impl A1Bat {
         // deterministic boundary positions.
         let kept_factor = gamma.iter().fold(eps, |x, &g| x * (E::ONE - g));
 
-        if single.kept.len() != kept_before.len() || single.kept.len() != 1 {
+        if single.kept.len() != kept_before.len() {
             return Err("A1 FOLD: kept oracle inventory".into());
         }
 
@@ -6744,7 +6768,7 @@ impl A1Bat {
 
         println!("A1_FOLD_MUTATION_PROPAGATED=PASS");
 
-        if single.kept_rows != 1 || col != 15 {
+        if single.kept_rows != kept_rows {
             return Err("A1 FOLD: output inventory".into());
         }
 
@@ -6766,15 +6790,44 @@ impl A1Bat {
             next,
         );
 
+        if trace {
+            println!(
+                "A1_FOLD_TRACE_CARRY {next} {} {} {} {}",
+                single.fresh, single.masks, single.kept.len(), single.kept_rows,
+            );
+            emit("final", 0, 0, single.target);
+            for (row, values) in single.d.iter().enumerate() {
+                for (j, &value) in values.iter().enumerate() {
+                    emit("mask", row, j, value);
+                }
+            }
+            let form = |id: usize, c: &flashprove_iop::tensor::Form, vars: u32| {
+                println!("A1_FOLD_TRACE_FORM {id} {vars}");
+                let len = 1_u64 << vars;
+                for j in [0, 1, len / 2, len - 1] {
+                    emit("coefficient", id, j as usize, c.at(j));
+                }
+                for j in 0..2 {
+                    let point: Vec<_> = (0..vars).map(|v| {
+                        E::from_base(Fp::from_canonical((j + 1) * u64::from(v + 2) + 3).unwrap())
+                    }).collect();
+                    emit("mle", id, j as usize, c.mle(&point, vars));
+                }
+            };
+            form(0, &single.c, self.fold_shape.layout.log_ell);
+            for kept in &single.kept {
+                let vars = st.table_bits(kept.oracle, flashprove_iop::relation::Part::Main);
+                form(kept.oracle as usize, &kept.c, vars);
+            }
+        }
+
         println!("A1_FOLD_SCALAR_RECURRENCE=PASS");
         println!("A1_FOLD_COEFFICIENT_CHECKS=PASS");
         println!("A1_FOLD_NATIVE=PASS");
-        println!(
-            "A1_REPLY_BOUNDARY round={} bytes={}",
-            next_record.round, next_record.message_bytes,
-        );
-
-        println!("A1_REPLY=PENDING");
+        if reply {
+            println!("A1_REPLY_BOUNDARY round={} bytes={}", next_record.round, next_record.message_bytes);
+            println!("A1_REPLY=PENDING");
+        }
         println!("A1_CS_DISCHARGE=PENDING");
 
         Ok(A1Fold {

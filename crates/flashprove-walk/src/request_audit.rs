@@ -2453,22 +2453,18 @@ fn run_audit_core(
 
         println!("A1_LIVE_BAT_NATIVE=PASS");
 
+        let fold_round = a1_bat.next_round;
+        let fold_k = a1_bat.fold_shape.layout.k as usize;
         let a1_fold = a1_bat.reduce_a1_fold(&proof, first)?;
 
-        if a1_fold.next_round != 6407
-            || a1_fold.single.fresh != 26
-            || a1_fold.single.gamma.len() != 7
-            || a1_fold.single.d.len() != 2
-            || a1_fold.single.kept.len() != 1
-            || a1_fold.single.kept_rows != 1
+        if a1_fold.next_round != fold_round + fold_k + 1
+            || a1_fold.single.fresh != fresh_mask
+            || a1_fold.single.gamma.len() != fold_k
         {
-            return Err("A1 FOLD: invalid REPLY handoff".into());
+            return Err("A1 FOLD: invalid handoff".into());
         }
 
-        if lin_pending.matrix_rows() != 59392
-            || lin_pending.target() != weight_merge.fvp
-            || weight_merge.outgoing_slot != 2004
-        {
+        if lin_pending.matrix_rows() != weight_layout.rows || lin_pending.target() != weight_merge.fvp {
             return Err("A1 FOLD: pending G1 LIN obligation lost".into());
         }
 
@@ -2482,6 +2478,10 @@ fn run_audit_core(
         );
 
         println!("A1_LIVE_FOLD_NATIVE=PASS");
+
+        if a1_fold.request.request.links.len() != 5 {
+            return Err("A1 CS: next layer group admission pending".into());
+        }
 
         if compare.contains_key("--reply") {
             let client_reply = reply_bytes.clone().ok_or_else(|| "missing reply bytes".to_string())?;
