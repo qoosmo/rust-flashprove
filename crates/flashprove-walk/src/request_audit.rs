@@ -2123,11 +2123,7 @@ fn run_audit_core(
 
         let values = crate::attention_values::run(&proof, first, scores)?;
 
-        if values.scores.attention.lookup.context != context
-            || values.scores.attention.lookup.state.next_slot != 1686
-            || values.scores.attention.lookup.state.equations.len() != 72
-            || values.scores.attention.lookup.state.at + 1 != 5709
-        {
+        if values.scores.attention.lookup.context != context {
             return Err("A1 VALUES: invalid handoff".into());
         }
 

@@ -1,0 +1,34 @@
+--- a/verifier/src/vf_attention_check.h
++++ b/verifier/src/vf_attention_check.h
+@@ -476,6 +476,20 @@
+     };
+     Degree3SumcheckState scE = sc3In(F, tr, slot, nvE(), NP, affSlot(sZO));
+     sc3Row(F, scE, timesW(pwW, eqPts(zgW, scE.r.data(), lgk) * eqPts(ziW, scE.r.data() + lgk, lt)), "e");
++    auto traceA1Value = [&](int e, u32 start, const Degree3SumcheckState &sc) {
++      if (G_ != "A1:" || !getenv("FP_MIG01_A1_VALUES_TRACE")) return;
++      auto emit = [&](const char *kind, size_t j, const Ex &x) {
++        fprintf(stderr, "A1_VALUES_VALUE %s %d %zu %llu %llu %llu\n", kind, e, j,
++                (unsigned long long)eC(x, 0), (unsigned long long)eC(x, 1), (unsigned long long)eC(x, 2));
++      };
++      fprintf(stderr, "A1_VALUES_CURSOR %d %u %u %u %zu %zu\n", e, start, sc.sEnd,
++              slot, tr.one.queries() + 1, sc.nb);
++      emit("constant", 0, sc.rowU.c);
++      for (const auto &term : sc.rowU.s) emit("slot", term.first, term.second);
++      for (size_t j = 0; j < sc.r.size(); ++j) emit("point", j, sc.r[j]);
++      for (size_t j = 0; j < 2 * sc.nb; ++j) emit("endpoint", j, F.shown(sc.sEnd + j));
++    };
++    traceA1Value(0, sZO, scE);
+     // Step 6. Sumchecks of e (v + gam): vpm over region M, vpd over D.
+     const vector<Ex> gamP = trBatch(tr, 2); // two rows, numerator and denominator, under 1 and gam = gamP[1]
+     const Ex *zihi = ziW, *zilo = ziW + lnT;
+@@ -495,8 +509,10 @@
+         }
+       sc3Row(F, vpm, timesW(pwW, f * eqPts(zgW, r, lgk)), "VPM");
+     }
++    traceA1Value(1, sCl, vpm);
+     Degree3SumcheckState vpd = sc3In(F, tr, slot, nvVD(), NP, affSlot(sCl + 1));
+     sc3Row(F, vpd, timesW(pwW, eqPts(zgW, vpd.r.data(), lgk) * eqPts(zihi, vpd.r.data() + lgk, lnT)), "VPD");
++    traceA1Value(2, sCl + 1, vpd);
+     // Step 7. Claim 7: the maximum is attained, m(i) = s(i, ix(i)). Claim 8: ix's bits are bits.
+     // One message of the verifier has claim 7's point (tg | ti) and claim 8's: tk and (tbg | tbi).
+     const vector<Ex> points = trPoint(tr, RoundName::ZERO, (size_t)(2 * lgk + 2 * lt + 4));

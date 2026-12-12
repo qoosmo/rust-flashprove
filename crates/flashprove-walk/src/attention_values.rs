@@ -323,6 +323,40 @@ fn run_sc3(
         row.constant,
     );
 
+    if context.name() == "A1" && std::env::var_os("FP_MIG01_A1_VALUES_TRACE").is_some() {
+        let pass = match name {
+            "E" => 0,
+            "VPM" => 1,
+            "VPD" => 2,
+            _ => return Err("A1 VALUES: unknown trace pass".into()),
+        };
+        let emit = |kind: &str, j: usize, value: E| {
+            let [a, b, c] = value.0.map(flashprove_field::Fp::value);
+            println!("A1_VALUES_VALUE {kind} {pass} {j} {a} {b} {c}");
+        };
+        println!(
+            "A1_VALUES_CURSOR {pass} {start} {} {} {} {}",
+            sc.end_first,
+            sc.next_slot,
+            state.at + 1,
+            sc.pairs
+        );
+        emit("constant", 0, sc.row.constant);
+        for (&j, &value) in &sc.row.slots {
+            emit("slot", j as usize, value);
+        }
+        for (j, &value) in sc.point.iter().enumerate() {
+            emit("point", j, value);
+        }
+        for j in sc.end_first..sc.next_slot {
+            emit(
+                "endpoint",
+                (j - sc.end_first) as usize,
+                state.slots.shown(j)?,
+            );
+        }
+    }
+
     Ok(sc)
 }
 
@@ -391,6 +425,7 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut scores: A0Scores) -> Result<A0Va
 
     let initial_at = state.at;
     let initial_equations = state.equations.len();
+    let initial_slots = state.next_slot as usize;
 
     // Step 5: five WL claims, lt IX claims,
     // two WH claims, followed by SC3 epsilon.
@@ -495,7 +530,13 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut scores: A0Scores) -> Result<A0Va
     // The following round belongs to the
     // maximum-attainment / index-bit protocol.
     let expected_rounds = output.point.len() + vpm.point.len() + vpd.point.len() + 10;
+    let expected_slots = initial_slots
+        + 5 + lt + 2 + 2
+        + flashprove_iop::attention_sc::sc3_slots(lgk + lt, np)?
+        + flashprove_iop::attention_sc::sc3_slots(lgk + 2 * lnt - 1 + lb, np)?
+        + flashprove_iop::attention_sc::sc3_slots(lgk + lnt + lb, np)?;
     if state.at != initial_at + expected_rounds
+        || state.next_slot as usize != expected_slots
         || state.equations.len() != initial_equations
     {
         return Err(format!(
