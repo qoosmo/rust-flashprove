@@ -418,13 +418,15 @@ impl A0Smallness {
 
         let state = &mut self.reads.maxima.values.scores.attention.lookup.state;
 
+        let first_round = state.at;
         let first_slot = state.next_slot;
         let first_equation = state.equations.len();
 
         let forest =
             crate::model_smallness_forest::run(proof, chain, state, &self.smallness, policy)?;
 
-        if forest.first_slot != first_slot
+        if state.at != first_round + forest.geometry.rounds()
+            || forest.first_slot != first_slot
             || forest.first_equation != first_equation
             || state.next_slot as usize != first_slot as usize + forest.geometry.slots()
             || state.equations.len() != first_equation + forest.geometry.equations()

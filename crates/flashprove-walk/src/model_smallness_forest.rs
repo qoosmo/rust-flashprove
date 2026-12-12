@@ -145,6 +145,44 @@ pub struct DigitForest {
     pub bit_coefficient: E,
 }
 
+impl DigitForest {
+    pub(crate) fn trace(&self, group: &str, state: &LookupState) {
+        let geometry = self.geometry;
+        if std::env::var_os("FP_MIG01_DIGIT_FOREST_TRACE").is_some() {
+            println!(
+                "{group}_DIGIT_TRACE_GEOMETRY 2 {} {} {} {} {} {} {} {} {} {}",
+                geometry.dt, geometry.rk, geometry.nt, geometry.v, geometry.d,
+                geometry.padding_per_call, geometry.padding_per_call, self.first_slot,
+                state.next_slot, geometry.equations(),
+            );
+            let emit = |kind: &str, row, index, value: flashprove_field::Ext3| {
+                let [a, b, c] = value.0.map(flashprove_field::Fp::value);
+                println!("{group}_DIGIT_TRACE_VALUE {kind} {row} {index} {a} {b} {c}");
+            };
+            emit("theta", 0, 0, self.theta);
+            emit("alpha", 0, 0, self.alpha);
+            emit("padding", 0, 0, padding_factor(&geometry, self.theta, self.alpha));
+            emit("leaves_a", 0, 0, self.leaves_a);
+            for (row, point) in [
+                &self.key.rho,
+                &self.table_point,
+                &self.leaves.pending_leaf.point,
+                &self.leaves.bit_point,
+            ].into_iter().enumerate() {
+                for (index, &value) in point.iter().enumerate() {
+                    emit("point", row, index as u64, value);
+                }
+            }
+            for (row, form) in state.equations[self.first_equation..].iter().enumerate() {
+                emit("constant", row, 0, form.constant);
+                for (&slot, &value) in &form.slots {
+                    emit("slot", row, slot.into(), value);
+                }
+            }
+        }
+    }
+}
+
 fn policy_lid(policy: &[u8]) -> Result<usize, String> {
     let s = std::str::from_utf8(policy).map_err(|_| "DIGIT_FOREST: policy encoding")?;
 

@@ -1302,38 +1302,7 @@ fn run_audit_core(
             digit_forest.alpha,
         );
 
-        if std::env::var_os("FP_MIG01_DIGIT_FOREST_TRACE").is_some() {
-            println!(
-                "G1_DIGIT_TRACE_GEOMETRY 2 {} {} {} {} {} {} {} {} {} {}",
-                geometry.dt, geometry.rk, geometry.nt, geometry.v, geometry.d,
-                geometry.padding_per_call, geometry.padding_per_call, digit_first_slot,
-                lookup.state.next_slot, geometry.equations(),
-            );
-            let emit = |kind: &str, row, index, value: flashprove_field::Ext3| {
-                let [a, b, c] = value.0.map(flashprove_field::Fp::value);
-                println!("G1_DIGIT_TRACE_VALUE {kind} {row} {index} {a} {b} {c}");
-            };
-            emit("theta", 0, 0, digit_forest.theta);
-            emit("alpha", 0, 0, digit_forest.alpha);
-            emit("padding", 0, 0, digit_padding);
-            emit("leaves_a", 0, 0, digit_forest.leaves_a);
-            for (row, point) in [
-                &digit_forest.key.rho,
-                &digit_forest.table_point,
-                &digit_forest.leaves.pending_leaf.point,
-                &digit_forest.leaves.bit_point,
-            ].into_iter().enumerate() {
-                for (index, &value) in point.iter().enumerate() {
-                    emit("point", row, index as u64, value);
-                }
-            }
-            for (row, form) in lookup.state.equations[digit_first_equation..].iter().enumerate() {
-                emit("constant", row, 0, form.constant);
-                for (&slot, &value) in &form.slots {
-                    emit("slot", row, slot.into(), value);
-                }
-            }
-        }
+        digit_forest.trace("G1", &lookup.state);
 
         println!(
     "G1_DIGIT_FOREST_GEOMETRY dt={} rk={} nt={} v={} d={} real_per_call={} padding_per_call={}",
@@ -2225,14 +2194,11 @@ fn run_audit_core(
             .lookup
             .state;
 
-        if state.next_slot != 3076
-            || state.equations.len() != 138
-            || state.at + 1 != 6397
-            || digits.forest.geometry.equations() != 66
-            || digits.forest.geometry.slots() != 1147
-        {
-            return Err("A1 DIGITS: invalid forest handoff".into());
+        let bz = group3.layout.find(group, "BZ").ok_or("A1 DIGITS: missing BZ")?;
+        if bz.matrix.size_i != 32 || bz.matrix.size_c != 1 << digits.forest.geometry.d {
+            return Err("A1 DIGITS: BZ geometry".into());
         }
+        digits.forest.trace(context.name(), state);
 
         println!(
             "A1_DIGIT_STATE key_bits={} leaf_bits={} slots={} equations={} next_round={}",
