@@ -1998,32 +1998,101 @@ fn run_audit_core(
     attention.table.rho.len(),
 );
 
+        let leaf_start = attention.state.at;
+        let first_leaf_slot = attention.state.next_slot as usize;
+        let first_leaf_row = attention.state.equations.len();
+        let calls = attention.public.calls.len();
         let attention = attention.reduce_leaves(&proof, first)?;
 
         if attention.lookup.context != context
-            || attention.lookup.state.next_slot != 1427
-            || attention.lookup.state.equations.len() != 72
-            || attention.lookup.state.at + 1 != 5650
-            || attention.call_points.len() != 4
+            || attention.lookup.state.next_slot as usize != first_leaf_slot + 4 * d + 20
+            || attention.lookup.state.equations.len() != first_leaf_row + 1
+            || attention.lookup.state.at != leaf_start + 2 * (d + 5) + 5
+            || attention.call_points.len() != calls
         {
             return Err("A1 LEAVES: final handoff mismatch".into());
         }
 
-        // No REQ has been admitted yet.
-        if group3.session.left(25)? != 8191
-            || group3
-                .session
-                .statement()
-                .checked_group(group3.group)?
-                .rows
-                .len()
-                != 1529
+        let after = group3.session.statement().checked_group(group3.group)?;
+        if group3.session.left(mask_oracle)? as usize != mask_capacity
+            || after.rows.len() != live.rows.len()
+            || after.in_run
         {
             return Err("A1 LOOKUP: live session modified prematurely".into());
         }
 
-        if lin_pending.matrix_rows() != 59392 || lin_pending.target() != weight_merge.fvp {
+        if lin_pending.matrix_rows() != weight_layout.rows || lin_pending.target() != weight_merge.fvp {
             return Err("A1 LOOKUP: G1 LIN obligation lost".into());
+        }
+
+        if std::env::var_os("FP_MIG01_A1_LEAF_TRACE").is_some() {
+            let emit = |kind: &str, row, j, value: flashprove_field::Ext3| {
+                let [a, b, c] = value.0.map(flashprove_field::Fp::value);
+                println!("A1_LEAF_VALUE {kind} {row} {j} {a} {b} {c}");
+            };
+            let state = &attention.lookup.state;
+            let leaves = &attention.leaves;
+            println!(
+                "A1_LEAF_CURSOR {} {} {}",
+                state.at + 1,
+                state.next_slot,
+                leaves.bit_slot
+            );
+            for (e, point) in [&leaves.pending_leaf.point, &leaves.bit_point]
+                .into_iter()
+                .enumerate()
+            {
+                for (j, &value) in point.iter().enumerate() {
+                    emit("point", e, j as u64, value);
+                }
+            }
+            emit("leaf_scale", 0, 0, attention.leaf_array_scale);
+            use flashprove_field::Ext3 as E;
+            use flashprove_iop::hidden::Affine;
+            let bits = Affine::slot(leaves.bit_slot);
+            let count = Affine::constant(
+                E::ZERO
+                    - E::from_base(
+                        flashprove_field::Fp::from_canonical(attention.real_keys)
+                            .map_err(|_| "A1 LEAVES: noncanonical key count")?,
+                    ),
+            );
+            for (e, form) in [
+                &leaves.pending_leaf.mask_part,
+                &bits,
+                &count,
+                &state.equations[first_leaf_row],
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                emit("constant", e, 0, form.constant);
+                for (&j, &value) in &form.slots {
+                    emit("slot", e, j.into(), value);
+                }
+            }
+            for (e, weights) in [
+                &attention.row_weights,
+                &attention.bit_row_weights,
+                &attention.count_weights,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                for (j, &value) in weights.iter().enumerate() {
+                    emit("row", e, j as u64, value);
+                }
+            }
+            for (j, (&leaf, &bit)) in attention
+                .column_weights
+                .iter()
+                .zip(&attention.bit_column_weights)
+                .enumerate()
+            {
+                emit("column", 0, j as u64, leaf * attention.leaf_array_scale);
+                emit("column", 1, j as u64, E::ZERO - bit);
+                emit("column", 2, j as u64, E::ONE);
+            }
         }
 
         println!(

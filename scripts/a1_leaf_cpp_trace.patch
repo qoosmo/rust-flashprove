@@ -1,0 +1,52 @@
+--- a/verifier/src/vf_lookup_argument.h
++++ b/verifier/src/vf_lookup_argument.h
+@@ -225,6 +225,10 @@
+   for (int j = 0; j < 32; j++) affAdd(CT, affSlot(sG[j]), ej[j]);
+ }
+ // Runs the lookup's messages (order and caller's duties: at the top). Sets each call's alpha, zk.
++static void traceA1Leaf(const char *kind, size_t row, size_t j, const Ex &x) {
++  fprintf(stderr, "A1_LEAF_VALUE %s %zu %zu %llu %llu %llu\n", kind, row, j,
++          (unsigned long long)eC(x, 0), (unsigned long long)eC(x, 1), (unsigned long long)eC(x, 2));
++}
+ static HForest forestPad(HFork &F, Tr &tr, const vector<Call *> &cl, const vector<u64> &pub, u32 &slot, int lid) {
+   HForest h = forestShape(cl, lid);
+   const int NC = h.NC, dT = h.dT, kT = h.kT, rK = h.rK, cK = h.cK, v = h.v(), d = h.d(), m = 5 + d;
+@@ -304,6 +308,15 @@
+       row = row + ec[c] * (h.tT[of] + eS(h.theta, (u64)of));
+     }
+     h.leavesA = h.alpha - eO() - row;
++  }
++  if (F.G_ == "A1:" && h.NC == 4 && getenv("FP_MIG01_A1_LEAF_TRACE")) {
++    fprintf(stderr, "A1_LEAF_CURSOR %zu %u %u\n", tr.one.queries() + 1, slot, h.sBit);
++    for (size_t e = 0; e < 2; ++e)
++      for (size_t j = 0; j < h.zb[e].size(); ++j) traceA1Leaf("point", e, j, h.zb[e][j]);
++    traceA1Leaf("leaf_scale", 0, 0, h.leaves.eps * h.leavesA);
++    const Aff &bits = h.rows.back();
++    traceA1Leaf("constant", 3, 0, bits.c);
++    for (const auto &t : bits.s) traceA1Leaf("slot", 3, t.first, t.second);
+   }
+   return h;
+ }
+@@ -379,6 +392,22 @@
+   const string before = F.sectionF, whose = before.empty() ? "" : before + ", ";
+   const vector<Aff> claims = forestPlaneClaims(F, h, lm, TB, TP);
+   if (claims.size() != 3) refuse("internal-forest-join");
++  if (F.G_ == "A1:" && h.NC == 4 && getenv("FP_MIG01_A1_LEAF_TRACE")) {
++    for (size_t e = 0; e < claims.size(); ++e) {
++      traceA1Leaf("constant", e, 0, claims[e].c);
++      for (const auto &t : claims[e].s) traceA1Leaf("slot", e, t.first, t.second);
++      for (size_t j = 0; j < claims[e].e.size(); ++j)
++        traceA1Leaf("column", e, j, claims[e].e[j].coef);
++      if (e < 2) {
++        vector<Ex> z(h.zb[e].begin() + (h.kT + 5 - lm), h.zb[e].begin() + h.kT);
++        z.insert(z.end(), h.zb[e].begin() + h.kT + h.cK, h.zb[e].end());
++        const auto weights = eqTab(z.data(), lm);
++        for (size_t j = 0; j < weights.size(); ++j) traceA1Leaf("row", e, j, weights[j]);
++      } else {
++        for (size_t j = 0; j < (1ull << lm); ++j) traceA1Leaf("row", e, j, eB(1ull << (j & 31)));
++      }
++    }
++  }
+   for (size_t i = 0; i < 3; i++) F.section(whose + FOREST_PLANE_SECTIONS[i]), F.lin(claims[i]);
+   F.section(before);
+   forestPlanesAdded(h);
