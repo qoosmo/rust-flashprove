@@ -266,6 +266,7 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut values: A0Values) -> Result<A0Ma
     let shape = attention_shape(lt, lgk, np, layers)?;
     let state = &mut values.scores.attention.lookup.state;
     let initial_at = state.at;
+    let initial_slots = state.next_slot as usize;
     let initial_equations = state.equations.len();
 
     // ZERO:
@@ -426,7 +427,13 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut values: A0Values) -> Result<A0Ma
 
     // Four point and batch rounds, plus three framing rounds per sumcheck.
     let expected_rounds = attained.point.len() + selected.point.len() + bits.point.len() + 13;
+    let expected_slots = initial_slots
+        + np
+        + flashprove_iop::attention_sc::sc3_slots(lt + lgk + ldh, np)?
+        + shape.slots()?
+        + flashprove_iop::attention_sc::sc3_slots(lt + lgk + 4, np)?;
     if state.at != initial_at + expected_rounds
+        || state.next_slot as usize != expected_slots
         || state.equations.len() != initial_equations
     {
         return Err(format!(
@@ -438,6 +445,32 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut values: A0Values) -> Result<A0Ma
     }
 
     inspect_sc3(context, state, "H", &bits)?;
+
+    if context.name() == "A1" && std::env::var_os("FP_MIG01_A1_MAXIMA_TRACE").is_some() {
+        let passes = [
+            (&attained.point, &attained.row, attained.end_first, attained.next_slot),
+            (&selected.point, &selected.row, selected.end_first, selected.next_slot),
+            (&bits.point, &bits.row, bits.end_first, bits.next_slot),
+        ];
+        for (pass, (point, row, start, end)) in passes.into_iter().enumerate() {
+            let emit = |kind: &str, j: usize, value: E| {
+                let [a, b, c] = value.0.map(flashprove_field::Fp::value);
+                println!("A1_MAXIMA_VALUE {kind} {pass} {j} {a} {b} {c}");
+            };
+            println!("A1_MAXIMA_ENDPOINT_SPAN {pass} {start} {}", end - start);
+            emit("constant", 0, row.constant);
+            for (&j, &value) in &row.slots {
+                emit("slot", j as usize, value);
+            }
+            for (j, &value) in point.iter().enumerate() {
+                emit("point", j, value);
+            }
+            for j in start..end {
+                emit("endpoint", (j - start) as usize, state.slots.shown(j)?);
+            }
+        }
+        println!("A1_MAXIMA_CURSOR {} {}", state.next_slot, state.at + 1);
+    }
 
     let next = chain
         .rounds

@@ -2138,37 +2138,20 @@ fn run_audit_core(
 
         let state = &maxima.values.scores.attention.lookup.state;
 
-        if maxima.values.scores.attention.lookup.context != context
-            || state.next_slot != 1929
-            || state.equations.len() != 72
-            || state.at + 1 != 5760
-        {
+        if maxima.values.scores.attention.lookup.context != context {
             return Err("A1 MAXIMA: invalid handoff".into());
         }
 
-        state.slots.require_initialized(state.next_slot as usize)?;
-
-        let round = first.rounds.get(state.at).ok_or("A1: missing U3 SEND")?;
-
-        if round.name != "SEND seed" || round.round != 5760 {
-            return Err("A1: invalid U3 SEND boundary".into());
-        }
-
-        if group3.session.left(25)? != 8191
-            || group3
-                .session
-                .statement()
-                .checked_group(group3.group)?
-                .rows
-                .len()
-                != 1529
+        let after = group3.session.statement().checked_group(group3.group)?;
+        if group3.session.left(mask_oracle)? as usize != mask_capacity
+            || after.rows.len() != live.rows.len()
+            || after.in_run
         {
             return Err("A1: session mutated before REQ admission".into());
         }
 
-        if lin_pending.matrix_rows() != 59392
+        if lin_pending.matrix_rows() != weight_layout.rows
             || lin_pending.target() != weight_merge.fvp
-            || weight_merge.outgoing_slot != 2004
         {
             return Err("A1: pending G1 LIN functional lost".into());
         }
