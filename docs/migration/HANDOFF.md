@@ -1,6 +1,6 @@
 # FlashProve Rust migration handoff
 
-Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `d9c4a39598255a98d38af2fbd1fdea0df3426ce3`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
+Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `71eeefe14c158c409bbf431cc799303069bc3b0d`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
 
 Resume CPU prover work from `migration/mig02-merkle-generation` at `864a50bf8aa0da1907ad1873ff7deab4e413df91`. Its five targeted tests, targeted Clippy and the pinned C++ salt vector passed. The milestones cover CPU row encoding, oracle assembly and openings, and OS-generated per-leaf salts. [Leaf salts and reproduction](https://github.com/qoosmo/rust-flashprove/blob/864a50bf8aa0da1907ad1873ff7deab4e413df91/docs/migration/MIG-02-CPU-LEAF-SALTS.md)
 
@@ -58,7 +58,9 @@ G1 code switch uses the live FOLD cursor and retained layout at rounds 5838 and 
 
 A1 enters the lookup at round 5840 using its live request-group cursor, the policy segment descriptor and the mask capacity of the bound oracle. Both full-size fixtures match pinned C++ on the four-call, 11-tree forest, its challenges and padding factor, all 52 final point coordinates, 78 affine constants and 1,716 nonzero hidden-slot coefficients. The product replay reaches round 6773 and slot 1720.
 
-Both audits exit 1 at `A1 LEAVES: final handoff mismatch`. The leaf kernel runs locally to round 6824 with 1,812 slots and 79 equations. The A1 handoff still requires small-model geometry, and leaf parity against pinned C++ remains open. The release workspace passed 815 tests with zero failures and five ignored. Both small-fixture audits exited successfully after LIN BATT. The authorized CLI differential passed 22/22. Existing formatting and strict Clippy failures remain.
+A1 leaf reduction derives its transcript, slot and equation increments from the live forest and preserves the admitted request state and pending G1 LIN. Both full-size fixtures match pinned C++ at round 6824 with 1,812 slots, 79 equations and multiplicity-bit slot 1811. Exact comparisons cover 46 point coordinates, the leaf scale, four affine constants, 94 nonzero hidden-slot coefficients, 49,152 row factors and 1,536 column factors across the leaf, bit and count forms. The plane claims and key join still require settlement.
+
+Both audits exit 1 at `A1 SCORE: invalid handoff`. The score kernel locally reaches round 6861 and slot 2011 after the FM and FD sumchecks, while the A1 audit still checks small-model round 5677 and slot 1548. Score parity and its array ties remain open. The release workspace passed 815 tests with zero failures and five ignored. Both small-fixture audits exited successfully after LIN BATT. The authorized CLI differential passed 22/22. Workspace formatting and strict Clippy still fail on existing issues. Strict Clippy stops on two empty lines after doc comments in `crates/flashprove-iop/src/relation.rs`.
 
 The isolated release workspace passed 815 tests with zero failures and five ignored. Both small-fixture audits reached LIN BATT with all three pending rows and exited successfully. The authorized CLI differential passed 22/22. Existing formatting differences and the two strict Clippy errors for blank lines after doc comments in `flashprove-iop/src/relation.rs` remain.
 
@@ -114,7 +116,7 @@ for profile in full-size full-size-clipped-gap; do
   grep -F 'G1_CS_HANDOFF group=2 fresh=19 kept=2 kept_rows=12 next_round=5838' "$profile-audit.log"
   grep -F 'GROUP3_START_HANDOFF group=3 carrying=22 fresh=26 rows=3288 next_round=5840' "$profile-audit.log"
   grep -F 'A1_LOOKUP_HANDOFF group=3 model_group=1 slots=1720 equations=78 next_round=6773 key_bits=29 table_bits=23' "$profile-audit.log"
-  grep -F 'A1 LEAVES: final handoff mismatch' "$profile-audit.log"
+  grep -F 'A1 SCORE: invalid handoff' "$profile-audit.log"
 done
 cargo test --workspace --release --offline --locked
 cargo build --release --locked --offline \
@@ -353,7 +355,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_MERGE_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-merge-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 LEAVES: final handoff mismatch' "$profile-g1-merge-rust.log"
+  grep -F 'A1 SCORE: invalid handoff' "$profile-g1-merge-rust.log"
   python3 scripts/compare_g1_weight_merge.py \
     "$profile-g1-merge-rust.log" "$profile-g1-merge-cpp.log"
 done
@@ -394,7 +396,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_FACTORS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-factors-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 LEAVES: final handoff mismatch' "$profile-g1-factors-rust.log"
+  grep -F 'A1 SCORE: invalid handoff' "$profile-g1-factors-rust.log"
   python3 scripts/compare_g1_weight_factors.py \
     "$profile-g1-factors-rust.log" "$profile-g1-factors-cpp.log"
 done
@@ -433,7 +435,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_PENDING_LIN_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-pending-lin-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 LEAVES: final handoff mismatch' "$profile-g1-pending-lin-rust.log"
+  grep -F 'A1 SCORE: invalid handoff' "$profile-g1-pending-lin-rust.log"
   python3 scripts/compare_g1_pending_lin.py \
     "$profile-g1-pending-lin-rust.log" "$profile-g1-pending-lin-cpp.log"
 done
@@ -472,7 +474,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_SMALLNESS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-smallness-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 LEAVES: final handoff mismatch' "$profile-g1-smallness-rust.log"
+  grep -F 'A1 SCORE: invalid handoff' "$profile-g1-smallness-rust.log"
   python3 scripts/compare_g1_smallness.py \
     "$profile-g1-smallness-rust.log" "$profile-g1-smallness-cpp.log"
 done
@@ -511,7 +513,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_DIGIT_FOREST_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-digit-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 LEAVES: final handoff mismatch' "$profile-g1-digit-rust.log"
+  grep -F 'A1 SCORE: invalid handoff' "$profile-g1-digit-rust.log"
   python3 scripts/compare_g1_digit_forest.py \
     "$profile-g1-digit-rust.log" "$profile-g1-digit-cpp.log"
 done
@@ -550,7 +552,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_DIGIT_BINDINGS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-bindings-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 LEAVES: final handoff mismatch' "$profile-g1-bindings-rust.log"
+  grep -F 'A1 SCORE: invalid handoff' "$profile-g1-bindings-rust.log"
   python3 scripts/compare_g1_digit_bindings.py \
     "$profile-g1-bindings-rust.log" "$profile-g1-bindings-cpp.log"
 done
@@ -589,7 +591,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_FUNCTIONAL_READ_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-reads-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 LEAVES: final handoff mismatch' "$profile-g1-reads-rust.log"
+  grep -F 'A1 SCORE: invalid handoff' "$profile-g1-reads-rust.log"
   python3 scripts/compare_g1_functional_reads.py \
     "$profile-g1-reads-rust.log" "$profile-g1-reads-cpp.log"
 done
@@ -628,7 +630,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_ORDERED_SETTLEMENT_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-ordered-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 LEAVES: final handoff mismatch' "$profile-g1-ordered-rust.log"
+  grep -F 'A1 SCORE: invalid handoff' "$profile-g1-ordered-rust.log"
   python3 scripts/compare_g1_ordered_settlement.py \
     "$profile-g1-ordered-rust.log" "$profile-g1-ordered-cpp.log"
 done
@@ -667,7 +669,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_PHYSICAL_REQ_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-physical-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 LEAVES: final handoff mismatch' "$profile-g1-physical-rust.log"
+  grep -F 'A1 SCORE: invalid handoff' "$profile-g1-physical-rust.log"
   python3 scripts/compare_g1_physical_req.py \
     "$profile-g1-physical-rust.log" "$profile-g1-physical-cpp.log"
 done
@@ -706,7 +708,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_REQ_ADMISSION_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-admit-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 LEAVES: final handoff mismatch' "$profile-g1-admit-rust.log"
+  grep -F 'A1 SCORE: invalid handoff' "$profile-g1-admit-rust.log"
   python3 scripts/compare_g1_req_admission.py \
     "$profile-g1-admit-rust.log" "$profile-g1-admit-cpp.log"
 done
@@ -745,7 +747,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_G1_BAT_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-bat-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 LEAVES: final handoff mismatch' "$profile-g1-bat-rust.log"
+  grep -F 'A1 SCORE: invalid handoff' "$profile-g1-bat-rust.log"
   python3 scripts/compare_g1_bat.py \
     "$profile-g1-bat-rust.log" "$profile-g1-bat-cpp.log"
 done
@@ -784,7 +786,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_G1_FOLD_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-fold-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 LEAVES: final handoff mismatch' "$profile-g1-fold-rust.log"
+  grep -F 'A1 SCORE: invalid handoff' "$profile-g1-fold-rust.log"
   python3 scripts/compare_g1_fold.py \
     "$profile-g1-fold-rust.log" "$profile-g1-fold-cpp.log"
 done
@@ -823,7 +825,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_G1_CS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-cs-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 LEAVES: final handoff mismatch' "$profile-g1-cs-rust.log"
+  grep -F 'A1 SCORE: invalid handoff' "$profile-g1-cs-rust.log"
   python3 scripts/compare_g1_cs.py \
     "$profile-g1-cs-rust.log" "$profile-g1-cs-cpp.log"
 done
@@ -862,16 +864,60 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_A1_LOOKUP_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-a1-lookup-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'A1 LEAVES: final handoff mismatch' "$profile-a1-lookup-rust.log"
+  grep -F 'A1 SCORE: invalid handoff' "$profile-a1-lookup-rust.log"
   python3 scripts/compare_a1_lookup.py \
     "$profile-a1-lookup-rust.log" "$profile-a1-lookup-cpp.log"
 done
 CARGO_TARGET_DIR="$(mktemp -d)" cargo test --workspace --release --offline --locked
 ```
 
+## A1 leaf reduction differential
+
+The comparison uses the pinned C++ source plus only the leaf reduction trace patch. These commands reproduce the macOS GCC 15 build. The source digest is the pinned build's digest.
+
+```bash
+TRACE_UPSTREAM=$(mktemp -d)
+A1_LEAF_TRACE_PATCH="$PWD/scripts/a1_leaf_cpp_trace.patch"
+git -C "$UPSTREAM" archive 9e2bdd8ff5bf9c62f18263d7dac189b0400b260c | tar -x -C "$TRACE_UPSTREAM"
+(cd "$TRACE_UPSTREAM" && git apply "$A1_LEAF_TRACE_PATCH")
+export CP_VERIFY_A1_LEAF="$TRACE_UPSTREAM/cp_verify"
+(
+  cd "$TRACE_UPSTREAM/verifier/src"
+  g++-15 -isysroot "$(xcrun --show-sdk-path)" -B /usr/bin/ -O2 -fno-ipa-modref \
+    -std=c++17 -pthread -I. -I../../blocks -I../../prover -DBLK_FIELD=2 \
+    -DBLK_COUNT_HASH_CALLS=1 -DSERVING_BUILD=1 -DDIGEST_WORDS=8 \
+    '-DVF_SOURCE_DIGEST="b454276003ab35a2426798e75b3ab9da149d9dbb7b7f148c34996a8e76a3338e"' \
+    cp_verify.cpp -o "$CP_VERIFY_A1_LEAF"
+)
+cargo build -p flashprove-walk --bin mig01_inference_replay --release --offline --locked
+for profile in full-size full-size-clipped-gap; do
+  p="$UPSTREAM/examples/$profile"
+  args=(-id "$(cat "$p/ID.txt")" -q)
+  if [[ $profile == full-size-clipped-gap ]]; then
+    args+=(-policy clipped-gap,25856,512,1,15,8)
+  fi
+  FP_MIG01_A1_LEAF_TRACE=1 "$CP_VERIFY_A1_LEAF" "$p/config" "$p/ivk" \
+    "$p/example.req" "$p/example.y" "$p/example.proof" "${args[@]}" \
+    > "$profile-a1-leaf-cpp.log" 2>&1
+  status=0
+  FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_A1_LEAF_TRACE=1 target/release/mig01_inference_replay \
+    "$p" audit > "$profile-a1-leaf-rust.log" 2>&1 || status=$?
+  test "$status" -eq 1
+  case "$profile" in
+    full-size) grep -Fx 'YES' "$profile-a1-leaf-cpp.log" ;;
+    full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-leaf-cpp.log" ;;
+  esac
+  grep -F 'A1_LEAF_HANDOFF group=3 slots=1812 equations=79 next_round=6824 calls=4' "$profile-a1-leaf-rust.log"
+  grep -F 'A1 SCORE: invalid handoff' "$profile-a1-leaf-rust.log"
+  python3 scripts/compare_a1_leaf.py \
+    "$profile-a1-leaf-rust.log" "$profile-a1-leaf-cpp.log"
+done
+CARGO_TARGET_DIR="$(mktemp -d)" cargo test --workspace --release --offline --locked
+```
+
 ## Next implementation steps
 
-1. Derive the A1 leaf handoff from the live forest at round 6773. Validate leaf and multiplicity-bit coefficients against pinned C++ before the plane bindings and key join.
+1. Generalize the A1 SCORE handoff from round 6824 and compare FM and FD against pinned C++. Continue with value reduction and maxima, then settle the pending multiplicity planes, key join and score array ties in transcript order.
 2. Replay the remaining layer and attention groups, then the output head and terminal IOPP, BATT and LIN checks. Discharge every pending relation in transcript order.
 3. Validate both full-size profiles through the public authorized verifier. Expand the differential corpus and clear CI failures before closing MIG-01.
 4. Complete the shared CPU prover's field masks and tails, session randomness and draw order, then sumcheck and protocol integration. Native model commitment and native inference generation depend on that engine.
