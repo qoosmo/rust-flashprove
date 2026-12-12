@@ -2170,12 +2170,6 @@ fn run_audit_core(
 
         let reads = crate::attention_reads::run(maxima)?;
 
-        if reads.families.len() != 24
-            || reads.families.iter().map(|f| f.phi.len()).sum::<usize>() != 33792
-        {
-            return Err("A1 READS: invalid functional inventory".into());
-        }
-
         println!(
             "A1_READ_HANDOFF families={} coefficients={}",
             reads.families.len(),

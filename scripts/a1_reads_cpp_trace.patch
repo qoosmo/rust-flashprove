@@ -1,0 +1,22 @@
+--- a/verifier/src/vf_attention_check.h
++++ b/verifier/src/vf_attention_check.h
+@@ -660,6 +660,19 @@
+     if (p != nW) refuse("internal-af-W-length");
+     // The list of tables is closed before the range check's random coefficients are drawn:
+     // closeFuns() records its length and a hash, which funsHeld() compares after the claims.
++    if (G_ == "A1:") {
++      if (const char *path = getenv("FP_MIG01_A1_READS_TRACE")) {
++        FILE *trace = fopen(path, "wb");
++        if (!trace) refuse("a1-reads-trace-open");
++        for (const HFun &fn : fun) {
++          for (const Ex &value : fn.phi) {
++            const uint64_t limbs[] = {eC(value, 0), eC(value, 1), eC(value, 2)};
++            if (fwrite(limbs, sizeof(uint64_t), 3, trace) != 3) refuse("a1-reads-trace-write");
++          }
++        }
++        if (fclose(trace)) refuse("a1-reads-trace-close");
++      }
++    }
+     seam.tl.closeFuns(fun);
+     lap("tables' weights (phi)");
+     // Step 9. The range check's messages.
