@@ -47,7 +47,7 @@ pub fn run_group(
     let mut out = U3Equation::new(Affine::default());
     let mut names = BTreeSet::new();
     let mut instances = 0;
-    let trace = group == 1 && std::env::var_os("FP_MIG01_G1_STACK_TRACE").is_some();
+    let trace = group != 0 && std::env::var_os(format!("FP_MIG01_G{group}_STACK_TRACE")).is_some();
     let skipped = 0;
 
     let block = plan.s2 as usize;

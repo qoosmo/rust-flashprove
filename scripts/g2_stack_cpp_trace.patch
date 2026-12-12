@@ -1,0 +1,148 @@
+diff --git a/verifier/src/vf_layers_check.inc b/verifier/src/vf_layers_check.inc
+index 317e5398..b1a9efdc 100644
+--- a/verifier/src/vf_layers_check.inc
++++ b/verifier/src/vf_layers_check.inc
+@@ -44,6 +44,25 @@ auto runForkHidG2 = [&](u64 g) {
+   F.slots(hp.ns);
+   Lay yy = y;
+   setTau(yy, y);
++  const bool traceG1 = g == 2 && getenv("FP_MIG01_G2_STACK_TRACE");
++  auto emitToken = [&](const string &name, u64 index, const Ex &value) {
++    fprintf(stderr, "STACK_ORACLE %s %llu %llu %llu %llu\n", name.c_str(),
++            (unsigned long long)index, (unsigned long long)eC(value,0),
++            (unsigned long long)eC(value,1), (unsigned long long)eC(value,2));
++  };
++  auto emitTokenPoint = [&](const string &name, const vector<Ex> &v) {
++    for (size_t j = 0; j < v.size(); ++j) emitToken(name, j, v[j]);
++  };
++  auto emitTokenRow = [&](const string &name, const Aff &form) {
++    emitToken(name + "_constant", 0, form.c);
++    std::map<u64, Ex> slots;
++    for (const auto &entry : form.s) {
++      auto it = slots.emplace(entry.first, eZ()).first;
++      it->second = it->second + entry.second;
++    }
++    for (const auto &entry : slots)
++      if (!isZ(entry.second)) emitToken(name + "_slot", entry.first, entry.second);
++  };
+   u32 slot = 0;
+   // One lookup (`forest` in names) for all calls. Lookup segment (Seg): named columns of one call.
+   vector<Call *> cl1;
+@@ -369,7 +388,23 @@ auto runForkHidG2 = [&](u64 g) {
+     // The sumcheck's claim is u + eps KT = 0, u being pscRow()'s form without the terms of KT.
+     // eps = 0 is rejected here. The error of the round that samples eps accounts for that event.
+     if (isZ(tT.p.eps)) refuse("coin-zero");
+-    KT = pscRow(F, tT.p, eZ()) * (eZ() - eInv(tT.p.eps));
++    const Aff ttRow = pscRow(F, tT.p, eZ());
++    KT = ttRow * (eZ() - eInv(tT.p.eps));
++    if (traceG1) {
++      emitTokenPoint("pv", PV);
++      emitTokenPoint("norm_point", wpl.r);
++      emitTokenPoint("norm_weights", omV);
++      emitTokenPoint("tv_point", tV.r);
++      emitTokenPoint("tt_point", tT.r);
++      emitToken("norm_gamma", 0, gp.at(1));
++      emitToken("tv_epsilon", 0, tV.p.eps);
++      emitToken("tt_epsilon", 0, tT.p.eps);
++      for (size_t j = 0; j < NOl * NI; ++j) emitToken("tv_end", j, F.shown(tV.sEnd + j));
++      for (size_t j = 0; j < nEndT; ++j) emitToken("tt_end", j, F.shown(tT.sEnd + j));
++      emitTokenRow("norm_row", wpl.row);
++      emitTokenRow("tt_row", ttRow);
++      emitTokenRow("kt_row", KT);
++    }
+   }
+   // site(), high(): SITE and HIGH of 11-2, "The keys of the lookup of step 1", where A is the
+   // accumulator. normK(): K1 or K2 there.
+@@ -551,7 +586,28 @@ auto runForkHidG2 = [&](u64 g) {
+     for (u64 lam = 0; lam < Lam; lam++)
+       for (auto &s : c.segs) {
+         if (s.moe && !isMoe(lam)) continue;
+-        affAdd(lines, LINE(s.name, lam), eZ() - el[lam]);
++        const Aff form = LINE(s.name, lam);
++        if (traceG1) {
++          std::map<u64, Ex> terms;
++          for (const auto &entry : form.e) {
++            const u64 j = (u64)entry.row * F.trees[entry.tree].K + entry.idx;
++            auto it = terms.emplace(j, eZ()).first;
++            it->second = it->second + entry.coef;
++          }
++          size_t nonzero = 0;
++          for (const auto &term : terms) {
++            if (isZ(term.second)) continue;
++            ++nonzero;
++            fprintf(stderr, "LINE_CPP_COEF %zu %s %llu %llu %llu %llu %llu\n", q,
++                    s.name.c_str(), (unsigned long long)lam, (unsigned long long)term.first,
++                    (unsigned long long)eC(term.second,0), (unsigned long long)eC(term.second,1),
++                    (unsigned long long)eC(term.second,2));
++          }
++          fprintf(stderr, "LINE_CPP %zu %s %llu %zu %llu %llu %llu\n", q, s.name.c_str(),
++                  (unsigned long long)lam, nonzero, (unsigned long long)eC(form.c,0),
++                  (unsigned long long)eC(form.c,1), (unsigned long long)eC(form.c,2));
++        }
++        affAdd(lines, form, eZ() - el[lam]);
+         for (u64 x = 0; x < s.n; x++)
+           if (weighed.at(lam * c.J + s.pos[x])++) refuse("internal-g-join-place"); // a fault of the program, not a verdict: the call ends NOT CHECKED (vf_common.h, internalName)
+       }
+@@ -809,6 +865,40 @@ auto runForkHidG2 = [&](u64 g) {
+     }
+     if (wD != ll + lPf) refuse(F.G_ + "internal-stack");
+     rowS = pscRow(F, st.p, As * Bs);
++    if (g == 2 && getenv("FP_MIG01_G2_STACK_TRACE")) {
++      auto emit = [&](const string &name, u64 index, const Ex &x) {
++        fprintf(stderr, "STACK_ORACLE %s %llu %llu %llu %llu\n", name.c_str(),
++            (unsigned long long)index, (unsigned long long)eC(x,0),
++            (unsigned long long)eC(x,1), (unsigned long long)eC(x,2));
++      };
++      auto emitForm = [&](const string &name, const Aff &form) {
++        emit(name + "_constant", 0, form.c);
++        std::map<u64, Ex> terms, slots;
++        for (const auto &entry : form.e) {
++          const u64 index = (u64)entry.row * F.trees[entry.tree].K + entry.idx;
++          auto it = terms.emplace(index,eZ()).first;
++          it->second = it->second + entry.coef;
++        }
++        for (const auto &entry : form.s) {
++          auto it = slots.emplace(entry.first,eZ()).first;
++          it->second = it->second + entry.second;
++        }
++        for (const auto &entry : terms) if (!(entry.second == eZ())) emit(name + "_array",entry.first,entry.second);
++        for (const auto &entry : slots) if (!(entry.second == eZ())) emit(name + "_slot",entry.first,entry.second);
++      };
++      emit("target",0,st.p.target);
++      emit("epsilon",0,st.p.eps);
++      emit("batching",0,om[1]);
++      emit("running",0,st.p.claim);
++      emit("As",0,As); emit("Bs",0,Bs);
++      for (size_t j=0;j<st.rs.size();j++) emit("point",j,st.rs[j]);
++      for (u64 j=0;j<2+NVIRT+NCLp;j++) emit("end",j,F.shown(sA0+(u32)j));
++      emitForm("row",rowS);
++      // Rust retains the negative of the two upstream F.lin endpoint rows.
++      emitForm("Alin",Alin-affSlot(sA0));
++      emitForm("Blin",Blin-affSlot(sB0));
++    }
++
+   }
+   // The product layer for hh = s u starts from H1. Its point is (st.rs[wD - 1 .. 0] | zt).
+   ProductLevel hd;
+@@ -1031,7 +1121,9 @@ auto runForkHidG2 = [&](u64 g) {
+         if (NOl != 4) refuse("plan-tensor-layout");
+         for (u64 i = 0; i < NI; i++) S0 = S0 + ledProducts5(&omV[7 * i], sh(i, 0), sh(i, 1), sh(i, 2), sh(i, 3));
+         F.section("norms: the token sum-check of the row products");
+-        F.lin(pscRow(F, tV.p, S0));
++        const Aff tvRow = pscRow(F, tV.p, S0);
++        if (traceG1) emitTokenRow("tv_row", tvRow);
++        F.lin(tvRow);
+         F.section("norms: the shown row values are reads");
+         for (u64 i = 0; i < NI; i++) {
+           const Row5<Aff> r = row5At("r_tV", i);
+@@ -1056,7 +1148,9 @@ auto runForkHidG2 = [&](u64 g) {
+         for (u64 i = 0; i < NI; i++)
+           S0 = S0 + omV[3 * i] * sh(i, 0) * sh(i, 0) + omV[3 * i + 1] * sh(i, 1) * sh(i, 0) + omV[3 * i + 2] * sh(i, 2) * sh(i, 0);
+         F.section("norms: the token sum-check of the row products");
+-        F.lin(pscRow(F, tV.p, S0));
++        const Aff tvRow = pscRow(F, tV.p, S0);
++        if (traceG1) emitTokenRow("tv_row", tvRow);
++        F.lin(tvRow);
+         F.section("norms: the shown row values are reads");
+         for (u64 i = 0; i < NI; i++) {
+           const RowA r = rowAt("r_tV", i);

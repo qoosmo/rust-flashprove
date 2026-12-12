@@ -433,7 +433,7 @@ pub fn run(
         state.equations.len(),
     );
 
-    if model_group == 1 && std::env::var_os("FP_MIG01_G1_STACK_TRACE").is_some() {
+    if model_group != 0 && std::env::var_os(format!("FP_MIG01_G{model_group}_STACK_TRACE")).is_some() {
         use crate::model_stack::{trace_form, trace_value};
         for (label, point) in [
             ("pv", &pv),

@@ -2549,7 +2549,56 @@ fn run_audit_core(
                 "G2_PUBLIC_JOIN_HANDOFF group={} calls={} segments={} next_round={}",
                 request_group, join.calls.len(), partial.segments.len(), lookup.state.at + 1,
             );
-            return Err("G2 LINE: model expression replay pending".into());
+            let model_group = request_group / 2;
+            let plan = flashprove_iop::model_plan::ModelPlan::reference(&policy, model_group)?;
+            plan.validate_coverage()?;
+            if plan.total != u3.matrix.size_c {
+                return Err("G2 LINE: policy U3 length differs from live layout".into());
+            }
+            let model = crate::model_lines::run_group(
+                &policy, &scales, &lookup.placed, &join, model_group,
+            )?;
+            let mut partial_join = flashprove_iop::lookup_u3::U3Equation::new(partial.start);
+            partial_join.add_scaled(&model, flashprove_field::Ext3::ONE);
+            let tokens = crate::model_token::run(
+                &proof,
+                first,
+                &mut lookup.state,
+                &products.key.rho,
+                lookup.forest.dt as usize,
+                &policy,
+                model_group,
+            )?;
+            if !tokens.ze.is_empty() || !tokens.tkh.is_empty() {
+                return Err("G2 TOKEN: unexpected embedding state".into());
+            }
+            partial_join.hidden.add_scaled(
+                &flashprove_iop::hidden::Affine::slot(tokens.tt.claim_slot),
+                flashprove_field::Ext3::ZERO - flashprove_field::Ext3::ONE,
+            );
+            let mut stack = crate::model_stack::run_policy(
+                &proof, first, &mut lookup.state, &partial_join, &tokens.kt, &policy, model_group,
+            )?;
+            let layer_scales = flashprove_iop::model_access::LayerScales::parse_for_layers(
+                &scales, stack.geometry.layers,
+            )?;
+            let panels = crate::model_panels::run_group(
+                &lookup.placed, &join, &layer_scales, &tokens, &mut stack, model_group,
+            )?;
+            if panels.panels.len() != 18 || panels.summand != panels.a * panels.b {
+                return Err("G2 STACK: panel inventory mismatch".into());
+            }
+            println!(
+                "G2_STACK_HANDOFF group={} panels={} ends={} next_slot={} next_round={}",
+                request_group, panels.panels.len(), stack.ends.len(),
+                lookup.state.next_slot, lookup.state.at + 1,
+            );
+            let bindings = crate::model_panel_bindings::run(
+                &plan, &lookup.placed, &join, &tokens, &stack, &panels,
+            )?;
+            bindings.a.materialize_masks(&lookup.state.slots)?;
+            bindings.b.materialize_masks(&lookup.state.slots)?;
+            return Err("G2 GATED: gated products replay pending".into());
         }
 
         if compare.contains_key("--reply") {
