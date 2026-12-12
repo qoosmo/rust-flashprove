@@ -803,7 +803,7 @@ fn run_audit_core(
             lookup.theta,
             lookup.alpha,
             &products.key.claim,
-            std::env::var_os("FP_MIG01_G1_JOIN_TRACE").is_some(),
+            std::env::var_os("FP_MIG01_G1_JOIN_TRACE").is_some().then_some("G1"),
         )?;
 
         if partial.segments.len() != 34 {
@@ -2530,7 +2530,26 @@ fn run_audit_core(
                 lookup.group, lookup.state.next_slot, lookup.state.equations.len(),
                 planes.leaves.bit_slot, u3.matrix.size_c, lookup.state.at + 1,
             );
-            return Err("G2 JOIN: public padding join replay pending".into());
+            let join = flashprove_iop::lookup_join::JoinGeometry::new(
+                &lookup.forest,
+                &products.key.rho,
+                crate::native_model_smallness::policy_number(&policy, "ll")?,
+                crate::native_model_smallness::policy_number(&policy, "lt")?,
+            )?;
+            let partial = crate::lookup_padding_join::run(
+                &lookup.forest,
+                &lookup.placed,
+                &join,
+                lookup.theta,
+                lookup.alpha,
+                &products.key.claim,
+                std::env::var_os("FP_MIG01_G2_JOIN_TRACE").is_some().then_some("G2"),
+            )?;
+            println!(
+                "G2_PUBLIC_JOIN_HANDOFF group={} calls={} segments={} next_round={}",
+                request_group, join.calls.len(), partial.segments.len(), lookup.state.at + 1,
+            );
+            return Err("G2 LINE: model expression replay pending".into());
         }
 
         if compare.contains_key("--reply") {
