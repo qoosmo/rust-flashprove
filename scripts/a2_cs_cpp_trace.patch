@@ -1,0 +1,75 @@
+--- a/blocks/iop/cs.h
++++ b/blocks/iop/cs.h
+@@ -24,6 +24,8 @@
+ // The code switch follows the construction of the zero-knowledge code-switching IOR of
+ // the paper that this protocol builds on (see THIRD_PARTY.md).
+ #pragma once
++#include <cstdio>
++#include <cstdlib>
+ #include <algorithm>
+ #include <memory>
+ #include <string>
+@@ -681,6 +683,12 @@
+
+ // The verifier's side of switch_prove(): the same messages. Returns false, before switch_admit(),
+ // if send_verify(), the channel or single_rows_read() rejects.
++inline thread_local bool trace_g1_cs = false;
++inline void trace_g1_cs_value(const char *kind, size_t row, size_t col, const E &x) {
++  fprintf(stderr, "A2_CS_TRACE_VALUE %s %zu %zu %llu %llu %llu\n", kind, row, col,
++          (unsigned long long)x.c[0].v, (unsigned long long)x.c[1].v, (unsigned long long)x.c[2].v);
++}
++
+ inline bool switch_verify(VerifierContext &V, const SingleRows &in, const SwitchTarget &T, GroupId to, const std::vector<OracleNotice> &with,
+                           E *theta, Switched &out) {
+   switch_target_check(V.st, in, T);
+@@ -705,7 +713,21 @@
+     for (unsigned j = 0; j < in.masks; j++) V.note(j ? "CS: y_1 at the first draw" : "CS: y_0 at the first draw", first[in.mask_row(j)]);
+   }
+
++  if (trace_g1_cs) {
++    size_t i = 0;
++    for (const auto x : out.at.draws()) {
++      fprintf(stderr, "A2_CS_TRACE_DRAW %zu %llu\n", i, (unsigned long long)x);
++      const auto first = out.at.index_of(x) * in.rows();
++      for (size_t j = 0; j < in.rows(); ++j) trace_g1_cs_value("symbol", i, j, y[first + j]);
++      ++i;
++    }
++  }
+   switch_admit(SwitchAccess(), V.st, in, T, to, out, y);
++  if (trace_g1_cs) {
++    const auto &rows = V.st.group(to).rows;
++    for (size_t i = 0; i < rows.size(); ++i)
++      trace_g1_cs_value("carry", i, (size_t)rows[i].kind, rows[i].target);
++  }
+   return true;
+ }
+
+--- a/blocks/iop/req.h
++++ b/blocks/iop/req.h
+@@ -673,7 +673,25 @@
+       if (!send_verify(V_, with, ids)) return false;
+     } else {
+       Switched s;
+-      if (!cs_sigma_verify(V_, rows_, groups_[link_].target, group_, with, s)) return false;
++      trace_g1_cs = link_ == 6 && getenv("FP_MIG01_A2_CS_TRACE");
++      const bool switched = cs_sigma_verify(V_, rows_, groups_[link_].target, group_, with, s);
++      trace_g1_cs = false;
++      if (!switched) return false;
++      if (link_ == 6 && getenv("FP_MIG01_A2_CS_TRACE")) {
++        fprintf(stderr, "A2_CS_TRACE_HANDOFF %zu %u %u %u %zu\n", V_.ch.queries() + 1,
++                group_, s.g, s.with.back(), V_.st.group(group_).rows.size());
++        std::vector<OracleId> allocated{s.g};
++        allocated.insert(allocated.end(), s.kept.begin(), s.kept.end());
++        allocated.insert(allocated.end(), s.with.begin(), s.with.end());
++        for (size_t i = 0; i < allocated.size(); ++i) {
++          const auto id = allocated[i];
++          const auto place = V_.book.place(id);
++          const auto &o = V_.st.oracle(id);
++          fprintf(stderr, "A2_CS_TRACE_ORACLE %zu %u %u %u %llu %llu %zu\n",
++                  i, id, place.tree, place.part, (unsigned long long)o.shape.main_rows,
++                  (unsigned long long)o.shape.mask_rows, o.sample_rows.size());
++        }
++      }
+       kept_before_ = s.kept;
+       ids = s.with;
+     }

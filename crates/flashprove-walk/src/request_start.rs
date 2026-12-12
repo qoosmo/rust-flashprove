@@ -5782,8 +5782,10 @@ impl Group3Start {
         moment: u32,
         seed_round: usize,
     ) -> Result<(), String> {
+        let link = self.group as usize;
+        let label = format!("A{}", link / 2);
         let trace = std::env::var_os("FP_MIG01_REQ_ADMISSION_TRACE").is_some();
-        let own: Vec<_> = self.request.request.links[3]
+        let own: Vec<_> = self.request.request.links[link]
             .messages
             .iter()
             .enumerate()
@@ -5870,7 +5872,7 @@ impl Group3Start {
         for ((m, shape), id) in own.into_iter().zip(ids) {
             self.session.join(self.group, id, shape.life > 0)?;
 
-            self.bindings.bind(3, m, id)?;
+            self.bindings.bind(link, m, id)?;
 
             if shape.shape.mask_rows > 0 {
                 return Err("A1 SEND: unexpected later mask table".into());
@@ -5878,21 +5880,21 @@ impl Group3Start {
 
             let place = self.book.place(id).ok_or("A1 SEND: missing placement")?;
             if trace {
-                println!("A1_ADMIT_ORACLE {moment} {m} {id} {} {}", place.tree, place.part);
+                println!("{label}_ADMIT_ORACLE {moment} {m} {id} {} {}", place.tree, place.part);
             }
 
             println!(
-                "A1_SEND_BINDING moment={} message={} oracle={} tree={} part={}",
+                "{label}_SEND_BINDING moment={} message={} oracle={} tree={} part={}",
                 moment, m, id, place.tree, place.part,
             );
         }
 
         if trace {
-            println!("A1_ADMIT_SEND {moment} {seed_round} {tree_count} {}", answers.len());
+            println!("{label}_ADMIT_SEND {moment} {seed_round} {tree_count} {}", answers.len());
         }
 
         println!(
-            "A1_SEND_MOMENT_OK moment={} seed_round={} trees={} answers={}",
+            "{label}_SEND_MOMENT_OK moment={} seed_round={} trees={} answers={}",
             moment,
             seed_round,
             tree_count,
@@ -5908,7 +5910,9 @@ impl Group3Start {
         chain: &ChainWalk,
         equation: &ReqEquation,
     ) -> Result<Self, String> {
-        if self.group != 3 {
+        let link = self.group as usize;
+        let label = format!("A{}", link / 2);
+        if link < 3 || link % 2 == 0 || self.next_round == 0 {
             return Err("A1 REQ: invalid entry state".into());
         }
         let reference = self.next_round == 4869;
@@ -5942,7 +5946,7 @@ impl Group3Start {
             return Err("A1 REQ: carried CS inventory".into());
         }
 
-        let last_moment = self.request.request.links[3]
+        let last_moment = self.request.request.links[link]
             .messages
             .last()
             .ok_or("A1 REQ: missing messages")?
@@ -5959,14 +5963,14 @@ impl Group3Start {
             .validate(&self.request.request, self.session.statement().codes())?;
 
         let expected = [
-            (3, "U3", 1, 34152, 1),
-            (3, "ZZ", 128, 61440, 2),
-            (3, "BZ", 32, 2048, 2),
-            (3, "M0", 683, 120, 0),
-            (3, "M1", 1366, 4, 0),
-            (3, "M2", 2731, 32, 0),
-            (3, "M3", 2731, 1024, 0),
-            (2, "M6", 2731, 96, 0),
+            (link, "U3", 1, 34152, 1),
+            (link, "ZZ", 128, 61440, 2),
+            (link, "BZ", 32, 2048, 2),
+            (link, "M0", 683, 120, 0),
+            (link, "M1", 1366, 4, 0),
+            (link, "M2", 2731, 32, 0),
+            (link, "M3", 2731, 1024, 0),
+            (link - 1, "M6", 2731, 96, 0),
         ];
 
         for (born, name, nr, nc, moment) in expected {
@@ -5987,7 +5991,7 @@ impl Group3Start {
 
             let oracle = self
                 .bindings
-                .resolve(&self.request.request, 3, born, a.message)?;
+                .resolve(&self.request.request, link, born, a.message)?;
 
             let place = self.book.place(oracle).ok_or("A1 REQ: missing placement")?;
 
@@ -6002,13 +6006,13 @@ impl Group3Start {
             }
 
             println!(
-                "A1_ARRAY_BOUND born={} name={} rows={} cols={} message={} oracle={} tree={} part={}",
+                "{label}_ARRAY_BOUND born={} name={} rows={} cols={} message={} oracle={} tree={} part={}",
                 born, name, a.matrix.size_i, a.matrix.size_c, a.message,
                 oracle, place.tree, place.part,
             );
         }
 
-        let masks: Vec<_> = self.request.request.links[3]
+        let masks: Vec<_> = self.request.request.links[link]
             .messages
             .iter()
             .enumerate()
@@ -6021,7 +6025,7 @@ impl Group3Start {
 
         let mask_oracle = self
             .bindings
-            .resolve(&self.request.request, 3, 3, masks[0].0)?;
+            .resolve(&self.request.request, link, link, masks[0].0)?;
 
         let before = self.session.left(mask_oracle)?;
 
@@ -6051,7 +6055,7 @@ impl Group3Start {
                 &self.request.request,
                 &self.layout,
                 &self.bindings,
-                3,
+                link,
                 self.group,
                 &bad,
             )
@@ -6072,7 +6076,7 @@ impl Group3Start {
             return Err("A1 REQ: failed admission mutated state".into());
         }
 
-        println!("A1_BAD_ARRAY_REJECTED=PASS");
+        println!("{label}_BAD_ARRAY_REJECTED=PASS");
 
         // Historical M6 must retain born=2.
         let mut bad = equation.clone();
@@ -6080,10 +6084,10 @@ impl Group3Start {
         let inherited = bad
             .terms
             .iter_mut()
-            .find(|t| t.born == 2 && t.array == "M6")
+            .find(|t| t.born == link - 1 && t.array == "M6")
             .ok_or("A1 REQ: missing inherited term")?;
 
-        inherited.born = 3;
+        inherited.born = link;
 
         if self
             .session
@@ -6091,7 +6095,7 @@ impl Group3Start {
                 &self.request.request,
                 &self.layout,
                 &self.bindings,
-                3,
+                link,
                 self.group,
                 &bad,
             )
@@ -6112,14 +6116,14 @@ impl Group3Start {
             return Err("A1 REQ: wrong origin mutated state".into());
         }
 
-        println!("A1_BAD_ORIGIN_REJECTED=PASS");
+        println!("{label}_BAD_ORIGIN_REJECTED=PASS");
 
         // Positive admission.
         self.session.admit_equation(
             &self.request.request,
             &self.layout,
             &self.bindings,
-            3,
+            link,
             self.group,
             equation,
         )?;
@@ -6145,25 +6149,25 @@ impl Group3Start {
 
         if std::env::var_os("FP_MIG01_REQ_ADMISSION_TRACE").is_some() {
             println!(
-                "A1_ADMIT_HANDOFF {bat_round} {} {rows_before} {} {} {mask_oracle} {before} {} {after}",
+                "{label}_ADMIT_HANDOFF {bat_round} {} {rows_before} {} {} {mask_oracle} {before} {} {after}",
                 self.group, group.rows.len(), row.forms.len(), equation.on_masks.len(),
             );
             let emit = |kind: &str, j: usize, value: E| {
                 let [a, b, c] = value.0.map(flashprove_field::Fp::value);
-                println!("A1_ADMIT_VALUE {kind} {j} {a} {b} {c}");
+                println!("{label}_ADMIT_VALUE {kind} {j} {a} {b} {c}");
             };
             emit("target", 0, row.target);
             for form in &row.forms {
-                println!("A1_ADMIT_FORM {} {}", form.oracle, form.c.tensors.len());
+                println!("{label}_ADMIT_FORM {} {}", form.oracle, form.c.tensors.len());
             }
-            println!("A1_ADMIT_RUN {mask_oracle} 0 1 {}", row.units.len());
+            println!("{label}_ADMIT_RUN {mask_oracle} 0 1 {}", row.units.len());
             for unit in &row.units {
                 emit("mask", unit.index as usize, unit.coeff);
             }
         }
 
         println!(
-            "A1_REQ_ADMITTED forms={} rows_before={} rows_after={} target={:?}",
+            "{label}_REQ_ADMITTED forms={} rows_before={} rows_after={} target={:?}",
             row.forms.len(),
             rows_before,
             group.rows.len(),
@@ -6171,7 +6175,7 @@ impl Group3Start {
         );
 
         println!(
-            "A1_MASK_ACCOUNTING oracle={} before={} used={} after={}",
+            "{label}_MASK_ACCOUNTING oracle={} before={} used={} after={}",
             mask_oracle,
             before,
             equation.on_masks.len(),
@@ -6185,7 +6189,7 @@ impl Group3Start {
                 &self.request.request,
                 &self.layout,
                 &self.bindings,
-                3,
+                link,
                 self.group,
                 equation,
             )
@@ -6206,18 +6210,18 @@ impl Group3Start {
             return Err("A1 REQ: duplicate mutated state".into());
         }
 
-        println!("A1_DUPLICATE_ADMISSION_REJECTED=PASS");
+        println!("{label}_DUPLICATE_ADMISSION_REJECTED=PASS");
 
         if self.session.require_all_tested().is_ok() {
             return Err("A1 REQ: untested session accepted".into());
         }
 
-        println!("A1_UNTESTED_SESSION_REJECTED=PASS");
+        println!("{label}_UNTESTED_SESSION_REJECTED=PASS");
 
         self.next_round = bat_round;
 
-        println!("A1_REQ_ADMISSION=PASS");
-        println!("A1_REQ_DISCHARGE=PENDING");
+        println!("{label}_REQ_ADMISSION=PASS");
+        println!("{label}_REQ_DISCHARGE=PENDING");
 
         Ok(self)
     }
@@ -6243,8 +6247,10 @@ impl Group3Start {
         use flashprove_iop::relation::{Row, RowKind};
         use flashprove_iop::{bat, fold};
 
+        let link = self.group as usize;
+        let label = format!("A{}", link / 2);
         let group = self.session.statement().checked_group(self.group)?;
-        if self.group != 3 || self.next_round == 0 || group.in_run
+        if link < 3 || link % 2 == 0 || self.next_round == 0 || group.in_run
             || !group.members.contains(&self.carrying)
             || group.members.contains(&self.fresh_mask)
         {
@@ -6273,7 +6279,7 @@ impl Group3Start {
 
         let plans = self.request.groups().map_err(|e| e.to_string())?;
 
-        let plan = plans.get(3).ok_or("A1 BAT: missing group plan")?;
+        let plan = plans.get(link).ok_or("A1 BAT: missing group plan")?;
 
         let input = self.session.begin_run(self.group)?;
 
@@ -6287,7 +6293,7 @@ impl Group3Start {
         }
 
         println!(
-            "A1_GROUP_LAYOUT k={} h={} main_bits={} mask_bits={} members={}",
+            "{label}_GROUP_LAYOUT k={} h={} main_bits={} mask_bits={} members={}",
             input.layout.k,
             input.layout.h,
             input.layout.log_ell,
@@ -6297,7 +6303,7 @@ impl Group3Start {
 
         for (i, &id) in members.iter().enumerate() {
             println!(
-                "A1_GROUP_MEMBER oracle={} kept={} main_first={} mask_first={}",
+                "{label}_GROUP_MEMBER oracle={} kept={} main_first={} mask_first={}",
                 id, input.layout.kept[i], input.layout.main_first[i], input.layout.mask_first[i],
             );
         }
@@ -6308,27 +6314,27 @@ impl Group3Start {
             .extension()
             .map_err(|e| e.to_string())?;
 
-        println!("A1_BAT_CHALLENGE={theta:?}");
+        println!("{label}_BAT_CHALLENGE={theta:?}");
 
         println!(
-            "A1_BAT_INVENTORY carried_and_req={carried_and_req} send_samples={sample_count} generators={generator_count} total={}",
+            "{label}_BAT_INVENTORY carried_and_req={carried_and_req} send_samples={sample_count} generators={generator_count} total={}",
             input.rows.len(),
         );
 
-        let trace = std::env::var_os("FP_MIG01_A1_BAT_TRACE").is_some();
+        let trace = std::env::var_os(format!("FP_MIG01_{label}_BAT_TRACE")).is_some();
         let emit = |kind: &str, row, index, x: E| {
             let [a, b, c] = x.0.map(|limb| limb.value());
-            println!("A1_BAT_TRACE_VALUE {kind} {row} {index} {a} {b} {c}");
+            println!("{label}_BAT_TRACE_VALUE {kind} {row} {index} {a} {b} {c}");
         };
         if trace {
             println!(
-                "A1_BAT_TRACE_LAYOUT {bat_round} {} {} {} {} {}",
+                "{label}_BAT_TRACE_LAYOUT {bat_round} {} {} {} {} {}",
                 input.layout.k, input.layout.h, input.layout.log_ell,
                 input.layout.log_ell_zk, input.rows.len(),
             );
             for (i, &id) in members.iter().enumerate() {
                 println!(
-                    "A1_BAT_TRACE_MEMBER {id} {} {} {}",
+                    "{label}_BAT_TRACE_MEMBER {id} {} {} {}",
                     u8::from(input.layout.kept[i]), input.layout.main_first[i],
                     input.layout.mask_first[i],
                 );
@@ -6343,7 +6349,7 @@ impl Group3Start {
 
         for (i, r) in input.rows.iter().enumerate() {
             println!(
-                "A1_BAT_INPUT index={} kind={:?} target={:?}",
+                "{label}_BAT_INPUT index={} kind={:?} target={:?}",
                 i, r.kind, r.target,
             );
 
@@ -6399,11 +6405,11 @@ impl Group3Start {
             return Err("A1 BAT: late row accepted".into());
         }
 
-        println!("A1_BAT_REOPEN_REJECTED=PASS");
-        println!("A1_BAT_LATE_ROW_REJECTED=PASS");
+        println!("{label}_BAT_REOPEN_REJECTED=PASS");
+        println!("{label}_BAT_LATE_ROW_REJECTED=PASS");
 
         println!(
-            "A1_BAT_OUTPUT tensors={} entries={} frozen={} kept={} masks={}",
+            "{label}_BAT_OUTPUT tensors={} entries={} frozen={} kept={} masks={}",
             row.c.tensors.len(),
             row.c.entries.len(),
             row.c.frozen.len(),
@@ -6412,7 +6418,7 @@ impl Group3Start {
         );
 
         println!(
-            "A1_BAT_TARGET={},{},{}",
+            "{label}_BAT_TARGET={},{},{}",
             row.target.0[0].value(),
             row.target.0[1].value(),
             row.target.0[2].value(),
@@ -6424,7 +6430,7 @@ impl Group3Start {
                 emit("mask", 0, j, value);
             }
             let form = |id: usize, c: &flashprove_iop::tensor::Form, vars: u32| {
-                println!("A1_BAT_TRACE_FORM {id} {vars}");
+                println!("{label}_BAT_TRACE_FORM {id} {vars}");
                 for j in 0..2 {
                     let point: Vec<_> = (0..vars)
                         .map(|v| E::from_base(Fp::from_canonical((j + 1) * u64::from(v + 2) + 3).unwrap()))
@@ -6439,10 +6445,10 @@ impl Group3Start {
             }
         }
 
-        println!("A1_BAT_SCALAR_RECURRENCE=PASS");
-        println!("A1_FOLD_INPUT_VALIDATED=PASS");
-        println!("A1_BAT_NATIVE=PASS");
-        println!("A1_REQ_DISCHARGE=PENDING");
+        println!("{label}_BAT_SCALAR_RECURRENCE=PASS");
+        println!("{label}_FOLD_INPUT_VALIDATED=PASS");
+        println!("{label}_BAT_NATIVE=PASS");
+        println!("{label}_REQ_DISCHARGE=PENDING");
 
         Ok(A1Bat {
             session: self.session,
@@ -6475,6 +6481,7 @@ impl A1Bat {
     pub fn reduce_a1_fold(mut self, proof: &[u8], chain: &ChainWalk) -> Result<A1Fold, String> {
         use flashprove_iop::fold;
 
+        let label = format!("A{}", self.group / 2);
         let k = self.fold_shape.layout.k;
         let h = self.fold_shape.layout.h;
 
@@ -6507,19 +6514,19 @@ impl A1Bat {
         }
 
         println!(
-            "A1_FOLD_START round={} k={} h={} sigma={:?} epsilon={:?} target={:?}",
+            "{label}_FOLD_START round={} k={} h={} sigma={:?} epsilon={:?} target={:?}",
             first, k, h, sigma, eps, direct
         );
 
-        println!("A1_FOLD_BAT_TARGET={:?}", self.row.target,);
+        println!("{label}_FOLD_BAT_TARGET={:?}", self.row.target,);
 
-        let trace = std::env::var_os("FP_MIG01_A1_FOLD_TRACE").is_some();
+        let trace = std::env::var_os(format!("FP_MIG01_{label}_FOLD_TRACE")).is_some();
         let emit = |kind: &str, row, index, value: E| {
             let [a, b, c] = value.0.map(|limb| limb.value());
-            println!("A1_FOLD_TRACE_VALUE {kind} {row} {index} {a} {b} {c}");
+            println!("{label}_FOLD_TRACE_VALUE {kind} {row} {index} {a} {b} {c}");
         };
         if trace {
-            println!("A1_FOLD_TRACE_START {first} {k} {h}");
+            println!("{label}_FOLD_TRACE_START {first} {k} {h}");
             emit("sigma", 0, 0, sigma);
             emit("epsilon", 0, 0, eps);
             emit("bat", 0, 0, self.row.target);
@@ -6567,7 +6574,7 @@ impl A1Bat {
             }
 
             println!(
-                "A1_FOLD_POLYNOMIAL index={} round={} c0={:?} c1={:?} c2={:?} gamma={:?}",
+                "{label}_FOLD_POLYNOMIAL index={} round={} c0={:?} c1={:?} c2={:?} gamma={:?}",
                 j, r, c0, c1, c2, g,
             );
 
@@ -6581,7 +6588,7 @@ impl A1Bat {
             gamma.push(g);
 
             println!(
-                "A1_FOLD_ROUND index={} round={} rows_before={} rows_after={} target={:?}",
+                "{label}_FOLD_ROUND index={} round={} rows_before={} rows_after={} target={:?}",
                 j,
                 r,
                 1_u64 << (k as usize - j),
@@ -6599,7 +6606,7 @@ impl A1Bat {
             .get(next - 1)
             .ok_or("A1 FOLD: missing next boundary")?;
 
-        let reply = self.request.request.links.len() == 5;
+        let reply = self.request.request.links.len() == self.group as usize + 2;
         let boundary_ok = if reply {
             next_record.name == "REPLY" && next_record.message_bytes == 24
         } else {
@@ -6696,7 +6703,7 @@ impl A1Bat {
         }
 
         println!(
-            "A1_FOLD_MASK_DIFFERENTIAL old={} fresh={} active_fresh={}",
+            "{label}_FOLD_MASK_DIFFERENTIAL old={} fresh={} active_fresh={}",
             expected_old.len(),
             fresh_expected.len(),
             col,
@@ -6733,7 +6740,7 @@ impl A1Bat {
                 kept_checks += 1;
             }
 
-            println!("A1_FOLD_KEPT oracle={} entries={}", old.oracle, len);
+            println!("{label}_FOLD_KEPT oracle={} entries={}", old.oracle, len);
         }
 
         // Independently evaluate a fixed set of folded
@@ -6782,9 +6789,9 @@ impl A1Bat {
             }
         }
 
-        println!("A1_FOLD_MAIN_COEFFICIENT_CHECKS={}", positions.len());
+        println!("{label}_FOLD_MAIN_COEFFICIENT_CHECKS={}", positions.len());
 
-        println!("A1_FOLD_KEPT_COEFFICIENT_CHECKS={kept_checks}");
+        println!("{label}_FOLD_KEPT_COEFFICIENT_CHECKS={kept_checks}");
 
         // Negative recurrence test: changing the final
         // c0 changes the final claim by (1 - 2*g).
@@ -6812,21 +6819,21 @@ impl A1Bat {
             return Err("A1 FOLD: mutation recurrence test".into());
         }
 
-        println!("A1_FOLD_MUTATION_PROPAGATED=PASS");
+        println!("{label}_FOLD_MUTATION_PROPAGATED=PASS");
 
         if single.kept_rows != kept_rows {
             return Err("A1 FOLD: output inventory".into());
         }
 
         println!(
-            "A1_FOLD_TARGET={},{},{}",
+            "{label}_FOLD_TARGET={},{},{}",
             single.target.0[0].value(),
             single.target.0[1].value(),
             single.target.0[2].value(),
         );
 
         println!(
-            "A1_FOLD_OUTPUT main={} mask_rows={} mask_columns={} kept={} kept_rows={} fresh={} next_round={}",
+            "{label}_FOLD_OUTPUT main={} mask_rows={} mask_columns={} kept={} kept_rows={} fresh={} next_round={}",
             base_len,
             single.d.len(),
             mask_len,
@@ -6838,7 +6845,7 @@ impl A1Bat {
 
         if trace {
             println!(
-                "A1_FOLD_TRACE_CARRY {next} {} {} {} {}",
+                "{label}_FOLD_TRACE_CARRY {next} {} {} {} {}",
                 single.fresh, single.masks, single.kept.len(), single.kept_rows,
             );
             emit("final", 0, 0, single.target);
@@ -6848,7 +6855,7 @@ impl A1Bat {
                 }
             }
             let form = |id: usize, c: &flashprove_iop::tensor::Form, vars: u32| {
-                println!("A1_FOLD_TRACE_FORM {id} {vars}");
+                println!("{label}_FOLD_TRACE_FORM {id} {vars}");
                 let len = 1_u64 << vars;
                 for j in [0, 1, len / 2, len - 1] {
                     emit("coefficient", id, j as usize, c.at(j));
@@ -6867,14 +6874,14 @@ impl A1Bat {
             }
         }
 
-        println!("A1_FOLD_SCALAR_RECURRENCE=PASS");
-        println!("A1_FOLD_COEFFICIENT_CHECKS=PASS");
-        println!("A1_FOLD_NATIVE=PASS");
+        println!("{label}_FOLD_SCALAR_RECURRENCE=PASS");
+        println!("{label}_FOLD_COEFFICIENT_CHECKS=PASS");
+        println!("{label}_FOLD_NATIVE=PASS");
         if reply {
-            println!("A1_REPLY_BOUNDARY round={} bytes={}", next_record.round, next_record.message_bytes);
-            println!("A1_REPLY=PENDING");
+            println!("{label}_REPLY_BOUNDARY round={} bytes={}", next_record.round, next_record.message_bytes);
+            println!("{label}_REPLY=PENDING");
         }
-        println!("A1_CS_DISCHARGE=PENDING");
+        println!("{label}_CS_DISCHARGE=PENDING");
 
         Ok(A1Fold {
             session: self.session,
@@ -6987,6 +6994,7 @@ impl A1Fold {
         self,
         proof: &[u8],
         chain: &ChainWalk,
+        source: usize,
     ) -> Result<Group3Start, String> {
         let carried = Group2Fold {
             session: self.session,
@@ -6997,8 +7005,9 @@ impl A1Fold {
             single: self.single,
             next_round: self.next_round,
         };
-        carried.read_body_cs_symbols(proof, chain, "A1")?
-            .admit_body_group(proof, chain, 4, "A1")
+        let label = format!("A{}", source / 2);
+        carried.read_body_cs_symbols(proof, chain, &label)?
+            .admit_body_group(proof, chain, source + 1, &label)
     }
 }
 

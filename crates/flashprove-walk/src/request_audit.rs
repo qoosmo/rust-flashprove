@@ -2493,7 +2493,7 @@ fn run_audit_core(
 
         if a1_fold.request.request.links.len() != 5 {
             let expected_round = a1_fold.next_round + 2;
-            let mut next = a1_fold.enter_next_body_group(&proof, first)?;
+            let mut next = a1_fold.enter_next_body_group(&proof, first, context.request_group())?;
             let group = next.session.statement().checked_group(next.group)?;
             if next.group != 4 || next.next_round != expected_round || group.in_run {
                 return Err("G2 CS: invalid live entry".into());
@@ -2839,7 +2839,19 @@ fn run_audit_core(
                 "A2_PHYSICAL_HANDOFF group={} terms={} masks={} next_round={}",
                 request_group, physical.terms.len(), physical.on_masks.len(), at + 1,
             );
-            return Err("A2 REQ: live admission pending".into());
+            let admitted = next.admit_a1(&proof, first, &physical)?;
+            if admitted.next_round != at + 1 {
+                return Err("A2 REQ: invalid live cursor".into());
+            }
+            let bat = admitted.batch_a1(&proof, first)?;
+            let folded = bat.reduce_a1_fold(&proof, first)?;
+            let next = folded.enter_next_body_group(&proof, first, request_group)?;
+            let group = next.session.statement().checked_group(next.group)?;
+            println!(
+                "GROUP6_START_HANDOFF group={} carrying={} fresh={} rows={} next_round={}",
+                next.group, next.carrying, next.fresh_mask, group.rows.len(), next.next_round,
+            );
+            return Err("G3 LOOKUP: replay pending".into());
         }
 
         if compare.contains_key("--reply") {
