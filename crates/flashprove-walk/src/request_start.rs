@@ -4924,6 +4924,15 @@ impl Group2Fold {
         proof: &[u8],
         chain: &ChainWalk,
     ) -> Result<Group2CsSymbols, String> {
+        self.read_body_cs_symbols(proof, chain, "G1")
+    }
+
+    fn read_body_cs_symbols(
+        self,
+        proof: &[u8],
+        chain: &ChainWalk,
+        trace_group: &str,
+    ) -> Result<Group2CsSymbols, String> {
         use flashprove_iop::fold;
 
         let seed_round = self.next_round;
@@ -5050,7 +5059,7 @@ impl Group2Fold {
         }
 
         let per_draw = 1 + self.single.kept_rows as usize + self.single.masks as usize;
-        let trace = std::env::var_os("FP_MIG01_G1_CS_TRACE").is_some();
+        let trace = std::env::var_os(format!("FP_MIG01_{trace_group}_CS_TRACE")).is_some();
         let mut symbols = Vec::with_capacity(draws.len());
 
         for (i, &x) in draws.iter().enumerate() {
@@ -5108,12 +5117,12 @@ impl Group2Fold {
             }
 
             if trace {
-                println!("G1_CS_TRACE_DRAW {i} {x}");
+                println!("{trace_group}_CS_TRACE_DRAW {i} {x}");
             }
             for (j, v) in y.iter().enumerate() {
                 if trace {
                     let [a, b, c] = v.0.map(|limb| limb.value());
-                    println!("G1_CS_TRACE_VALUE symbol {i} {j} {a} {b} {c}");
+                    println!("{trace_group}_CS_TRACE_VALUE symbol {i} {j} {a} {b} {c}");
                 }
                 println!(
                     "G1_CS_SYMBOL draw={} x={} symbol={} value={},{},{}",
@@ -5201,6 +5210,16 @@ pub struct Group3Start {
 
 impl Group2CsSymbols {
     pub fn admit_group3(self, proof: &[u8], chain: &ChainWalk) -> Result<Group3Start, String> {
+        self.admit_body_group(proof, chain, 3, "G1")
+    }
+
+    fn admit_body_group(
+        self,
+        proof: &[u8],
+        chain: &ChainWalk,
+        target_link: usize,
+        trace_group: &str,
+    ) -> Result<Group3Start, String> {
         use flashprove_iop::cs;
         use flashprove_iop::relation::{Part, RowKind};
 
@@ -5228,9 +5247,9 @@ impl Group2CsSymbols {
 
         let groups = request.groups().map_err(|e| e.to_string())?;
 
-        let plan = groups.get(3).ok_or("A1 CS: missing group plan")?;
+        let plan = groups.get(target_link).ok_or("A1 CS: missing group plan")?;
 
-        let link = request.request.links.get(3).ok_or("A1 CS: missing link")?;
+        let link = request.request.links.get(target_link).ok_or("A1 CS: missing link")?;
 
         if link.plain != 0 {
             return Err("A1 CS: unsupported plain prefix".into());
@@ -5238,7 +5257,7 @@ impl Group2CsSymbols {
 
         let carrying_shape = plan.carrying.ok_or("A1 CS: missing carrying shape")?;
 
-        if carrying_shape.main_rows != 2 || carrying_shape.mask_rows != 0 || plan.kept.len() != 2 {
+        if carrying_shape.main_rows != 2 || carrying_shape.mask_rows != 0 || plan.kept.len() != single.kept.len() {
             return Err("A1 CS: unexpected target geometry".into());
         }
 
@@ -5288,7 +5307,7 @@ impl Group2CsSymbols {
         let mut planned_old = Vec::new();
 
         for k in &plan.kept {
-            let id = old_bindings.resolve(&request.request, 2, k.origin.link, k.origin.message)?;
+            let id = old_bindings.resolve(&request.request, target_link - 1, k.origin.link, k.origin.message)?;
 
             planned_old.push(id);
         }
@@ -5467,7 +5486,7 @@ impl Group2CsSymbols {
             bindings.bind(k.origin.link, k.origin.message, new)?;
 
             let resolved =
-                bindings.resolve(&request.request, 3, k.origin.link, k.origin.message)?;
+                bindings.resolve(&request.request, target_link, k.origin.link, k.origin.message)?;
 
             if resolved != new || old == new {
                 return Err("A1 CS: invalid rebinding".into());
@@ -5480,12 +5499,12 @@ impl Group2CsSymbols {
         }
 
         let group = session.new_group(
-            "request link 3",
+            &format!("request link {target_link}"),
             request.request.code,
             request.request.mask_code,
         )?;
 
-        if group != 3 {
+        if group as usize != target_link {
             return Err("A1 CS: destination group identity".into());
         }
 
@@ -5502,7 +5521,7 @@ impl Group2CsSymbols {
 
             session.join(group, id, shape.life > 0)?;
 
-            bindings.bind(3, m, id)?;
+            bindings.bind(target_link, m, id)?;
 
             if shape.shape.mask_rows > 0 {
                 let free = session.admit_send_masks(id)?;
@@ -5530,60 +5549,64 @@ impl Group2CsSymbols {
 
         println!("A1_CS_OLD_ORACLE_ISOLATION=PASS");
 
-        // Negative test: missing kept transfer.
-        if cs::switch_rows_kept(
-            session.statement(),
-            &single,
-            &target,
-            carrying,
-            &transfers[..1],
-            &draws,
-            &symbols,
-        )
-        .is_ok()
-        {
-            return Err("A1 CS: missing kept transfer accepted".into());
+        if !transfers.is_empty() {
+            // Negative test: missing kept transfer.
+            if cs::switch_rows_kept(
+                session.statement(),
+                &single,
+                &target,
+                carrying,
+                &transfers[..transfers.len().saturating_sub(1)],
+                &draws,
+                &symbols,
+            )
+            .is_ok()
+            {
+                return Err("A1 CS: missing kept transfer accepted".into());
+            }
         }
 
-        // Negative test: aliased new kept identity.
-        let mut bad = transfers.clone();
+        if transfers.len() > 1 {
+            // Negative test: aliased new kept identity.
+            let mut bad = transfers.clone();
 
-        bad[1].new = bad[0].new;
+            bad[1].new = bad[0].new;
 
-        if cs::switch_rows_kept(
-            session.statement(),
-            &single,
-            &target,
-            carrying,
-            &bad,
-            &draws,
-            &symbols,
-        )
-        .is_ok()
-        {
-            return Err("A1 CS: aliased transfer accepted".into());
+            if cs::switch_rows_kept(
+                session.statement(),
+                &single,
+                &target,
+                carrying,
+                &bad,
+                &draws,
+                &symbols,
+            )
+            .is_ok()
+            {
+                return Err("A1 CS: aliased transfer accepted".into());
+            }
+
+            let mut swapped = transfers.clone();
+
+            swapped[0].old = transfers[1].old;
+            swapped[1].old = transfers[0].old;
+
+            if cs::switch_rows_kept(
+                session.statement(),
+                &single,
+                &target,
+                carrying,
+                &swapped,
+                &draws,
+                &symbols,
+            )
+            .is_ok()
+            {
+                return Err("A1 CS: swapped old identities accepted".into());
+            }
+
+            println!("A1_CS_SWAPPED_ORIGINS_REJECTED=PASS");
         }
-
-        let mut swapped = transfers.clone();
-
-        swapped[0].old = transfers[1].old;
-        swapped[1].old = transfers[0].old;
-
-        if cs::switch_rows_kept(
-            session.statement(),
-            &single,
-            &target,
-            carrying,
-            &swapped,
-            &draws,
-            &symbols,
-        )
-        .is_ok()
-        {
-            return Err("A1 CS: swapped old identities accepted".into());
-        }
-
-        println!("A1_CS_SWAPPED_ORIGINS_REJECTED=PASS");
 
         println!("A1_CS_BAD_TRANSFERS_REJECTED=PASS");
 
@@ -5684,7 +5707,7 @@ impl Group2CsSymbols {
         );
 
         println!("A1_CS_OLD_SAMPLE_TARGETS={sample_count}/{sample_count}");
-        if std::env::var_os("FP_MIG01_G1_CS_TRACE").is_some() {
+        if std::env::var_os(format!("FP_MIG01_{trace_group}_CS_TRACE")).is_some() {
             for (i, row) in gr.rows.iter().enumerate() {
                 let kind = match row.kind {
                     RowKind::Plain => 0,
@@ -5692,17 +5715,17 @@ impl Group2CsSymbols {
                     RowKind::Generator => 2,
                 };
                 let [a, b, c] = row.target.0.map(|limb| limb.value());
-                println!("G1_CS_TRACE_VALUE carry {i} {kind} {a} {b} {c}");
+                println!("{trace_group}_CS_TRACE_VALUE carry {i} {kind} {a} {b} {c}");
             }
             println!(
-                "G1_CS_TRACE_HANDOFF {} {group} {carrying} {fresh_mask} {}",
+                "{trace_group}_CS_TRACE_HANDOFF {} {group} {carrying} {fresh_mask} {}",
                 loc_round + 1, gr.rows.len(),
             );
             for (i, &id) in ids.iter().enumerate() {
                 let place = book.place(id).ok_or("A1 SEND: missing placement")?;
                 let oracle = session.statement().checked_oracle(id)?;
                 println!(
-                    "G1_CS_TRACE_ORACLE {i} {id} {} {} {} {} {}",
+                    "{trace_group}_CS_TRACE_ORACLE {i} {id} {} {} {} {} {}",
                     place.tree, place.part, oracle.shape.main_rows,
                     oracle.shape.mask_rows, oracle.sample_rows.len(),
                 );
@@ -6934,6 +6957,26 @@ pub struct A1Reply {
     pub folded: A1Fold,
     pub token: u32,
     pub vocabulary: u32,
+}
+
+impl A1Fold {
+    pub(crate) fn enter_next_body_group(
+        self,
+        proof: &[u8],
+        chain: &ChainWalk,
+    ) -> Result<Group3Start, String> {
+        let carried = Group2Fold {
+            session: self.session,
+            book: self.book,
+            request: self.request,
+            layout: self.layout,
+            bindings: self.bindings,
+            single: self.single,
+            next_round: self.next_round,
+        };
+        carried.read_body_cs_symbols(proof, chain, "A1")?
+            .admit_body_group(proof, chain, 4, "A1")
+    }
 }
 
 impl A1Fold {

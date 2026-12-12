@@ -2480,7 +2480,17 @@ fn run_audit_core(
         println!("A1_LIVE_FOLD_NATIVE=PASS");
 
         if a1_fold.request.request.links.len() != 5 {
-            return Err("A1 CS: next layer group admission pending".into());
+            let expected_round = a1_fold.next_round + 2;
+            let next = a1_fold.enter_next_body_group(&proof, first)?;
+            let group = next.session.statement().checked_group(next.group)?;
+            if next.group != 4 || next.next_round != expected_round || group.in_run {
+                return Err("G2 CS: invalid live entry".into());
+            }
+            println!(
+                "GROUP4_START_HANDOFF group={} carrying={} fresh={} rows={} next_round={}",
+                next.group, next.carrying, next.fresh_mask, group.rows.len(), next.next_round,
+            );
+            return Err("G2 LOOKUP: next layer replay pending".into());
         }
 
         if compare.contains_key("--reply") {
