@@ -2204,7 +2204,7 @@ fn run_audit_core(
         if bz.matrix.size_i != 32 || bz.matrix.size_c != 1 << digits.forest.geometry.d {
             return Err("A1 DIGITS: BZ geometry".into());
         }
-        digits.forest.trace(context.name(), state);
+        digits.forest.trace(&context.name(), state);
 
         println!(
             "A1_DIGIT_STATE key_bits={} leaf_bits={} slots={} equations={} next_round={}",
@@ -2775,7 +2775,28 @@ fn run_audit_core(
                 "GROUP5_START_HANDOFF group={} carrying={} fresh={} rows={} next_round={}",
                 next.group, next.carrying, next.fresh_mask, group.rows.len(), next.next_round,
             );
-            return Err("A2 LOOKUP: replay pending".into());
+            let request_group = next.group as usize;
+            let context = crate::attention_lookup::AttentionContext::from_live_entry(
+                request_group, next.next_round, &policy,
+            )?;
+            let link = &next.request.request.links[request_group];
+            let mask_message = link.messages.iter().position(|m| m.shape.mask_rows > 0)
+                .ok_or("A2 LOOKUP: missing mask message")?;
+            let mask_oracle = next.bindings.resolve(
+                &next.request.request, request_group, request_group, mask_message,
+            )?;
+            let mask_capacity = next.session.left(mask_oracle)? as usize;
+            let attention = crate::attention_lookup::run_group(
+                &proof, first, &policy, &scales, context, mask_capacity,
+            )?;
+            println!(
+                "A2_LOOKUP_HANDOFF group={} slots={} equations={} next_round={}",
+                request_group,
+                attention.state.next_slot,
+                attention.state.equations.len(),
+                attention.state.at + 1,
+            );
+            return Err("A2 LEAVES: replay pending".into());
         }
 
         if compare.contains_key("--reply") {

@@ -476,7 +476,7 @@ impl AttentionContext {
         let topology = SegmentTopology::from_policy(policy)?;
         let segment = topology.segments.get(request_group)
             .ok_or("attention: live segment outside policy topology")?;
-        if segment.kind != SegmentKind::Attention || segment.group > 1 || first_round < 1667 {
+        if segment.kind != SegmentKind::Attention || first_round < 1667 {
             return Err("attention: invalid live segment".into());
         }
         Ok(Self { request_group, model_group: segment.group, first_round })
@@ -509,12 +509,8 @@ impl AttentionContext {
             .ok_or("attention: round offset overflow")
     }
 
-    pub fn name(self) -> &'static str {
-        match self.model_group {
-            0 => "A0",
-            1 => "A1",
-            _ => unreachable!(),
-        }
+    pub fn name(self) -> String {
+        format!("A{}", self.model_group)
     }
 }
 
@@ -714,16 +710,17 @@ pub fn run_group(
         state.next_slot,
     );
 
-    if context.model_group() == 1 && std::env::var_os("FP_MIG01_A1_LOOKUP_TRACE").is_some() {
+    let name = context.name();
+    if std::env::var_os(format!("FP_MIG01_{name}_LOOKUP_TRACE")).is_some() {
         let f = &public.forest;
         println!(
-            "A1_FOREST_GEOMETRY {} {} {} {} {} {d} {} {}",
+            "{name}_FOREST_GEOMETRY {} {} {} {} {} {d} {} {}",
             state.at + 1, public.calls.len(), f.dt, f.rk, f.nt,
             state.next_slot, state.equations.len(),
         );
         let emit = |kind: &str, row, j, value: E| {
             let [a, b, c] = value.0.map(Fp::value);
-            println!("A1_FOREST_VALUE {kind} {row} {j} {a} {b} {c}");
+            println!("{name}_FOREST_VALUE {kind} {row} {j} {a} {b} {c}");
         };
         emit("theta", 0, 0, theta);
         emit("alpha", 0, 0, alpha);
