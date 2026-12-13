@@ -28,7 +28,11 @@ equations. Smallness reception matches all eight matrix geometries and
 all 2,649,984 received trits per fixture at round 47457. Rust also
 checks that the 21 functional tables cover the live U3 span and align
 with the three plane offsets. Both small audit fixtures pass through
-their terminal LIN checks. Full-size digit forest replay, its committed
+their terminal LIN checks. On the final implementation, the isolated
+release workspace passed 815 tests with zero failures and five ignored.
+The serial authorized CLI differential passed 22/22. Workspace formatting
+still reports differences, and strict Clippy stops on two blank lines
+after doc comments in `crates/flashprove-iop/src/relation.rs`. Full-size digit forest replay, its committed
 array bindings, and the terminal public verdicts remain open.
 
 
@@ -1993,4 +1997,14 @@ for profile in full-size full-size-clipped-gap; do
 done
 
 CARGO_TARGET_DIR="$PWD/target/mig01-validation" cargo test --workspace --release --offline --locked
+```
+
+Build the CLI and fixture helper in the same isolated target directory
+used for the release suite, and run the authorized controls serially.
+
+```bash
+export CARGO_TARGET_DIR="$PWD/target/mig01-validation"
+cargo build --release --offline --locked -p flashprove-cli --bin flashprove
+cargo build --release --offline --locked -p flashprove-verifier --example mig01_fixture
+python3 scripts/authorized_rejection_differential.py --upstream "$UPSTREAM"   --cpp "$CP_VERIFY" --rust "$CARGO_TARGET_DIR/release/flashprove"   --fixture-helper "$CARGO_TARGET_DIR/release/examples/mig01_fixture" --jobs 1
 ```
