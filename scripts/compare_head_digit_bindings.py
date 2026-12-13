@@ -33,6 +33,7 @@ def main():
     ]
     if terms != expected or any(counts[k] != n for k, n in {
         b"H_BINDING_ROW": 4,
+        b"H_BINDING_SLOT": 33,
         b"H_BINDING_R": 352,
         b"H_BINDING_C": 776192,
     }.items()):
