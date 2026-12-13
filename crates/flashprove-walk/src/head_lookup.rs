@@ -4247,7 +4247,10 @@ mod tests {
 
         assert_eq!(a.hidden.constant, head_base(3 * 128 * (1 + 256 + 65536)),);
 
-        assert!(head_gap(6401, 5, E::ONE).is_err());
+        let relocated = head_gap(60288, 5, head_base(3)).unwrap();
+        assert_eq!(relocated.hidden.constant, a.hidden.constant);
+        assert!(a.entries.iter().zip(&relocated.entries)
+            .all(|((&index, &value), (&at, &actual))| at == index - 6400 + 60288 && value == actual));
         assert!(head_gap(6400, 6, E::ONE).is_err());
     }
 
