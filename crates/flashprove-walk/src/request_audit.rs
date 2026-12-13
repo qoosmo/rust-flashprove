@@ -2897,7 +2897,7 @@ fn run_audit_core(
                 "FULL_SIZE_REPLY_HANDOFF next_round={} token={} vocabulary={}",
                 reply.folded.next_round, reply.token, reply.vocabulary,
             );
-            let head = reply.read_full_head_symbols(&proof, first)?.admit_head(&proof, first)?;
+            let mut head = reply.read_full_head_symbols(&proof, first)?.admit_head(&proof, first)?;
             println!(
                 "FULL_SIZE_HEAD_HANDOFF group={} carrying={} fresh={} next_round={}",
                 head.group, head.carrying, head.fresh_mask, head.next_round,
@@ -2964,6 +2964,33 @@ fn run_audit_core(
                 weight.join.policy.ledger.endpoints.covered.functional.bindings.digits.small.norm.planes.lookup.state.at + 1,
                 weight.merge.outgoing_slot, weight.pending.first(), weight.pending.last(),
             );
+            let model_groups = group / 2;
+            if lin_pending_rows_live.len() != model_groups || lin_pending_masks.len() != model_groups {
+                return Err("HEAD LIN: pending inventory mismatch".into());
+            }
+            let mask = head.session.take_masks(index_masks, 1)?[0];
+            let pending = &weight.pending;
+            if std::env::var_os("FP_MIG01_HEAD_PENDING_LIN_TRACE").is_some() {
+                println!(
+                    "H_PENDING_LIN_GEOMETRY {} {} {} {} {} {} {}",
+                    pending.matrix_rows(), pending.first(), pending.last(), pending.psi().len(),
+                    weight.merge.outgoing_slot, mask.oracle, mask.index,
+                );
+                let emit = |name: &str, index: usize, value: flashprove_field::Ext3| {
+                    let [a, b, c] = value.0.map(flashprove_field::Fp::value);
+                    println!("H_PENDING_LIN_VALUE {name} {index} {a} {b} {c}");
+                };
+                emit("target", 0, pending.target());
+                emit("beta", 0, pending.beta());
+                for (index, &value) in pending.psi().iter().enumerate() {
+                    emit("point", index, value);
+                }
+                for (index, &value) in pending.values().iter().enumerate() {
+                    emit("gamma", pending.first() + index, value);
+                }
+            }
+            lin_pending_rows_live.push(pending.clone());
+            lin_pending_masks.push(mask);
             let settlement = weight.prepare_settlement(first)?;
             println!(
                 "FULL_SIZE_HEAD_READ_HANDOFF claims={} reads={} ties={} u3={}",
