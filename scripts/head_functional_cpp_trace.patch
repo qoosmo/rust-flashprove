@@ -1,0 +1,45 @@
+--- a/verifier/src/vf_output_head_check.inc
++++ b/verifier/src/vf_output_head_check.inc
+@@ -136,6 +136,8 @@
+   tH.rowU = pscRow(F, tH.p, F.shown(tH.sEnd) * F.shown(tH.sEnd + 1));
+   const u32 sV = tH.sEnd + 1;
+   // The prover commits to U3, the evaluation tables: entry (c, g) = sum_i phi[i] M[g L + i][c].
++  if (getenv("FP_MIG01_HEAD_FUNCTIONAL_TRACE"))
++    fprintf(stderr, "H_FUNCTIONAL_TRACE_HANDOFF %zu %u\n", tr.one.queries() + 1, slot);
+   rootInH(F, tr, {(int)iU3});
+   auto lastLa = [&](const vector<Ex> &z) {
+     return lastOf(z, la);
+@@ -205,6 +207,33 @@
+   addFun(iBH, 1, mb, forestPhiP((int)h.lmbH), "bH-pin");
+   if (p != hp.nU[2]) refuse("internal-W-length-H");
+   tl.closeFuns(fun);
++  if (getenv("FP_MIG01_HEAD_FUNCTIONAL_TRACE")) {
++    auto limbs = [](const Ex &x) {
++      fprintf(stderr, "%llu %llu %llu\n", (unsigned long long)eC(x, 0),
++              (unsigned long long)eC(x, 1), (unsigned long long)eC(x, 2));
++    };
++    for (size_t i = 0; i < fun.size(); ++i) {
++      const HFun &fn = fun[i];
++      const TMat &matrix = tl.mats[fn.M];
++      string name = fn.name.substr(F.G_.size());
++      const size_t dot = name.rfind('.');
++      if (dot != string::npos) name.resize(dot);
++      const u64 segments = matrix.m / fn.L;
++      fprintf(stderr, "H_FUNCTIONAL_TRACE_TABLE %zu %s %d %llu %llu %llu %llu\n",
++              i, name.c_str(), fn.M, (unsigned long long)fn.at,
++              (unsigned long long)(matrix.k * segments), (unsigned long long)fn.L,
++              (unsigned long long)segments);
++      for (size_t j = 0; j < fn.phi.size(); ++j) {
++        fprintf(stderr, "H_FUNCTIONAL_TRACE_PHI %zu %zu ", i, j);
++        limbs(fn.phi[j]);
++      }
++    }
++    for (size_t t = 0; t < T; ++t)
++      fprintf(stderr, "H_FUNCTIONAL_TRACE_COST %zu %u %u %u %u\n", t, tokv[t],
++              (unsigned)hOn[t], (unsigned)hOnC[t], hWin[t]);
++    fprintf(stderr, "H_FUNCTIONAL_TRACE_ERC ");
++    limbs(ERC);
++  }
+   auto tabAt = [&](const string &n) {
+     auto it = tab.find(n);
+     if (it == tab.end()) refuse("internal-table-" + n);
