@@ -1,6 +1,6 @@
 # FlashProve Rust migration handoff
 
-Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `9ebe7f3`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
+Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `dd99206`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
 
 Resume CPU prover work from `migration/mig02-merkle-generation` at `9d424b902179b9369e3f2422f36f3e1f9b224acb`. The branch validates CPU row encoding, oracle assembly and openings, OS-sourced leaf salts and unbiased field coins, encoding tails, SEND masks and pre-commit SEND sample pad placement. The field admission and 36 mask components match pinned C++. A separate C++ vector matches 168 pad coefficients across base main, cubic main and cubic mask tables. Nine release tests and targeted strict Clippy passed. SEND answer and state integration, pad readback across engine transfers, indexed session randomness, transcript writing and sumcheck generation remain open. [Field coins](https://github.com/qoosmo/rust-flashprove/blob/63d88ed16cd5269946cfc3565f74edb54ffd1177/docs/migration/MIG-02-CPU-FIELD-COINS.md) · [SEND pads](https://github.com/qoosmo/rust-flashprove/blob/9d424b902179b9369e3f2422f36f3e1f9b224acb/docs/migration/MIG-02-CPU-SEND-PADS.md)
 
@@ -37,7 +37,12 @@ forest and ZZ/BZ bindings at round 48203. Per fixture, 75 coordinates,
 70 equations and 1,330 forest coefficients match pinned C++. All four
 bindings match on five terms, 352 row weights, 776,192 column weights and
 33 affine coefficients. The isolated release suite passed 815 tests with
-zero failures and five ignored. The public full-size verdicts remain open.
+zero failures and five ignored. Both fixtures also match all 761,856 functional weights across 21 U3 tables,
+with 61,680 entries and 1,000 charged positions. The 93-read schedule
+matches the reference inventory through allocation. The settled read
+projections remain open. All four endpoints and 22 ledger equations match
+pinned C++, with 999 U3 coefficients and 33 slot coefficients per fixture.
+The public full-size verdicts remain open.
 
 
 ## Verifier evidence
@@ -184,7 +189,7 @@ for profile in full-size full-size-clipped-gap; do
   grep -F 'G1_CS_HANDOFF group=2 fresh=19 kept=2 kept_rows=12 next_round=5838' "$profile-audit.log"
   grep -F 'GROUP3_START_HANDOFF group=3 carrying=22 fresh=26 rows=3288 next_round=5840' "$profile-audit.log"
   grep -F 'A1_LOOKUP_HANDOFF group=3 model_group=1 slots=1720 equations=78 next_round=6773 key_bits=29 table_bits=23' "$profile-audit.log"
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-audit.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-audit.log"
 done
 cargo test --workspace --release --offline --locked
 cargo build --release --locked --offline \
@@ -423,7 +428,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_MERGE_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-merge-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-g1-merge-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-g1-merge-rust.log"
   python3 scripts/compare_g1_weight_merge.py \
     "$profile-g1-merge-rust.log" "$profile-g1-merge-cpp.log"
 done
@@ -464,7 +469,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_FACTORS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-factors-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-g1-factors-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-g1-factors-rust.log"
   python3 scripts/compare_g1_weight_factors.py \
     "$profile-g1-factors-rust.log" "$profile-g1-factors-cpp.log"
 done
@@ -503,7 +508,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_PENDING_LIN_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-pending-lin-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-g1-pending-lin-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-g1-pending-lin-rust.log"
   python3 scripts/compare_g1_pending_lin.py \
     "$profile-g1-pending-lin-rust.log" "$profile-g1-pending-lin-cpp.log"
 done
@@ -542,7 +547,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_SMALLNESS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-smallness-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-g1-smallness-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-g1-smallness-rust.log"
   python3 scripts/compare_g1_smallness.py \
     "$profile-g1-smallness-rust.log" "$profile-g1-smallness-cpp.log"
 done
@@ -581,7 +586,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_DIGIT_FOREST_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-digit-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-g1-digit-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-g1-digit-rust.log"
   python3 scripts/compare_g1_digit_forest.py \
     "$profile-g1-digit-rust.log" "$profile-g1-digit-cpp.log"
 done
@@ -620,7 +625,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_DIGIT_BINDINGS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-bindings-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-g1-bindings-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-g1-bindings-rust.log"
   python3 scripts/compare_g1_digit_bindings.py \
     "$profile-g1-bindings-rust.log" "$profile-g1-bindings-cpp.log"
 done
@@ -659,7 +664,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_FUNCTIONAL_READ_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-reads-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-g1-reads-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-g1-reads-rust.log"
   python3 scripts/compare_g1_functional_reads.py \
     "$profile-g1-reads-rust.log" "$profile-g1-reads-cpp.log"
 done
@@ -698,7 +703,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_ORDERED_SETTLEMENT_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-ordered-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-g1-ordered-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-g1-ordered-rust.log"
   python3 scripts/compare_g1_ordered_settlement.py \
     "$profile-g1-ordered-rust.log" "$profile-g1-ordered-cpp.log"
 done
@@ -737,7 +742,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_PHYSICAL_REQ_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-physical-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-g1-physical-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-g1-physical-rust.log"
   python3 scripts/compare_g1_physical_req.py \
     "$profile-g1-physical-rust.log" "$profile-g1-physical-cpp.log"
 done
@@ -776,7 +781,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_REQ_ADMISSION_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-admit-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-g1-admit-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-g1-admit-rust.log"
   python3 scripts/compare_g1_req_admission.py \
     "$profile-g1-admit-rust.log" "$profile-g1-admit-cpp.log"
 done
@@ -815,7 +820,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_G1_BAT_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-bat-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-g1-bat-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-g1-bat-rust.log"
   python3 scripts/compare_g1_bat.py \
     "$profile-g1-bat-rust.log" "$profile-g1-bat-cpp.log"
 done
@@ -854,7 +859,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_G1_FOLD_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-fold-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-g1-fold-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-g1-fold-rust.log"
   python3 scripts/compare_g1_fold.py \
     "$profile-g1-fold-rust.log" "$profile-g1-fold-cpp.log"
 done
@@ -893,7 +898,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_G1_CS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-cs-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-g1-cs-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-g1-cs-rust.log"
   python3 scripts/compare_g1_cs.py \
     "$profile-g1-cs-rust.log" "$profile-g1-cs-cpp.log"
 done
@@ -932,7 +937,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_A1_LOOKUP_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-a1-lookup-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-a1-lookup-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-a1-lookup-rust.log"
   python3 scripts/compare_a1_lookup.py \
     "$profile-a1-lookup-rust.log" "$profile-a1-lookup-cpp.log"
 done
@@ -976,7 +981,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-leaf-cpp.log" ;;
   esac
   grep -F 'A1_LEAF_HANDOFF group=3 slots=1812 equations=79 next_round=6824 calls=4' "$profile-a1-leaf-rust.log"
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-a1-leaf-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-a1-leaf-rust.log"
   python3 scripts/compare_a1_leaf.py \
     "$profile-a1-leaf-rust.log" "$profile-a1-leaf-cpp.log"
 done
@@ -1020,7 +1025,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-score-cpp.log" ;;
   esac
   grep -F 'A1_SCORE_STATE slots=2011 equations=79 next_round=6861' "$profile-a1-score-rust.log"
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-a1-score-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-a1-score-rust.log"
   python3 scripts/compare_a1_score.py \
     "$profile-a1-score-rust.log" "$profile-a1-score-cpp.log"
 done
@@ -1064,7 +1069,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-values-cpp.log" ;;
   esac
   grep -F 'A1_VALUE_STATE slots=2285 equations=79 next_round=6913' "$profile-a1-values-rust.log"
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-a1-values-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-a1-values-rust.log"
   python3 scripts/compare_a1_values.py \
     "$profile-a1-values-rust.log" "$profile-a1-values-cpp.log"
 done
@@ -1108,7 +1113,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-maxima-cpp.log" ;;
   esac
   grep -F 'A1_ARITHMETIC_HANDOFF group=3 model_group=1 slots=2884 equations=79 next_round=6986' "$profile-a1-maxima-rust.log"
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-a1-maxima-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-a1-maxima-rust.log"
   python3 scripts/compare_a1_maxima.py \
     "$profile-a1-maxima-rust.log" "$profile-a1-maxima-cpp.log"
 done
@@ -1152,7 +1157,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-reads-cpp.log" ;;
   esac
   grep -F 'A1_READ_HANDOFF families=24 coefficients=909312' "$profile-a1-reads-rust.log"
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-a1-reads-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-a1-reads-rust.log"
   python3 scripts/compare_a1_reads.py \
     "$profile-a1-reads-rust.log" "$profile-a1-reads-cpp.bin"
 done
@@ -1196,7 +1201,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-smallness-cpp.log" ;;
   esac
   grep -F 'A1_SMALL_STATE matrices=5 trits=1311744 entries=60640 reads=80 next_round=6991' "$profile-a1-smallness-rust.log"
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-a1-smallness-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-a1-smallness-rust.log"
   python3 scripts/compare_a1_smallness.py \
     "$profile-a1-smallness-rust.log" "$profile-a1-smallness-cpp.log"
 done
@@ -1240,7 +1245,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-digits-cpp.log" ;;
   esac
   grep -F 'A1_DIGIT_STATE key_bits=26 leaf_bits=16 slots=4190 equations=148 next_round=7707' "$profile-a1-digits-rust.log"
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-a1-digits-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-a1-digits-rust.log"
   python3 scripts/compare_a1_digit_forest.py \
     "$profile-a1-digits-rust.log" "$profile-a1-digits-cpp.log"
 done
@@ -1284,7 +1289,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-bindings-cpp.log" ;;
   esac
   grep -F 'A1_SETTLEMENT_STATE group=3 ordinary=609 claims=767 ties=5 reads=80 slots=4190 equations=148 next_round=7708' "$profile-a1-bindings-rust.log"
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-a1-bindings-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-a1-bindings-rust.log"
   python3 scripts/compare_a1_digit_bindings.py \
     "$profile-a1-bindings-rust.log" "$profile-a1-bindings-cpp.log"
 done
@@ -1328,7 +1333,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-physical-cpp.log" ;;
   esac
   grep -F 'A1_PHYSICAL_ASSEMBLY_NATIVE=PASS' "$profile-a1-physical-rust.log"
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-a1-physical-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-a1-physical-rust.log"
   python3 scripts/compare_a0_physical_exact.py --a1 \
     "$profile-a1-physical-rust.log" "$profile-a1-physical-cpp.log"
 done
@@ -1372,7 +1377,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-admit-cpp.log" ;;
   esac
   grep -F 'A1_LIVE_REQ_ADMISSION_NATIVE=PASS' "$profile-a1-admit-rust.log"
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-a1-admit-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-a1-admit-rust.log"
   python3 scripts/compare_a1_req_admission.py \
     "$profile-a1-admit-rust.log" "$profile-a1-admit-cpp.log"
 done
@@ -1416,7 +1421,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-bat-cpp.log" ;;
   esac
   grep -F 'A1_LIVE_BAT_NATIVE=PASS' "$profile-a1-bat-rust.log"
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-a1-bat-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-a1-bat-rust.log"
   python3 scripts/compare_a1_bat.py \
     "$profile-a1-bat-rust.log" "$profile-a1-bat-cpp.log"
 done
@@ -1460,7 +1465,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-fold-cpp.log" ;;
   esac
   grep -F 'A1_LIVE_FOLD_NATIVE=PASS' "$profile-a1-fold-rust.log"
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-a1-fold-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-a1-fold-rust.log"
   python3 scripts/compare_a1_fold.py \
     "$profile-a1-fold-rust.log" "$profile-a1-fold-cpp.log"
 done
@@ -1504,7 +1509,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-cs-cpp.log" ;;
   esac
   grep -F 'GROUP4_START_HANDOFF group=4 carrying=29 fresh=34 rows=1316 next_round=7719' "$profile-a1-cs-rust.log"
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-a1-cs-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-a1-cs-rust.log"
   python3 scripts/compare_a1_cs.py \
     "$profile-a1-cs-rust.log" "$profile-a1-cs-cpp.log"
 done
@@ -1548,7 +1553,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-g2-forest-cpp.log" ;;
   esac
   grep -F 'G2_PLANE_HANDOFF group=4 slots=1930 equations=81 bit_slot=1929 u3_length=407226 next_round=8765' "$profile-g2-forest-rust.log"
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-g2-forest-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-g2-forest-rust.log"
   python3 scripts/compare_g2_forest.py \
     "$profile-g2-forest-rust.log" "$profile-g2-forest-cpp.log"
 done
@@ -1592,7 +1597,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-g2-join-cpp.log" ;;
   esac
   grep -F 'G2_PUBLIC_JOIN_HANDOFF group=4 calls=8 segments=34 next_round=8765' "$profile-g2-join-rust.log"
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-g2-join-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-g2-join-rust.log"
   python3 scripts/compare_g2_padding_join.py \
     "$profile-g2-join-rust.log" "$profile-g2-join-cpp.log"
 done
@@ -1636,7 +1641,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-g2-stack-cpp.log" ;;
   esac
   grep -F 'G2_STACK_HANDOFF group=4 panels=18 ends=37 next_slot=2546 next_round=8852' "$profile-g2-stack-rust.log"
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-g2-stack-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-g2-stack-rust.log"
   python3 scripts/compare_full_size_line.py compare \
     "$profile-g2-stack-rust.log" "$profile-g2-stack-cpp.log" --g2
   python3 scripts/compare_full_size_stack.py compare \
@@ -1682,7 +1687,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-g2-semantics-cpp.log" ;;
   esac
   grep -F 'G2_SEMANTICS_HANDOFF equations=439 slots=2656 next_round=8911' "$profile-g2-semantics-rust.log"
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-g2-semantics-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-g2-semantics-rust.log"
   python3 scripts/compare_full_size_gated.py compare \
     "$profile-g2-semantics-rust.log" "$profile-g2-semantics-cpp.log" 26 24 --g2
   python3 scripts/compare_full_size_semantics.py compare \
@@ -1729,7 +1734,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-g2-weights-cpp.log" ;;
   esac
   grep -F 'G2_SEMANTICS_HANDOFF equations=439 slots=2656 next_round=8911' "$profile-g2-weights-rust.log"
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-g2-weights-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-g2-weights-rust.log"
   for compare in compare_g2_weight_merge.py compare_g2_weight_factors.py compare_g2_pending_lin.py; do
     python3 "scripts/$compare" "$profile-g2-weights-rust.log" "$profile-g2-weights-cpp.log"
   done
@@ -1840,7 +1845,7 @@ for profile in full-size full-size-clipped-gap; do
     "$p" audit > "$profile-a2-lookup-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
   grep -F 'A2_LOOKUP_HANDOFF group=5 slots=1720 equations=78 next_round=10630' "$profile-a2-lookup-rust.log"
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-a2-lookup-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-a2-lookup-rust.log"
   python3 scripts/compare_a2_lookup.py \
     "$profile-a2-lookup-rust.log" "$profile-a2-lookup-cpp.log"
 done
@@ -1881,7 +1886,7 @@ for profile in full-size full-size-clipped-gap; do
     "$p" audit > "$profile-a2-arithmetic-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
   grep -F 'A2_ARITHMETIC_HANDOFF group=5 slots=2884 equations=79 next_round=10843' "$profile-a2-arithmetic-rust.log"
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-a2-arithmetic-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-a2-arithmetic-rust.log"
   for stage in leaf score values maxima; do
     python3 "scripts/compare_a2_$stage.py" "$profile-a2-arithmetic-rust.log" "$profile-a2-arithmetic-cpp.log"
   done
@@ -1946,7 +1951,7 @@ for profile in full-size full-size-clipped-gap; do
 done
 ```
 
-Continue from head functional reads at round 48203. Then complete head
+Continue from the head acceptance-policy equations at round 48203. Then complete lookup join, weight merge, read projections and head
 claim settlement, the head's pending LIN and physical request. Finish terminal IOPP, BATT and
 LIN before full-size public acceptance and expanded C++ differential
 coverage.
@@ -1994,7 +1999,7 @@ for profile in full-size full-size-clipped-gap; do
   status=0
   FP_MIG01_QUIET_GEOMETRY=1 target/release/mig01_inference_replay "$p" audit     > "$profile-head-norm-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size functional reads replay pending' "$profile-head-norm-rust.log"
+  grep -F 'HEAD: full-size policy equation replay pending' "$profile-head-norm-rust.log"
   python3 scripts/compare_head_norm.py "$profile-head-norm-rust.log" "$profile-head-norm-cpp.log"
   python3 scripts/compare_head_smallness.py "$profile-head-norm-rust.log" "$profile-head-norm-cpp.log"
 done
@@ -2037,4 +2042,18 @@ for profile in full-size full-size-clipped-gap; do
   python3 scripts/compare_head_digit_forest.py "$profile-head-digits-rust.log" "$profile-head-digits-cpp.log"
   python3 scripts/compare_head_digit_bindings.py "$profile-head-digits-rust.log" "$profile-head-digits-cpp.log"
 done
+```
+
+## Full-size head functional weights, endpoints and ledger
+
+Apply `scripts/head_functional_cpp_trace.patch` and
+`scripts/head_endpoint_ledger_cpp_trace.patch` to clean pinned source.
+Build as above and run both fixtures using the same exact/clipped
+arguments as in the digit-forest reproduction. Set
+`FP_MIG01_HEAD_FUNCTIONAL_TRACE=1` and
+`FP_MIG01_HEAD_ENDPOINT_LEDGER_TRACE=1` for both verifiers.
+
+```bash
+python3 scripts/compare_head_functional.py "$rust_log" "$cpp_log"
+python3 scripts/compare_head_endpoint_ledger.py "$rust_log" "$cpp_log"
 ```
