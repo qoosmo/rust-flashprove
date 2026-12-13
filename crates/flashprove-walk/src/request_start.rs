@@ -8584,14 +8584,16 @@ impl HeadStart {
         use flashprove_iop::relation::{Row, RowKind};
         use flashprove_iop::{bat, fold};
 
-        if self.group != 4
-            || self.next_round != 7984
+        let link = self.group as usize;
+        let reference = link == 4;
+        if link + 1 != self.request.request.links.len()
+            || (reference && (self.next_round != 7984
             || self.carrying != 29
             || self.fresh_mask != 32
             || self.session.left(31)? != 5312
             || self.session.statement()
                 .checked_group(self.group)?
-                .rows.len() != 875
+                .rows.len() != 875))
         {
             return Err("H BAT: invalid entry state".into());
         }
@@ -8613,21 +8615,21 @@ impl HeadStart {
         let plans = self.request.groups()
             .map_err(|e| e.to_string())?;
 
-        let plan = plans.get(4)
+        let plan = plans.get(link)
             .ok_or("H BAT: missing group plan")?;
 
         let input = self.session.begin_run(self.group)?;
 
         if input.layout.k != plan.k
             || input.layout.h != plan.h
-            || input.layout.k != 8
+            || (reference && input.layout.k != 8)
         {
             return Err("H BAT: group geometry".into());
         }
 
         let members = &input.layout.members;
 
-        if members != &[29, 30, 31, 33, 34] {
+        if reference && members != &[29, 30, 31, 33, 34] {
             return Err(format!(
                 "H BAT: member inventory {members:?}"
             ));
@@ -8650,10 +8652,9 @@ impl HeadStart {
 
         let non_generators = input.rows.len() - generators;
 
-        if sample_count != 5
-            || generators != 872
-            || plain != 3
-            || input.rows.len() != 875 + sample_count
+        if non_generators != plain + sample_count || plain < 2
+            || (reference && (sample_count != 5 || generators != 872 || plain != 3
+                || input.rows.len() != 875 + sample_count))
         {
             return Err(format!(
                 "H BAT: row inventory total={} plain={} samples={} generators={}",
@@ -8667,12 +8668,11 @@ impl HeadStart {
         // CS carries one relation and one inherited
         // sample, both represented as Plain rows.
         // H REQ adds the third Plain row.
-        if non_generators != 8
-            || input.rows[..3].iter()
+        if input.rows[..plain].iter()
                 .any(|r| r.kind != RowKind::Plain)
-            || input.rows[3..8].iter()
+            || input.rows[plain..non_generators].iter()
                 .any(|r| r.kind != RowKind::Sample)
-            || input.rows[8..].iter()
+            || input.rows[non_generators..].iter()
                 .any(|r| r.kind != RowKind::Generator)
         {
             return Err("H BAT: row ordering".into());
@@ -8712,6 +8712,27 @@ impl HeadStart {
             input.rows.len(),
         );
 
+        let trace = std::env::var_os("FP_MIG01_HEAD_BAT_TRACE").is_some();
+        let emit = |kind: &str, row, index, x: E| {
+            let [a, b, c] = x.0.map(|limb| limb.value());
+            println!("H_BAT_TRACE_VALUE {kind} {row} {index} {a} {b} {c}");
+        };
+        if trace {
+            println!(
+                "H_BAT_TRACE_LAYOUT {bat_round} {} {} {} {} {}",
+                input.layout.k, input.layout.h, input.layout.log_ell,
+                input.layout.log_ell_zk, input.rows.len(),
+            );
+            for (i, &id) in members.iter().enumerate() {
+                println!(
+                    "H_BAT_TRACE_MEMBER {id} {} {} {}",
+                    u8::from(input.layout.kept[i]), input.layout.main_first[i],
+                    input.layout.mask_first[i],
+                );
+            }
+            emit("theta", 0, 0, theta);
+        }
+
         let mut target = E::ZERO;
         let mut power = E::ONE;
 
@@ -8723,6 +8744,14 @@ impl HeadStart {
                 r.target,
             );
 
+            if trace {
+                let kind = match r.kind {
+                    RowKind::Plain => 0,
+                    RowKind::Sample => 1,
+                    RowKind::Generator => 2,
+                };
+                emit("input", i, kind, r.target);
+            }
             target += power * r.target;
             power *= theta;
         }
@@ -8798,6 +8827,27 @@ impl HeadStart {
             row.target.0[2].value(),
         );
 
+        if trace {
+            emit("target", 0, 0, row.target);
+            for (j, &value) in row.d.iter().enumerate() {
+                emit("mask", 0, j, value);
+            }
+            let form = |id: usize, c: &flashprove_iop::tensor::Form, vars: u32| {
+                println!("H_BAT_TRACE_FORM {id} {vars}");
+                for j in 0..2 {
+                    let point: Vec<_> = (0..vars)
+                        .map(|v| E::from_base(Fp::from_canonical((j + 1) * u64::from(v + 2) + 3).unwrap()))
+                        .collect();
+                    emit("mle", id, j as usize, c.mle(&point, vars));
+                }
+            };
+            form(0, &row.c, fold_shape.layout.k + fold_shape.layout.log_ell);
+            for kept in &row.kept {
+                let vars = self.session.statement().table_bits(kept.oracle, flashprove_iop::relation::Part::Main);
+                form(kept.oracle as usize, &kept.c, vars);
+            }
+        }
+
         println!("H_BAT_SCALAR_RECURRENCE=PASS");
         println!("H_FOLD_INPUT_VALIDATED=PASS");
         println!("H_BAT_NATIVE=PASS");
@@ -8841,13 +8891,12 @@ impl HeadBat {
         let h = self.fold_shape.layout.h;
         let first = self.next_round;
 
-        if k != 8
-            || h != 0
-            || first != 7985
-            || self.group != 4
-            || self.fresh_mask != 32
+        let reference = self.group == 4;
+        let mask_columns = self.session.statement().codes().mask[self.fold_shape.mask_code as usize].ell;
+        if k == 0 || h != 0
+            || (reference && (k != 8 || first != 7985 || self.fresh_mask != 32))
             || !self.row.kept.is_empty()
-            || self.row.d.len() != 8192
+            || self.row.d.len() as u64 != mask_columns
         {
             return Err(
                 "H FOLD: invalid entry state".into()
@@ -8888,6 +8937,19 @@ impl HeadBat {
             "H_FOLD_START round={} k={} h={} sigma={:?} epsilon={:?} target={:?}",
             first, k, h, sigma, eps, direct,
         );
+
+        let trace = std::env::var_os("FP_MIG01_HEAD_FOLD_TRACE").is_some();
+        let emit = |kind: &str, row, index, value: E| {
+            let [a, b, c] = value.0.map(|limb| limb.value());
+            println!("H_FOLD_TRACE_VALUE {kind} {row} {index} {a} {b} {c}");
+        };
+        if trace {
+            println!("H_FOLD_TRACE_START {first} {k} {h}");
+            emit("sigma", 0, 0, sigma);
+            emit("epsilon", 0, 0, eps);
+            emit("bat", 0, 0, self.row.target);
+            emit("initial", 0, 0, direct);
+        }
 
         let mut gamma = Vec::with_capacity(k as usize);
         let two = E::ONE + E::ONE;
@@ -8936,6 +8998,13 @@ impl HeadBat {
                 );
             }
 
+            if trace {
+                emit("c0", j, 0, c0);
+                emit("c1", j, 0, c1);
+                emit("c2", j, 0, c2);
+                emit("gamma", j, 0, g);
+                emit("target", j, 0, direct);
+            }
             gamma.push(g);
 
             println!(
@@ -8955,7 +9024,7 @@ impl HeadBat {
 
         let next = first + k as usize + 1;
 
-        if next != 7994 {
+        if reference && next != 7994 {
             return Err(
                 "H FOLD: incorrect SEND boundary".into()
             );
@@ -9002,7 +9071,7 @@ impl HeadBat {
 
         if single.target != direct
             || single.gamma != gamma
-            || single.fresh != 32
+            || single.fresh != self.fresh_mask
             || single.masks != 2
             || single.d.len() != 2
             || !single.kept.is_empty()
@@ -9089,7 +9158,38 @@ impl HeadBat {
             single.target.0[2].value(),
         );
 
-        println!("H_FOLD_ROUNDS=8/8");
+        println!("H_FOLD_ROUNDS={k}/{k}");
+        if trace {
+            println!(
+                "H_FOLD_TRACE_CARRY {next} {} {} {} {}",
+                single.fresh, single.masks, single.kept.len(), single.kept_rows,
+            );
+            emit("final", 0, 0, single.target);
+            for (row, values) in single.d.iter().enumerate() {
+                for (j, &value) in values.iter().enumerate() {
+                    emit("mask", row, j, value);
+                }
+            }
+            let form = |id: usize, c: &flashprove_iop::tensor::Form, vars: u32| {
+                println!("H_FOLD_TRACE_FORM {id} {vars}");
+                let len = 1_u64 << vars;
+                for j in [0, 1, len / 2, len - 1] {
+                    emit("coefficient", id, j as usize, c.at(j));
+                }
+                for j in 0..2 {
+                    let point: Vec<_> = (0..vars).map(|v| {
+                        E::from_base(Fp::from_canonical((j + 1) * u64::from(v + 2) + 3).unwrap())
+                    }).collect();
+                    emit("mle", id, j as usize, c.mle(&point, vars));
+                }
+            };
+            form(0, &single.c, self.fold_shape.layout.log_ell);
+            for kept in &single.kept {
+                let vars = st.table_bits(kept.oracle, flashprove_iop::relation::Part::Main);
+                form(kept.oracle as usize, &kept.c, vars);
+            }
+        }
+
         println!("H_FOLD_SCALAR_RECURRENCE=PASS");
         println!("H_FOLD_OLD_MASK_EXACT=PASS");
         println!("H_FOLD_FRESH_MASK_EXACT=PASS");

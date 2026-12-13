@@ -2985,7 +2985,11 @@ fn run_audit_core(
                 .functional.bindings.digits.small.norm.planes.lookup.state.at + 1;
             let admitted = head.admit_live_head_equation(&proof, first, &physical, bat_round)?;
             println!("FULL_SIZE_HEAD_REQ_HANDOFF group={} next_round={}", admitted.group, admitted.next_round);
-            return Err("HEAD: full-size BAT replay pending".into());
+            let bat = admitted.batch_head(&proof, first)?;
+            println!("FULL_SIZE_HEAD_BAT_HANDOFF group={} next_round={}", bat.group, bat.next_round);
+            let folded = bat.reduce_head_fold(&proof, first)?;
+            println!("FULL_SIZE_HEAD_FOLD_HANDOFF next_round={} masks={}", folded.next_round, folded.single.masks);
+            return Err("HEAD: full-size terminal code switch replay pending".into());
         }
 
         if compare.contains_key("--reply") {
