@@ -68,7 +68,8 @@ The head's pending LIN claim matches pinned C++ on all 10,240 row
 coefficients, all 18 column coordinates, the beta and target, and the
 external mask oracle 4 at index 12. The current isolated workspace
 release run passed 815 tests with no failures and five ignored.
-Both small-fixture inference audits passed. Terminal LOC at round 48237
+Both small-fixture inference audits passed, and the serial CLI
+differential passed 22/22 on the terminal LOC implementation. Terminal LOC at round 48237
 matches pinned C++ on 219 position draws and 657 opened symbols per
 fixture. Both full-size audits stop at terminal IOPP admission.
 The public full-size verdicts remain open.
