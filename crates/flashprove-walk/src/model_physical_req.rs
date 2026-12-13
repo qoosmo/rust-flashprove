@@ -2039,31 +2039,85 @@ pub(crate) const H_SYMBOLS: [(&str, usize, usize, usize); 5] = [
 ];
 
 pub fn assemble_head(a: &crate::head_lookup::HeadBatch) -> Result<ReqEquation, &'static str> {
+    let equation = assemble_head_for_group(a, 4)?;
+    validate_head_handoff(&equation)?;
+    Ok(equation)
+}
+
+pub(crate) fn assemble_full_head(
+    a: &crate::head_lookup::HeadBatch,
+    layout: &flashprove_iop::req_layout::ReqLayout,
+    group: usize,
+) -> Result<ReqEquation, &'static str> {
+    let equation = assemble_head_for_group(a, group)?;
+    let bound = &a.settlement.weight.join.policy.ledger.endpoints.covered.functional.bindings;
+    let plan = &bound.digits.small.smallness.plan;
+    for (born, name, rows, cols) in [
+        (group, "U3", 1, a.settlement.reads.covered_entries),
+        (group, "ZZ", plan.tau, plan.zz_columns()),
+        (group, "BZ", 32, 2048),
+    ] {
+        let array = layout.find(born, name).ok_or("H PHYSICAL: missing layout array")?;
+        if (array.matrix.size_i, array.matrix.size_c) != (rows as u64, cols as u64) {
+            return Err("H PHYSICAL: layout geometry");
+        }
+    }
+    let trace = std::env::var_os("FP_H_PHYSICAL_TRACE").is_some();
+    if trace {
+        for (index, value) in equation.on_masks.iter().enumerate() {
+            println!("H_DIFF mask {index} {value:?}");
+        }
+        println!("H_DIFF target {:?}", equation.target);
+    }
+    for (index, term) in equation.terms.iter().enumerate() {
+        let array = layout.find(term.born, &term.array).ok_or("H PHYSICAL: missing layout term")?;
+        let rows = array.matrix.size_i;
+        let columns = array.matrix.size_c;
+        if index >= 6 && index < 6 + plan.matrices.len() {
+            let matrix = &plan.matrices[index - 6];
+            if (rows, columns) != (matrix.rows.div_ceil(3) as u64, matrix.columns as u64) {
+                return Err("H PHYSICAL: symbol layout geometry");
+            }
+        }
+        term.on_rows.at(rows.checked_sub(1).ok_or("H PHYSICAL: empty row span")?)?;
+        term.on_columns.at(columns.checked_sub(1).ok_or("H PHYSICAL: empty column span")?)?;
+        if trace {
+            println!("H_PHYS_RUST_TERM {index} {} {} {rows} {columns}", term.born, term.array);
+            for row in 0..rows {
+                println!("H_PHYS_RUST row {index} {row} {:?}", term.scale * term.on_rows.at(row)?);
+            }
+            for column in 0..columns {
+                println!("H_PHYS_RUST col {index} {column} {:?}", term.on_columns.at(column)?);
+            }
+        }
+    }
+    if trace {
+        println!("H_PHYS_RUST_END {}", equation.terms.len());
+    }
+
+    Ok(equation)
+}
+
+fn assemble_head_for_group(
+    a: &crate::head_lookup::HeadBatch,
+    group: usize,
+) -> Result<ReqEquation, &'static str> {
     let s = &a.settlement;
-
-    let bindings = &s
-        .weight
-        .join
-        .policy
-        .ledger
-        .endpoints
-        .covered
-        .functional
-        .bindings
-        .bindings;
-
-    if s.claims.total != 897
-        || a.batch.next != 897
+    let bound = &s.weight.join.policy.ledger.endpoints.covered.functional.bindings;
+    let plan = &bound.digits.small.smallness.plan;
+    let slots = bound.digits.small.norm.planes.lookup.state.next_slot as usize;
+    let u3 = s.reads.covered_entries;
+    let bindings = &bound.bindings;
+    if a.batch.next != s.claims.total
         || bindings.len() != 4
-        || s.ties.len() != 5
-        || s.reads.rows.len() != 707
-        || s.reads.covered_entries != 11264
-        || s.reads.combination_weights.len() != 128
+        || s.ties.len() != plan.matrices.len()
+        || s.reads.combination_weights.len() != plan.tau
+        || s.weight.merge.outgoing_slot as usize >= slots
     {
         return Err("H PHYSICAL: initial inventory");
     }
 
-    let mut eq = partial_equation(&a.batch.row, &a.masks, 4, 11264, 16384, 2879)?;
+    let mut eq = partial_equation(&a.batch.row, &a.masks, group, u3, u3.next_power_of_two(), slots)?;
 
     if eq.target != a.target {
         return Err("H PHYSICAL: target mismatch");
@@ -2077,7 +2131,7 @@ pub fn assemble_head(a: &crate::head_lookup::HeadBatch) -> Result<ReqEquation, &
         ("BZ count", 1),
     ];
 
-    let mut w = power(s.chi, 178);
+    let mut w = power(s.chi, s.claims.section("digit-bindings").map_err(|_| "H PHYSICAL: digit claim order")?.0);
 
     for (claim, (name, count)) in bindings.iter().zip(expected) {
         if claim.name != name || claim.terms.len() != count {
@@ -2085,7 +2139,7 @@ pub fn assemble_head(a: &crate::head_lookup::HeadBatch) -> Result<ReqEquation, &
         }
 
         for t in &claim.terms {
-            eq.terms.push(digit_term(t, 4, w)?);
+            eq.terms.push(digit_term(t, group, w)?);
         }
 
         w *= s.chi;
@@ -2093,18 +2147,24 @@ pub fn assemble_head(a: &crate::head_lookup::HeadBatch) -> Result<ReqEquation, &
 
     // Matrix ties and read rows already
     // contain their full leadF coefficients.
-    const HALF: usize = 40960;
-    const COLS: usize = 81920;
+    let half = plan.matrix_rows;
+    let cols = plan.zz_columns();
 
     let combination = &s.reads.combination_weights;
 
-    let mut tie_columns = vec![E::ZERO; COLS];
-    let mut read_columns = vec![E::ZERO; COLS];
+    let mut tie_columns = vec![E::ZERO; cols];
+    let mut read_columns = vec![E::ZERO; cols];
 
     let mut next = 0;
 
     for (mu, tie) in s.ties.iter().enumerate() {
-        let (name, born, rows, cols) = H_SYMBOLS[mu];
+        let matrix = &plan.matrices[mu];
+        let (rows, cols) = (matrix.rows, matrix.columns);
+        let (born, name) = if mu + 1 == plan.matrices.len() {
+            (group.checked_sub(2).ok_or("H PHYSICAL: missing border owner")?, "M7".to_string())
+        } else {
+            (group, format!("M{mu}"))
+        };
 
         let packed = rows.div_ceil(3);
 
@@ -2121,7 +2181,7 @@ pub fn assemble_head(a: &crate::head_lookup::HeadBatch) -> Result<ReqEquation, &
 
         add_digit_window(
             &mut tie_columns,
-            HALF,
+            half,
             tie.zz_first,
             &tie.low_weights,
             &tie.high_weights,
@@ -2129,7 +2189,7 @@ pub fn assemble_head(a: &crate::head_lookup::HeadBatch) -> Result<ReqEquation, &
 
         next += rows;
 
-        let base = power(s.chi, 128);
+        let base = power(s.chi, plan.tau);
 
         let on_rows = IndexWeights::powers(base, packed.next_power_of_two().trailing_zeros())?;
 
@@ -2145,14 +2205,14 @@ pub fn assemble_head(a: &crate::head_lookup::HeadBatch) -> Result<ReqEquation, &
 
         eq.terms.push(ReqTerm {
             born,
-            array: name.into(),
+            array: name,
             scale: E::ONE,
             on_rows,
             on_columns: IndexWeights::written(columns),
         });
     }
 
-    if next != HALF {
+    if next != half {
         return Err("H PHYSICAL: incomplete tie coverage");
     }
 
@@ -2170,7 +2230,7 @@ pub fn assemble_head(a: &crate::head_lookup::HeadBatch) -> Result<ReqEquation, &
 
         add_digit_window(
             &mut read_columns,
-            HALF,
+            half,
             read.zz_first,
             &read.zz_low,
             &read.zz_high,
@@ -2178,12 +2238,17 @@ pub fn assemble_head(a: &crate::head_lookup::HeadBatch) -> Result<ReqEquation, &
     }
 
     for mut columns in [tie_columns, read_columns] {
-        columns.resize(131072, E::ZERO);
+        columns.resize(cols.next_power_of_two(), E::ZERO);
 
-        eq.terms.push(zz_virtual_row(4, combination, columns)?);
+        eq.terms.push(zz_virtual_row(group, combination, columns)?);
     }
 
-    validate_head_handoff(&eq)?;
+    let outgoing = s.weight.merge.outgoing_slot as usize;
+    if eq.terms.len() != 8 + plan.matrices.len()
+        || eq.on_masks.iter().enumerate().any(|(index, value)| (*value == E::ZERO) != (index == outgoing))
+    {
+        return Err("H PHYSICAL: final inventory");
+    }
 
     Ok(eq)
 }

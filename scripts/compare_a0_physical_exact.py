@@ -45,6 +45,18 @@ FULL_SIZE = {
 }
 
 
+FULL_SIZE_HEAD = {
+    (24, "U3"): (1, 61680, 1),
+    (24, "ZZ"): (128, 770048, 4),
+    (24, "BZ"): (32, 2048, 3),
+    **{(24, f"M{i}"): (21846, 4816, 1) for i in range(4)},
+    (24, "M4"): (5462, 640, 1),
+    (24, "M5"): (2731, 15, 1),
+    (24, "M6"): (10923, 384, 1),
+    (22, "M7"): (21846, 400, 1),
+}
+
+
 def canonical(value):
     assert len(value) == 3, value
     assert all(0 <= v < P for v in value), value
@@ -121,8 +133,9 @@ def read_rust(path, expected, group):
         elif p[0].startswith(f"{group}_PHYS_RUST"):
             raise AssertionError(("unknown Rust record", line))
 
-    assert ends == [13], ends
-    assert set(inventory) == set(range(13))
+    term_count = sum(shape[2] for shape in expected.values())
+    assert ends == [term_count], ends
+    assert set(inventory) == set(range(term_count))
     assert set(arrays) == set(expected)
 
     count = 0
@@ -252,7 +265,7 @@ def read_cpp(path, expected, group):
     return arrays, factors
 
 
-def compare_full_size_masks(rust_path, cpp_path, group):
+def compare_full_size_masks(rust_path, cpp_path, group, mask_count=4190):
     masks = {}
     target = None
     with Path(rust_path).open() as trace:
@@ -279,9 +292,9 @@ def compare_full_size_masks(rust_path, cpp_path, group):
             if fields[:1] == [f"{group}_PHYS_CPP_TARGET"]:
                 assert cpp_target is None
                 cpp_target = canonical(tuple(map(int, fields[1:])))
-    assert seen == set(masks) == set(range(4190))
+    assert seen == set(masks) == set(range(mask_count))
     assert target is not None and target == cpp_target, (target, cpp_target)
-    print(f"{group}_EXACT_MASKS=4190/4190")
+    print(f"{group}_EXACT_MASKS={mask_count}/{mask_count}")
     print(f"{group}_EXACT_TARGET=PASS")
 
 
@@ -293,16 +306,17 @@ def main():
 
     args = sys.argv[1:]
     attention = {"--a1": 1, "--a2": 2}.get(args[0] if args else "", 0)
-    group = f"A{attention}"
-    full = attention != 0 or args[:1] == ["--full-size"]
+    head = args[:1] == ["--head"]
+    group = "H" if head else f"A{attention}"
+    full = head or attention != 0 or args[:1] == ["--full-size"]
     if full:
         args = args[1:]
     assert len(args) == 2
-    expected = FULL_SIZE if full else EXPECTED
+    expected = FULL_SIZE_HEAD if head else FULL_SIZE if full else EXPECTED
     if attention:
         expected = {(born + 2 * attention, name): shape for (born, name), shape in expected.items()}
     if full:
-        compare_full_size_masks(*args, group)
+        compare_full_size_masks(*args, group, 3570 if head else 4190)
     R, rust = read_rust(args[0], expected, group)
     C, cpp = read_cpp(args[1], expected, group)
 

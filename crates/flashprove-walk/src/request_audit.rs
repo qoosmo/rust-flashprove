@@ -2976,7 +2976,12 @@ fn run_audit_core(
                 batch.settlement.claims.total, batch.masks.coefficients.len(),
                 batch.batch.row.entries.len(),
             );
-            return Err("HEAD: full-size physical request replay pending".into());
+            let physical = crate::model_physical_req::assemble_full_head(&batch, &head.layout, group)?;
+            println!(
+                "FULL_SIZE_HEAD_PHYSICAL_HANDOFF group={group} terms={} masks={}",
+                physical.terms.len(), physical.on_masks.len(),
+            );
+            return Err("HEAD: full-size live REQ admission replay pending".into());
         }
 
         if compare.contains_key("--reply") {
