@@ -2981,7 +2981,11 @@ fn run_audit_core(
                 "FULL_SIZE_HEAD_PHYSICAL_HANDOFF group={group} terms={} masks={}",
                 physical.terms.len(), physical.on_masks.len(),
             );
-            return Err("HEAD: full-size live REQ admission replay pending".into());
+            let bat_round = batch.settlement.weight.join.policy.ledger.endpoints.covered
+                .functional.bindings.digits.small.norm.planes.lookup.state.at + 1;
+            let admitted = head.admit_live_head_equation(&proof, first, &physical, bat_round)?;
+            println!("FULL_SIZE_HEAD_REQ_HANDOFF group={} next_round={}", admitted.group, admitted.next_round);
+            return Err("HEAD: full-size BAT replay pending".into());
         }
 
         if compare.contains_key("--reply") {

@@ -8127,7 +8127,7 @@ impl HeadStart {
         moment: u32,
         seed_round: usize,
     ) -> Result<(), String> {
-        let own: Vec<_> = self.request.request.links[4]
+        let own: Vec<_> = self.request.request.links[self.group as usize]
             .messages
             .iter()
             .enumerate()
@@ -8211,16 +8211,25 @@ impl HeadStart {
 
         self.session.admit_send(&ids, &seeds, &answers)?;
 
+        let trace = std::env::var_os("FP_MIG01_HEAD_REQ_TRACE").is_some();
+        if trace {
+            println!("H_ADMIT_SEND {moment} {seed_round} {tree_count} {}", answers.len());
+        }
+
         for ((m, shape), id) in own.into_iter().zip(ids) {
             self.session.join(self.group, id, shape.life > 0)?;
 
-            self.bindings.bind(4, m, id)?;
+            self.bindings.bind(self.group as usize, m, id)?;
 
             if shape.shape.mask_rows > 0 {
                 return Err("H SEND: unexpected later mask table".into());
             }
 
             let place = self.book.place(id).ok_or("H SEND: missing placement")?;
+
+            if trace {
+                println!("H_ADMIT_ORACLE {moment} {m} {id} {} {}", place.tree, place.part);
+            }
 
             println!(
                 "H_SEND_BINDING moment={} message={} oracle={} tree={} part={}",
@@ -8240,17 +8249,27 @@ impl HeadStart {
     }
 
     pub fn admit_head_equation(
-        mut self,
+        self,
         proof: &[u8],
         chain: &ChainWalk,
         equation: &ReqEquation,
     ) -> Result<Self, String> {
         crate::model_physical_req::validate_head_handoff(equation)?;
+        self.admit_live_head_equation(proof, chain, equation, 7984)
+    }
 
-        if self.group != 4
-            || self.next_round != 6410
-            || self.carrying != 29
-            || self.fresh_mask != 32
+    pub(crate) fn admit_live_head_equation(
+        mut self,
+        proof: &[u8],
+        chain: &ChainWalk,
+        equation: &ReqEquation,
+        bat_round: usize,
+    ) -> Result<Self, String> {
+        let link = self.group as usize;
+        let reference = link == 4;
+        if link + 1 != self.request.request.links.len()
+            || self.next_round >= bat_round
+            || (reference && (self.next_round != 6410 || self.carrying != 29 || self.fresh_mask != 32))
         {
             return Err("H REQ: invalid entry state".into());
         }
@@ -8258,11 +8277,11 @@ impl HeadStart {
         let send_rounds: Vec<_> = chain
             .rounds
             .iter()
-            .filter(|r| r.round >= 6410 && r.round < 7984 && r.name == "SEND seed")
+            .filter(|r| r.round >= self.next_round as u64 && r.round < bat_round as u64 && r.name == "SEND seed")
             .map(|r| r.round)
             .collect();
 
-        if send_rounds != [7304, 7307] {
+        if send_rounds.len() != 2 || (reference && send_rounds != [7304, 7307]) {
             return Err(format!("H REQ: unexpected SEND rounds {send_rounds:?}"));
         }
 
@@ -8273,11 +8292,11 @@ impl HeadStart {
             .rows
             .len();
 
-        if previous_rows != 874 {
+        if reference && previous_rows != 874 {
             return Err("H REQ: carried CS inventory".into());
         }
 
-        let last_moment = self.request.request.links[4]
+        let last_moment = self.request.request.links[self.group as usize]
             .messages
             .last()
             .ok_or("H REQ: missing messages")?
@@ -8287,30 +8306,18 @@ impl HeadStart {
             return Err("H REQ: invalid moment count".into());
         }
 
-        self.later_head(proof, chain, 1, 7304)?;
-        self.later_head(proof, chain, 2, 7307)?;
+        self.later_head(proof, chain, 1, send_rounds[0] as usize)?;
+        self.later_head(proof, chain, 2, send_rounds[1] as usize)?;
 
         self.layout
             .validate(&self.request.request, self.session.statement().codes())?;
 
-        let expected = [
-            (4, "U3", 1, 11264, 1),
-            (4, "ZZ", 128, 81920, 2),
-            (4, "BZ", 32, 2048, 2),
-            (4, "M0", 5462, 20, 0),
-            (4, "M1", 1366, 16, 0),
-            (4, "M2", 1366, 2, 0),
-            (4, "M3", 2731, 1536, 0),
-            (2, "M7", 2731, 20, 0),
-        ];
-
-        for (born, name, nr, nc, moment) in expected {
+        let arrays = equation.terms.iter().map(|term| (term.born, term.array.as_str()))
+            .collect::<std::collections::BTreeSet<_>>();
+        for (born, name) in arrays {
             let a = self.layout.find(born, name).ok_or("H REQ: missing array")?;
-
-            if a.matrix.size_i != nr || a.matrix.size_c != nc {
-                return Err(format!("H REQ: geometry {born}/{name}"));
-            }
-
+            let (nr, nc) = (a.matrix.size_i, a.matrix.size_c);
+            let moment = match name { "U3" => 1, "ZZ" | "BZ" => 2, _ => 0 };
             let m = &self.request.request.links[born].messages[a.message];
 
             if m.moment != moment {
@@ -8319,7 +8326,7 @@ impl HeadStart {
 
             let oracle = self
                 .bindings
-                .resolve(&self.request.request, 4, born, a.message)?;
+                .resolve(&self.request.request, link, born, a.message)?;
 
             let place = self.book.place(oracle).ok_or("H REQ: missing placement")?;
 
@@ -8329,7 +8336,7 @@ impl HeadStart {
                 return Err("H REQ: inaccessible oracle".into());
             }
 
-            if born == 2 && name == "M7" && oracle != 30 {
+            if reference && born == 2 && name == "M7" && oracle != 30 {
                 return Err("H REQ: incorrect inherited M7".into());
             }
 
@@ -8339,7 +8346,7 @@ impl HeadStart {
             );
         }
 
-        let masks: Vec<_> = self.request.request.links[4]
+        let masks: Vec<_> = self.request.request.links[self.group as usize]
             .messages
             .iter()
             .enumerate()
@@ -8352,11 +8359,11 @@ impl HeadStart {
 
         let mask_oracle = self
             .bindings
-            .resolve(&self.request.request, 4, 4, masks[0].0)?;
+            .resolve(&self.request.request, link, link, masks[0].0)?;
 
         let before = self.session.left(mask_oracle)?;
 
-        if mask_oracle != 31 || before != 8191 {
+        if reference && (mask_oracle != 31 || before != 8191) {
             return Err("H REQ: invalid mask ledger".into());
         }
 
@@ -8382,7 +8389,7 @@ impl HeadStart {
                 &self.request.request,
                 &self.layout,
                 &self.bindings,
-                4,
+                link,
                 self.group,
                 &bad,
             )
@@ -8411,10 +8418,10 @@ impl HeadStart {
         let inherited = bad
             .terms
             .iter_mut()
-            .find(|t| t.born == 2 && t.array == "M7")
+            .find(|t| t.born + 2 == link && t.array == "M7")
             .ok_or("H REQ: missing inherited term")?;
 
-        inherited.born = 4;
+        inherited.born = link;
 
         if self
             .session
@@ -8422,7 +8429,7 @@ impl HeadStart {
                 &self.request.request,
                 &self.layout,
                 &self.bindings,
-                4,
+                link,
                 self.group,
                 &bad,
             )
@@ -8450,14 +8457,15 @@ impl HeadStart {
             &self.request.request,
             &self.layout,
             &self.bindings,
-            4,
+            link,
             self.group,
             equation,
         )?;
 
         let after = self.session.left(mask_oracle)?;
 
-        if before.checked_sub(after) != Some(2879) || after != 5312 {
+        if before.checked_sub(after).map(|n| n as usize) != Some(equation.on_masks.len())
+            || (reference && after != 5312) {
             return Err("H REQ: mask accounting".into());
         }
 
@@ -8471,6 +8479,25 @@ impl HeadStart {
 
         if row.target != equation.target || row.forms.len() != equation.terms.len() {
             return Err("H REQ: admitted row mismatch".into());
+        }
+
+        if std::env::var_os("FP_MIG01_HEAD_REQ_TRACE").is_some() {
+            println!(
+                "H_ADMIT_HANDOFF {bat_round} {} {rows_before} {} {} {mask_oracle} {before} {} {after}",
+                self.group, group.rows.len(), row.forms.len(), equation.on_masks.len(),
+            );
+            let emit = |kind: &str, j: usize, value: E| {
+                let [a, b, c] = value.0.map(flashprove_field::Fp::value);
+                println!("H_ADMIT_VALUE {kind} {j} {a} {b} {c}");
+            };
+            emit("target", 0, row.target);
+            for form in &row.forms {
+                println!("H_ADMIT_FORM {} {}", form.oracle, form.c.tensors.len());
+            }
+            println!("H_ADMIT_RUN {mask_oracle} 0 1 {}", row.units.len());
+            for unit in &row.units {
+                emit("mask", unit.index as usize, unit.coeff);
+            }
         }
 
         println!(
@@ -8496,7 +8523,7 @@ impl HeadStart {
                 &self.request.request,
                 &self.layout,
                 &self.bindings,
-                4,
+                link,
                 self.group,
                 equation,
             )
@@ -8525,7 +8552,7 @@ impl HeadStart {
 
         println!("H_UNTESTED_SESSION_REJECTED=PASS");
 
-        self.next_round = 7984;
+        self.next_round = bat_round;
 
         println!("H_REQ_ADMISSION=PASS");
         println!("H_REQ_DISCHARGE=PENDING");
