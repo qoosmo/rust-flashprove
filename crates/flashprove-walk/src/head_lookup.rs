@@ -1313,6 +1313,18 @@ pub struct HeadSmallness {
     pub smallness: crate::model_smallness::SmallnessState,
 }
 
+impl HeadSmallness {
+    fn unique_table(&self, name: &str) -> Result<&HeadTable, String> {
+        let mut matches = self.tables.iter().filter(|table| table.name == name);
+        let table = matches.next().ok_or_else(|| format!("H TABLE: missing {name}"))?;
+        if matches.next().is_some() {
+            return Err(format!("H TABLE: expected one table for {name}"));
+        }
+
+        Ok(table)
+    }
+}
+
 pub(crate) fn head_allocation(plan: &flashprove_iop::smallness::Plan) -> Result<Vec<HeadTable>, String> {
     head_allocation_for(plan, 1, 256, 64, 11264)
 }
@@ -2215,63 +2227,103 @@ pub struct HeadEndpointBindings {
     pub equations: Vec<(&'static str, U3Equation)>,
 }
 
-/// Decode the five-limb residual stream from
-/// one long evaluation table.
-///
-/// Upstream xbA(), tenCell(), S2=4.
-/// The stream has 512 channels and five limbs.
-fn head_stream_form(first: u64, weights: &[E], limb_weights: &[E]) -> Result<U3Equation, String> {
+/// Decode a five-limb residual stream from one long evaluation table.
+fn head_stream_form(
+    table: &HeadTable,
+    weights: &[E],
+    limb_weights: &[E],
+) -> Result<U3Equation, String> {
     use flashprove_iop::hidden::Affine;
 
-    if weights.len() != 128 || limb_weights.len() != 5 || !matches!(first, 2560 | 3200) {
+    if !matches!(table.name, "xbL@Z_V" | "xbL@Y_N")
+        || weights.is_empty()
+        || limb_weights.len() != 5
+        || weights.len().checked_mul(limb_weights.len()) != Some(table.length)
+    {
         return Err("H END: stream geometry".into());
     }
 
     let mut out = U3Equation::new(Affine::default());
 
-    for (l, &scale) in limb_weights.iter().enumerate() {
-        for (kh, &w) in weights.iter().enumerate() {
-            let i = first + (128 * l + kh) as u64;
-
-            out.add_entry(i, w * scale);
+    for (limb, &scale) in limb_weights.iter().enumerate() {
+        for (channel, &weight) in weights.iter().enumerate() {
+            let index = table.first + limb * weights.len() + channel;
+            out.add_entry(index as u64, weight * scale);
         }
     }
 
     Ok(out)
 }
 
-/// Equality weights for a contiguous set of
-/// complete four-feature blocks.
-fn head_nf_block_weights(covered: &HeadCoveredWeights) -> Result<Vec<E>, String> {
+/// Equality weights for the covered low-feature blocks of the NF segment.
+fn head_nf_block_weights(
+    covered: &HeadCoveredWeights,
+    feature_block: usize,
+) -> Result<Vec<E>, String> {
     use flashprove_iop::lookup_tables::eq_table;
 
     let planes = &covered.functional.bindings.digits.small.norm.planes;
-
-    let call = &planes.lookup.public.calls[0];
-
-    let seg = call
-        .segments
+    let geometry = &planes.lookup.public.geometry;
+    let (index, segment) = planes
+        .lookup
+        .public
+        .calls
         .iter()
-        .find(|s| s.name == "NF")
+        .enumerate()
+        .find_map(|(i, call)| {
+            call.segments
+                .iter()
+                .find(|segment| segment.name == "NF")
+                .map(|segment| (i, segment))
+        })
         .ok_or("H END: missing NF segment")?;
 
-    if seg.positions.len() != 512 {
+    if segment.positions.len() as u64 != geometry.channels
+        || !feature_block.is_power_of_two()
+        || segment.positions.len() % feature_block != 0
+    {
         return Err("H END: NF width".into());
     }
 
-    let ew = eq_table(&planes.call_points[0][..12])?;
+    let point = planes.call_points.get(index).ok_or("H END: missing NF point")?;
+    let low_bits = feature_block.ilog2() + geometry.tokens.ilog2();
+    let high = point
+        .len()
+        .checked_sub(low_bits as usize)
+        .ok_or("H END: NF point width")?;
+    let equality = eq_table(&point[..high])?;
+    let mut weights = Vec::with_capacity(segment.positions.len() / feature_block);
 
-    let mut out = Vec::with_capacity(128);
-
-    for p in seg.positions.chunks_exact(4) {
-        if p[0] % 4 != 0 || p.iter().enumerate().any(|(i, &j)| j != p[0] + i) {
+    for block in segment.positions.chunks_exact(feature_block) {
+        if block[0] % feature_block != 0
+            || block.iter().enumerate().any(|(i, &index)| index != block[0] + i)
+        {
             return Err("H END: NF alignment".into());
         }
-
-        out.push(*ew.get(p[0] / 4).ok_or("H END: NF index")?);
+        let index = block[0] / feature_block;
+        weights.push(*equality.get(index).ok_or("H END: NF index")?);
     }
 
-    Ok(out)
+    Ok(weights)
+}
+
+fn trace_head_equations(group: &str, equations: &[(&str, U3Equation)]) {
+    if std::env::var_os("FP_MIG01_HEAD_ENDPOINT_LEDGER_TRACE").is_none() {
+        return;
+    }
+    for (row, (_, equation)) in equations.iter().enumerate() {
+        let emit = |kind: &str, index: u64, value: E| {
+            let [a, b, c] = value.0.map(Fp::value);
+            println!("H_NORM_EQUATION_TRACE {group} {row} {kind} {index} {a} {b} {c}");
+        };
+        emit("constant", 0, equation.hidden.constant);
+        for (&index, &value) in &equation.hidden.slots {
+            emit("slot", u64::from(index), value);
+        }
+        for (&index, &value) in &equation.entries {
+            emit("u3", index, value);
+        }
+    }
 }
 
 impl HeadCoveredWeights {
@@ -2279,20 +2331,29 @@ impl HeadCoveredWeights {
         use flashprove_iop::hidden::Affine;
         use flashprove_iop::lookup_tables::eq_table;
 
-        let norm = &self.functional.bindings.digits.small.norm;
-
+        let small = &self.functional.bindings.digits.small;
+        let norm = &small.norm;
         let state = &norm.planes.lookup.state;
+        let geometry = &norm.planes.lookup.public.geometry;
+        let square_table = small.unique_table("xbL@Z_V")?;
+        let reciprocal_table = small.unique_table("xbL@Y_N")?;
+        let tokens = geometry.tokens as usize;
 
-        if state.at + 1 != 7968
-            || state.next_slot != 2854
-            || state.equations.len() != 145
-            || self.functional.functions.len() != 15
-            || norm.norm.end_first != 1573
-            || norm.ledger.claim_first != 1582
-            || norm.reciprocal.end_first != 1618
+        if !self.functional.pending.is_empty()
+            || self.functional.functions.len() != small.tables.len()
+            || !square_table.run.is_power_of_two()
+            || !tokens.is_power_of_two()
+            || square_table.run % tokens != 0
+            || square_table.run != reciprocal_table.run
         {
             return Err("H END: invalid entry".into());
         }
+
+        let feature_block = square_table.run / tokens;
+        if geometry.channels as usize % feature_block != 0 {
+            return Err("H END: stream channel width".into());
+        }
+        let channels = geometry.channels as usize / feature_block;
 
         let mut equations = Vec::new();
 
@@ -2305,13 +2366,19 @@ impl HeadCoveredWeights {
 
         // 2. Read the square operand from xbL@Z_V.
         // Upstream hiTab(wpl.r,la,lPd-ls).
-        if norm.norm.point.len() != 15 || norm.convolution_weights.len() != 9 {
+        let high_bits = norm
+            .norm
+            .point
+            .len()
+            .checked_sub(square_table.run.ilog2() as usize)
+            .ok_or("H END: norm point width")?;
+        if norm.convolution_weights.len() != 9 {
             return Err("H END: norm geometry".into());
         }
 
-        let hi = eq_table(&norm.norm.point[..7])?;
-
-        let stream = head_stream_form(2560, &hi, &norm.convolution_weights[..5])?;
+        let hi = eq_table(&norm.norm.point[..high_bits])?;
+        let channel_weights = hi.get(..channels).ok_or("H END: square weight width")?;
+        let stream = head_stream_form(square_table, channel_weights, &norm.convolution_weights[..5])?;
 
         let mut square = U3Equation::new(Affine::slot(norm.norm.end_first));
 
@@ -2334,7 +2401,7 @@ impl HeadCoveredWeights {
 
         // 4. Bind the residual-stream endpoint
         // of the normalization token sumcheck.
-        let wh = head_nf_block_weights(&self)?;
+        let wh = head_nf_block_weights(&self, feature_block)?;
 
         let radix = [
             head_base(1),
@@ -2344,7 +2411,7 @@ impl HeadCoveredWeights {
             head_base(4294967296),
         ];
 
-        let stream = head_stream_form(3200, &wh, &radix)?;
+        let stream = head_stream_form(reciprocal_table, &wh, &radix)?;
 
         let mut reciprocal = U3Equation::new(Affine::slot(norm.reciprocal.end_first + 1));
 
@@ -2357,7 +2424,7 @@ impl HeadCoveredWeights {
 
             if masks.coefficients.is_empty()
                 || masks.coefficients.keys().any(|&j| j >= state.next_slot)
-                || eq.entries.keys().any(|&j| j >= 11264)
+                || eq.entries.keys().any(|&j| j >= norm.planes.offsets.total)
             {
                 return Err(format!("H END: invalid equation {name}"));
             }
@@ -2380,14 +2447,19 @@ impl HeadCoveredWeights {
         }
 
         if equations.len() != 4
-            || equations[1].1.entries.len() != 640
-            || equations[3].1.entries.len() != 640
+            || equations[1].1.entries.len() != square_table.length
+            || equations[3].1.entries.len() != reciprocal_table.length
         {
             return Err("H END: equation inventory".into());
         }
 
-        println!("H_ENDPOINT_INVENTORY equations=4 u3_coefficients=1280 next_round=7968");
+        println!(
+            "H_ENDPOINT_INVENTORY equations=4 u3_coefficients={} next_round={}",
+            square_table.length + reciprocal_table.length,
+            state.at + 1,
+        );
 
+        trace_head_equations("endpoint", &equations);
         println!("H_ENDPOINT_BINDINGS_PARTIAL_NATIVE=PASS");
 
         Ok(HeadEndpointBindings {
@@ -2411,12 +2483,13 @@ fn head_constant(value: E) -> U3Equation {
     U3Equation::new(flashprove_iop::hidden::Affine::constant(value))
 }
 
-fn head_norm_row(first: u64) -> Result<flashprove_iop::model_norm::NormRow, String> {
+fn head_norm_row(table: &HeadTable) -> Result<flashprove_iop::model_norm::NormRow, String> {
     use flashprove_iop::model_norm::NormRow;
 
-    if !matches!(first, 6016 | 6144 | 6272) {
+    if !matches!(table.name, "hr@P_V" | "hr@r_tV" | "hr@rt_N") || table.length < 99 {
         return Err("H LEDGER: invalid table".into());
     }
+    let first = table.first as u64;
 
     let digits = (0..99)
         .map(|j| {
@@ -2484,27 +2557,26 @@ fn head_norm_parameters(policy: &[u8]) -> Result<(u64, u64), String> {
 
 impl HeadEndpointBindings {
     pub fn bind_ledger(self, policy: &[u8]) -> Result<HeadLedgerBindings, String> {
-        let norm = &self.covered.functional.bindings.digits.small.norm;
-
+        let small = &self.covered.functional.bindings.digits.small;
+        let norm = &small.norm;
         let state = &norm.planes.lookup.state;
 
-        if state.at + 1 != 7968
-            || state.next_slot != 2854
-            || state.equations.len() != 145
-            || self.equations.len() != 4
-            || norm.ledger.end_first != 1598
-            || norm.reciprocal.end_first != 1618
-            || norm.convolution_first != 1531
-            || norm.products_first != 1575
+        if self.equations.len() != 4
+            || norm.convolution_weights.len() != 9
+            || norm.product_weights.len() != 7
+            || norm.ledger.ends.len() != 4
+            || norm.reciprocal.ends.len() != 2
         {
             return Err("H LEDGER: invalid entry".into());
         }
 
         let (mf, eps) = head_norm_parameters(policy)?;
-
-        let q = head_norm_row(6016)?;
-        let r = head_norm_row(6144)?;
-        let n = head_norm_row(6272)?;
+        let q_table = small.unique_table("hr@P_V")?;
+        let r_table = small.unique_table("hr@r_tV")?;
+        let n_table = small.unique_table("hr@rt_N")?;
+        let q = head_norm_row(q_table)?;
+        let r = head_norm_row(r_table)?;
+        let n = head_norm_row(n_table)?;
 
         let mut equations = Vec::new();
 
@@ -2640,14 +2712,13 @@ impl HeadEndpointBindings {
             return Err("H LEDGER: equation inventory".into());
         }
 
+        let first_columns = [q_table, r_table, n_table].map(|table| table.first as u64);
         for (name, a) in &equations {
             let m = a.materialize_masks(&state.slots)?;
 
             if m.coefficients.keys().any(|&j| j >= state.next_slot)
                 || a.entries.keys().any(|&j| {
-                    !(6016..6115).contains(&j)
-                        && !(6144..6243).contains(&j)
-                        && !(6272..6371).contains(&j)
+                    !first_columns.iter().any(|&first| (first..first + 99).contains(&j))
                 })
             {
                 return Err(format!("H LEDGER: invalid support {name}"));
@@ -2674,6 +2745,7 @@ impl HeadEndpointBindings {
 
         println!("H_LEDGER_INVENTORY endpoints=4 carries=9 lines=8 reciprocal=1 total=22");
 
+        trace_head_equations("ledger", &equations);
         println!("H_LEDGER_NATIVE=PASS");
 
         Ok(HeadLedgerBindings {
@@ -4138,7 +4210,15 @@ mod tests {
 
     #[test]
     fn head_ledger_row_indices() {
-        let r = head_norm_row(6272).unwrap();
+        let mut table = HeadTable {
+            name: "hr@rt_N",
+            matrix: 2,
+            first: 6272,
+            length: 128,
+            run: 64,
+            segments: 64,
+        };
+        let r = head_norm_row(&table).unwrap();
 
         assert_eq!(r.reciprocal.entries.len(), 6);
 
@@ -4151,7 +4231,8 @@ mod tests {
 
         assert_eq!(r.carries[9].entries[&(6272 + 9)], E::ONE,);
 
-        assert!(head_norm_row(6273).is_err());
+        table.length = 98;
+        assert!(head_norm_row(&table).is_err());
     }
 
     #[test]
@@ -4182,7 +4263,15 @@ mod tests {
             head_base(4294967296),
         ];
 
-        let a = head_stream_form(2560, &weights, &limbs).unwrap();
+        let mut table = HeadTable {
+            name: "xbL@Z_V",
+            matrix: 4,
+            first: 2560,
+            length: 640,
+            run: 256,
+            segments: 32,
+        };
+        let a = head_stream_form(&table, &weights, &limbs).unwrap();
 
         assert_eq!(a.entries.len(), 640);
 
@@ -4192,11 +4281,10 @@ mod tests {
             }
         }
 
-        assert!(head_stream_form(2561, &weights, &limbs,).is_err());
-
-        assert!(head_stream_form(2560, &weights[..127], &limbs,).is_err());
-
-        assert!(head_stream_form(2560, &weights, &limbs[..4],).is_err());
+        assert!(head_stream_form(&table, &weights[..127], &limbs).is_err());
+        assert!(head_stream_form(&table, &weights, &limbs[..4]).is_err());
+        table.name = "hr@rt_N";
+        assert!(head_stream_form(&table, &weights, &limbs).is_err());
     }
 
     #[test]
