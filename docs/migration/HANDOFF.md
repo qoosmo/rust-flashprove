@@ -1,6 +1,6 @@
 # FlashProve Rust migration handoff
 
-Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `b43f2b72d60896d3216b7d7b79d657a43cb3757f`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
+Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `3603f7d738b8ef845b291328a59dddbe924fc83b`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
 
 Resume CPU prover work from `migration/mig02-merkle-generation` at `864a50bf8aa0da1907ad1873ff7deab4e413df91`. Its five targeted tests, targeted Clippy and the pinned C++ salt vector passed. The milestones cover CPU row encoding, oracle assembly and openings, and OS-generated per-leaf salts. [Leaf salts and reproduction](https://github.com/qoosmo/rust-flashprove/blob/864a50bf8aa0da1907ad1873ff7deab4e413df91/docs/migration/MIG-02-CPU-LEAF-SALTS.md)
 
@@ -13,11 +13,23 @@ four carried form evaluations. Rust binds the reply to the client token.
 The head code switch matches 219 draws, 1,314 symbols, all 1,316 carried
 rows and four destination oracles at round 46290. The head lookup through
 its product trees matches 55 point coordinates, 81 affine rows and
-1,895 nonzero coefficients per fixture. Rust then reaches round 47370 at
-the end of the leaves with 1,995 slots and 82 equations. The leaf and
-plane differential, full-size head algebra, and terminal verification
-are still open. The public verifier remains validated on the two small
-fixtures.
+1,895 nonzero coefficients per fixture. Rust then reaches round 47370 with 1,995 slots and 82 forest equations. Pinned C++
+matches 103 point coordinates, all 85 forest and plane equations, 1,993
+nonzero slot coefficients and all 1,152 U3 coefficients per full-size
+fixture. The head U3 has 61,680 columns, with 384 columns per plane claim.
+The isolated release suite passed 815 tests with zero failures and five
+ignored. A concurrent build in the first test run replaced an rlib before
+rustdoc could open it. The isolated run completed the doc tests.
+
+Head normalization matches pinned C++ on both fixtures at round 47452.
+All 92 point and batching coordinates, four affine equations and 156
+nonzero coefficients agree. The handoff carries 2,168 slots and 86
+equations. Smallness reception matches all eight matrix geometries and
+all 2,649,984 received trits per fixture at round 47457. Rust also
+checks that the 21 functional tables cover the live U3 span and align
+with the three plane offsets. Both small audit fixtures pass through
+their terminal LIN checks. Full-size digit forest replay, its committed
+array bindings, and the terminal public verdicts remain open.
 
 
 ## Verifier evidence
@@ -164,7 +176,7 @@ for profile in full-size full-size-clipped-gap; do
   grep -F 'G1_CS_HANDOFF group=2 fresh=19 kept=2 kept_rows=12 next_round=5838' "$profile-audit.log"
   grep -F 'GROUP3_START_HANDOFF group=3 carrying=22 fresh=26 rows=3288 next_round=5840' "$profile-audit.log"
   grep -F 'A1_LOOKUP_HANDOFF group=3 model_group=1 slots=1720 equations=78 next_round=6773 key_bits=29 table_bits=23' "$profile-audit.log"
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-audit.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-audit.log"
 done
 cargo test --workspace --release --offline --locked
 cargo build --release --locked --offline \
@@ -403,7 +415,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_MERGE_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-merge-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-g1-merge-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-g1-merge-rust.log"
   python3 scripts/compare_g1_weight_merge.py \
     "$profile-g1-merge-rust.log" "$profile-g1-merge-cpp.log"
 done
@@ -444,7 +456,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_FACTORS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-factors-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-g1-factors-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-g1-factors-rust.log"
   python3 scripts/compare_g1_weight_factors.py \
     "$profile-g1-factors-rust.log" "$profile-g1-factors-cpp.log"
 done
@@ -483,7 +495,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_PENDING_LIN_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-pending-lin-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-g1-pending-lin-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-g1-pending-lin-rust.log"
   python3 scripts/compare_g1_pending_lin.py \
     "$profile-g1-pending-lin-rust.log" "$profile-g1-pending-lin-cpp.log"
 done
@@ -522,7 +534,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_SMALLNESS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-smallness-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-g1-smallness-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-g1-smallness-rust.log"
   python3 scripts/compare_g1_smallness.py \
     "$profile-g1-smallness-rust.log" "$profile-g1-smallness-cpp.log"
 done
@@ -561,7 +573,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_DIGIT_FOREST_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-digit-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-g1-digit-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-g1-digit-rust.log"
   python3 scripts/compare_g1_digit_forest.py \
     "$profile-g1-digit-rust.log" "$profile-g1-digit-cpp.log"
 done
@@ -600,7 +612,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_DIGIT_BINDINGS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-bindings-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-g1-bindings-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-g1-bindings-rust.log"
   python3 scripts/compare_g1_digit_bindings.py \
     "$profile-g1-bindings-rust.log" "$profile-g1-bindings-cpp.log"
 done
@@ -639,7 +651,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_FUNCTIONAL_READ_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-reads-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-g1-reads-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-g1-reads-rust.log"
   python3 scripts/compare_g1_functional_reads.py \
     "$profile-g1-reads-rust.log" "$profile-g1-reads-cpp.log"
 done
@@ -678,7 +690,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_ORDERED_SETTLEMENT_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-ordered-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-g1-ordered-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-g1-ordered-rust.log"
   python3 scripts/compare_g1_ordered_settlement.py \
     "$profile-g1-ordered-rust.log" "$profile-g1-ordered-cpp.log"
 done
@@ -717,7 +729,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_PHYSICAL_REQ_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-physical-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-g1-physical-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-g1-physical-rust.log"
   python3 scripts/compare_g1_physical_req.py \
     "$profile-g1-physical-rust.log" "$profile-g1-physical-cpp.log"
 done
@@ -756,7 +768,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_REQ_ADMISSION_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-admit-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-g1-admit-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-g1-admit-rust.log"
   python3 scripts/compare_g1_req_admission.py \
     "$profile-g1-admit-rust.log" "$profile-g1-admit-cpp.log"
 done
@@ -795,7 +807,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_G1_BAT_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-bat-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-g1-bat-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-g1-bat-rust.log"
   python3 scripts/compare_g1_bat.py \
     "$profile-g1-bat-rust.log" "$profile-g1-bat-cpp.log"
 done
@@ -834,7 +846,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_G1_FOLD_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-fold-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-g1-fold-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-g1-fold-rust.log"
   python3 scripts/compare_g1_fold.py \
     "$profile-g1-fold-rust.log" "$profile-g1-fold-cpp.log"
 done
@@ -873,7 +885,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_G1_CS_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-g1-cs-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-g1-cs-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-g1-cs-rust.log"
   python3 scripts/compare_g1_cs.py \
     "$profile-g1-cs-rust.log" "$profile-g1-cs-cpp.log"
 done
@@ -912,7 +924,7 @@ for profile in full-size full-size-clipped-gap; do
   FP_MIG01_QUIET_GEOMETRY=1 FP_MIG01_A1_LOOKUP_TRACE=1 target/release/mig01_inference_replay \
     "$p" audit > "$profile-a1-lookup-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-a1-lookup-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-a1-lookup-rust.log"
   python3 scripts/compare_a1_lookup.py \
     "$profile-a1-lookup-rust.log" "$profile-a1-lookup-cpp.log"
 done
@@ -956,7 +968,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-leaf-cpp.log" ;;
   esac
   grep -F 'A1_LEAF_HANDOFF group=3 slots=1812 equations=79 next_round=6824 calls=4' "$profile-a1-leaf-rust.log"
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-a1-leaf-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-a1-leaf-rust.log"
   python3 scripts/compare_a1_leaf.py \
     "$profile-a1-leaf-rust.log" "$profile-a1-leaf-cpp.log"
 done
@@ -1000,7 +1012,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-score-cpp.log" ;;
   esac
   grep -F 'A1_SCORE_STATE slots=2011 equations=79 next_round=6861' "$profile-a1-score-rust.log"
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-a1-score-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-a1-score-rust.log"
   python3 scripts/compare_a1_score.py \
     "$profile-a1-score-rust.log" "$profile-a1-score-cpp.log"
 done
@@ -1044,7 +1056,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-values-cpp.log" ;;
   esac
   grep -F 'A1_VALUE_STATE slots=2285 equations=79 next_round=6913' "$profile-a1-values-rust.log"
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-a1-values-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-a1-values-rust.log"
   python3 scripts/compare_a1_values.py \
     "$profile-a1-values-rust.log" "$profile-a1-values-cpp.log"
 done
@@ -1088,7 +1100,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-maxima-cpp.log" ;;
   esac
   grep -F 'A1_ARITHMETIC_HANDOFF group=3 model_group=1 slots=2884 equations=79 next_round=6986' "$profile-a1-maxima-rust.log"
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-a1-maxima-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-a1-maxima-rust.log"
   python3 scripts/compare_a1_maxima.py \
     "$profile-a1-maxima-rust.log" "$profile-a1-maxima-cpp.log"
 done
@@ -1132,7 +1144,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-reads-cpp.log" ;;
   esac
   grep -F 'A1_READ_HANDOFF families=24 coefficients=909312' "$profile-a1-reads-rust.log"
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-a1-reads-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-a1-reads-rust.log"
   python3 scripts/compare_a1_reads.py \
     "$profile-a1-reads-rust.log" "$profile-a1-reads-cpp.bin"
 done
@@ -1176,7 +1188,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-smallness-cpp.log" ;;
   esac
   grep -F 'A1_SMALL_STATE matrices=5 trits=1311744 entries=60640 reads=80 next_round=6991' "$profile-a1-smallness-rust.log"
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-a1-smallness-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-a1-smallness-rust.log"
   python3 scripts/compare_a1_smallness.py \
     "$profile-a1-smallness-rust.log" "$profile-a1-smallness-cpp.log"
 done
@@ -1220,7 +1232,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-digits-cpp.log" ;;
   esac
   grep -F 'A1_DIGIT_STATE key_bits=26 leaf_bits=16 slots=4190 equations=148 next_round=7707' "$profile-a1-digits-rust.log"
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-a1-digits-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-a1-digits-rust.log"
   python3 scripts/compare_a1_digit_forest.py \
     "$profile-a1-digits-rust.log" "$profile-a1-digits-cpp.log"
 done
@@ -1264,7 +1276,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-bindings-cpp.log" ;;
   esac
   grep -F 'A1_SETTLEMENT_STATE group=3 ordinary=609 claims=767 ties=5 reads=80 slots=4190 equations=148 next_round=7708' "$profile-a1-bindings-rust.log"
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-a1-bindings-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-a1-bindings-rust.log"
   python3 scripts/compare_a1_digit_bindings.py \
     "$profile-a1-bindings-rust.log" "$profile-a1-bindings-cpp.log"
 done
@@ -1308,7 +1320,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-physical-cpp.log" ;;
   esac
   grep -F 'A1_PHYSICAL_ASSEMBLY_NATIVE=PASS' "$profile-a1-physical-rust.log"
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-a1-physical-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-a1-physical-rust.log"
   python3 scripts/compare_a0_physical_exact.py --a1 \
     "$profile-a1-physical-rust.log" "$profile-a1-physical-cpp.log"
 done
@@ -1352,7 +1364,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-admit-cpp.log" ;;
   esac
   grep -F 'A1_LIVE_REQ_ADMISSION_NATIVE=PASS' "$profile-a1-admit-rust.log"
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-a1-admit-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-a1-admit-rust.log"
   python3 scripts/compare_a1_req_admission.py \
     "$profile-a1-admit-rust.log" "$profile-a1-admit-cpp.log"
 done
@@ -1396,7 +1408,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-bat-cpp.log" ;;
   esac
   grep -F 'A1_LIVE_BAT_NATIVE=PASS' "$profile-a1-bat-rust.log"
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-a1-bat-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-a1-bat-rust.log"
   python3 scripts/compare_a1_bat.py \
     "$profile-a1-bat-rust.log" "$profile-a1-bat-cpp.log"
 done
@@ -1440,7 +1452,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-fold-cpp.log" ;;
   esac
   grep -F 'A1_LIVE_FOLD_NATIVE=PASS' "$profile-a1-fold-rust.log"
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-a1-fold-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-a1-fold-rust.log"
   python3 scripts/compare_a1_fold.py \
     "$profile-a1-fold-rust.log" "$profile-a1-fold-cpp.log"
 done
@@ -1484,7 +1496,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-a1-cs-cpp.log" ;;
   esac
   grep -F 'GROUP4_START_HANDOFF group=4 carrying=29 fresh=34 rows=1316 next_round=7719' "$profile-a1-cs-rust.log"
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-a1-cs-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-a1-cs-rust.log"
   python3 scripts/compare_a1_cs.py \
     "$profile-a1-cs-rust.log" "$profile-a1-cs-cpp.log"
 done
@@ -1528,7 +1540,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-g2-forest-cpp.log" ;;
   esac
   grep -F 'G2_PLANE_HANDOFF group=4 slots=1930 equations=81 bit_slot=1929 u3_length=407226 next_round=8765' "$profile-g2-forest-rust.log"
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-g2-forest-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-g2-forest-rust.log"
   python3 scripts/compare_g2_forest.py \
     "$profile-g2-forest-rust.log" "$profile-g2-forest-cpp.log"
 done
@@ -1572,7 +1584,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-g2-join-cpp.log" ;;
   esac
   grep -F 'G2_PUBLIC_JOIN_HANDOFF group=4 calls=8 segments=34 next_round=8765' "$profile-g2-join-rust.log"
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-g2-join-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-g2-join-rust.log"
   python3 scripts/compare_g2_padding_join.py \
     "$profile-g2-join-rust.log" "$profile-g2-join-cpp.log"
 done
@@ -1616,7 +1628,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-g2-stack-cpp.log" ;;
   esac
   grep -F 'G2_STACK_HANDOFF group=4 panels=18 ends=37 next_slot=2546 next_round=8852' "$profile-g2-stack-rust.log"
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-g2-stack-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-g2-stack-rust.log"
   python3 scripts/compare_full_size_line.py compare \
     "$profile-g2-stack-rust.log" "$profile-g2-stack-cpp.log" --g2
   python3 scripts/compare_full_size_stack.py compare \
@@ -1662,7 +1674,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-g2-semantics-cpp.log" ;;
   esac
   grep -F 'G2_SEMANTICS_HANDOFF equations=439 slots=2656 next_round=8911' "$profile-g2-semantics-rust.log"
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-g2-semantics-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-g2-semantics-rust.log"
   python3 scripts/compare_full_size_gated.py compare \
     "$profile-g2-semantics-rust.log" "$profile-g2-semantics-cpp.log" 26 24 --g2
   python3 scripts/compare_full_size_semantics.py compare \
@@ -1709,7 +1721,7 @@ for profile in full-size full-size-clipped-gap; do
     full-size-clipped-gap) grep -F 'WITHIN LIMITS:' "$profile-g2-weights-cpp.log" ;;
   esac
   grep -F 'G2_SEMANTICS_HANDOFF equations=439 slots=2656 next_round=8911' "$profile-g2-weights-rust.log"
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-g2-weights-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-g2-weights-rust.log"
   for compare in compare_g2_weight_merge.py compare_g2_weight_factors.py compare_g2_pending_lin.py; do
     python3 "scripts/$compare" "$profile-g2-weights-rust.log" "$profile-g2-weights-cpp.log"
   done
@@ -1820,7 +1832,7 @@ for profile in full-size full-size-clipped-gap; do
     "$p" audit > "$profile-a2-lookup-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
   grep -F 'A2_LOOKUP_HANDOFF group=5 slots=1720 equations=78 next_round=10630' "$profile-a2-lookup-rust.log"
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-a2-lookup-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-a2-lookup-rust.log"
   python3 scripts/compare_a2_lookup.py \
     "$profile-a2-lookup-rust.log" "$profile-a2-lookup-cpp.log"
 done
@@ -1861,7 +1873,7 @@ for profile in full-size full-size-clipped-gap; do
     "$p" audit > "$profile-a2-arithmetic-rust.log" 2>&1 || status=$?
   test "$status" -eq 1
   grep -F 'A2_ARITHMETIC_HANDOFF group=5 slots=2884 equations=79 next_round=10843' "$profile-a2-arithmetic-rust.log"
-  grep -F 'HEAD: full-size plane binding and normalization pending' "$profile-a2-arithmetic-rust.log"
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-a2-arithmetic-rust.log"
   for stage in leaf score values maxima; do
     python3 "scripts/compare_a2_$stage.py" "$profile-a2-arithmetic-rust.log" "$profile-a2-arithmetic-cpp.log"
   done
@@ -1926,8 +1938,59 @@ for profile in full-size full-size-clipped-gap; do
 done
 ```
 
-Next, validate the head leaf and plane bindings, generalize normalization
-to the policy's token and channel sizes, then verify smallness, digit
-bindings, functional reads, the head's pending LIN and physical request.
-Finish the terminal IOPP, BATT and LIN before full-size public acceptance
-and expanded C++ differential coverage.
+Continue from the head digit forest at round 47457. Validate its ZZ/BZ
+bindings, then complete functional reads, head claim settlement, the
+head's pending LIN and physical request. Finish terminal IOPP, BATT and
+LIN before full-size public acceptance and expanded C++ differential
+coverage.
+
+
+## Full-size head leaf and plane differential
+
+Build the Rust audit as above. Apply `scripts/head_planes_cpp_trace.patch`
+to a clean snapshot of the pinned C++ revision and build the verifier
+with the same flags. Set `CP_VERIFY_PLANES` to that binary.
+
+```bash
+for profile in full-size full-size-clipped-gap; do
+  p="$UPSTREAM/examples/$profile"
+  args=(-id "$(cat "$p/ID.txt")" -q)
+  if [[ $profile == full-size-clipped-gap ]]; then
+    args+=(-policy clipped-gap,25856,512,1,15,8)
+  fi
+  export FP_MIG01_HEAD_PLANES_TRACE=1
+  "$CP_VERIFY_PLANES" "$p/config" "$p/ivk" "$p/example.req" \
+    "$p/example.y" "$p/example.proof" "${args[@]}" > "$profile-head-planes-cpp.log" 2>&1
+  status=0
+  FP_MIG01_QUIET_GEOMETRY=1 target/release/mig01_inference_replay "$p" audit \
+    > "$profile-head-planes-rust.log" 2>&1 || status=$?
+  test "$status" -eq 1
+  python3 scripts/compare_head_planes.py "$profile-head-planes-rust.log" "$profile-head-planes-cpp.log"
+done
+```
+
+## Full-size head normalization and smallness differential
+
+Apply `scripts/head_norm_cpp_trace.patch` and
+`scripts/head_smallness_cpp_trace.patch` to the clean pinned verifier
+source, build it as above and set `CP_VERIFY_NORM` to the resulting binary.
+
+```bash
+for profile in full-size full-size-clipped-gap; do
+  p="$UPSTREAM/examples/$profile"
+  args=(-id "$(cat "$p/ID.txt")" -q)
+  if [[ $profile == full-size-clipped-gap ]]; then
+    args+=(-policy clipped-gap,25856,512,1,15,8)
+  fi
+  export FP_MIG01_HEAD_NORM_TRACE=1 FP_MIG01_HEAD_SMALLNESS_TRACE=1
+  "$CP_VERIFY_NORM" "$p/config" "$p/ivk" "$p/example.req"     "$p/example.y" "$p/example.proof" "${args[@]}" > "$profile-head-norm-cpp.log" 2>&1
+  status=0
+  FP_MIG01_QUIET_GEOMETRY=1 target/release/mig01_inference_replay "$p" audit     > "$profile-head-norm-rust.log" 2>&1 || status=$?
+  test "$status" -eq 1
+  grep -F 'HEAD: full-size digit forest replay pending' "$profile-head-norm-rust.log"
+  python3 scripts/compare_head_norm.py "$profile-head-norm-rust.log" "$profile-head-norm-cpp.log"
+  python3 scripts/compare_head_smallness.py "$profile-head-norm-rust.log" "$profile-head-norm-cpp.log"
+done
+
+CARGO_TARGET_DIR="$PWD/target/mig01-validation" cargo test --workspace --release --offline --locked
+```
