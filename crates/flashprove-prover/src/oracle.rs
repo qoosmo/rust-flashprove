@@ -16,7 +16,7 @@ pub enum RowField {
 }
 
 impl RowField {
-    fn degree(self) -> usize {
+    pub(crate) fn degree(self) -> usize {
         match self {
             Self::Base => 1,
             Self::Cubic => 3,

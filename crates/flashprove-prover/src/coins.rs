@@ -1,5 +1,8 @@
-//! Operating-system entropy for private CPU oracle leaf salts.
+//! Operating-system entropy for private CPU oracle leaf salts and field coins.
 
+use crate::oracle::RowField;
+use flashprove_field::Fp;
+use flashprove_iop::code::Code;
 use flashprove_merkle::{MerkleError, OracleTreeShape};
 use std::fmt;
 
@@ -57,6 +60,113 @@ fn generate_leaf_salts_from(
     salts.resize(count, 0);
     fill(&mut salts).map_err(LeafSaltError::Entropy)?;
     Ok(salts)
+}
+
+#[derive(Debug)]
+pub enum FieldCoinError {
+    InvalidShape,
+    SizeOverflow,
+    Allocation,
+    Entropy(getrandom::Error),
+}
+
+impl fmt::Display for FieldCoinError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidShape => write!(f, "invalid field coin row shape"),
+            Self::SizeOverflow => write!(f, "field coin inventory overflows platform size"),
+            Self::Allocation => write!(f, "could not allocate field coin inventory"),
+            Self::Entropy(error) => write!(f, "could not draw field coins from the OS: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for FieldCoinError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Entropy(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+/// Draw independent, uniform Goldilocks elements from OS entropy.
+pub fn generate_field_coins(count: usize) -> Result<Vec<Fp>, FieldCoinError> {
+    generate_field_coins_from(count, getrandom::getrandom)
+}
+
+fn generate_field_coins_from(
+    count: usize,
+    mut fill: impl FnMut(&mut [u8]) -> Result<(), getrandom::Error>,
+) -> Result<Vec<Fp>, FieldCoinError> {
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(count)
+        .map_err(|_| FieldCoinError::Allocation)?;
+    let mut buffer = [0_u8; 4096];
+    while values.len() < count {
+        let words = (count - values.len()).min(buffer.len() / 8);
+        let batch = &mut buffer[..words * 8];
+        fill(batch).map_err(FieldCoinError::Entropy)?;
+        for word in batch.chunks_exact(8) {
+            let bits = u64::from_le_bytes(word.try_into().expect("eight byte chunk"));
+            if let Ok(value) = Fp::from_canonical(bits) {
+                values.push(value);
+            }
+        }
+    }
+    Ok(values)
+}
+
+/// Draw encoding tails in row, coefficient, component order for a CPU row batch.
+pub fn generate_row_tails(
+    code: Code,
+    field: RowField,
+    rows: usize,
+) -> Result<Vec<Fp>, FieldCoinError> {
+    generate_field_coins(row_coin_count(code, rows, code.r, field)?)
+}
+
+/// Draw a SEND mask table in row, coefficient, component order. The last
+/// `answers` cubic entries of the last row are reserved for SEND sample pads.
+pub fn generate_send_mask(
+    code: Code,
+    rows: usize,
+    answers: u32,
+) -> Result<Vec<Fp>, FieldCoinError> {
+    generate_send_mask_from(code, rows, answers, generate_field_coins)
+}
+
+fn generate_send_mask_from(
+    code: Code,
+    rows: usize,
+    answers: u32,
+    draw: impl FnOnce(usize) -> Result<Vec<Fp>, FieldCoinError>,
+) -> Result<Vec<Fp>, FieldCoinError> {
+    if u64::from(answers) > code.ell {
+        return Err(FieldCoinError::InvalidShape);
+    }
+    let count = row_coin_count(code, rows, code.ell, RowField::Cubic)?;
+    let pad = row_coin_count(code, 1, u64::from(answers), RowField::Cubic)?;
+    let mut values = draw(count)?;
+    values[count - pad..].fill(Fp::ZERO);
+    Ok(values)
+}
+
+fn row_coin_count(
+    code: Code,
+    rows: usize,
+    width: u64,
+    field: RowField,
+) -> Result<usize, FieldCoinError> {
+    if !code.ok() || rows == 0 {
+        return Err(FieldCoinError::InvalidShape);
+    }
+    usize::try_from(width)
+        .ok()
+        .and_then(|width| rows.checked_mul(width))
+        .and_then(|values| values.checked_mul(field.degree()))
+        .ok_or(FieldCoinError::SizeOverflow)
 }
 
 #[cfg(test)]
@@ -122,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn os_salts_work_with_mixed_oracle_openings() {
+    fn os_coins_work_with_mixed_oracle_openings() {
         let mut shape = shape();
         shape.log_n_zk = 2;
         shape.salt_bytes = 64;
@@ -135,28 +245,33 @@ mod tests {
         assert_ne!(salts, next);
         use crate::oracle::{commit_oracle, OraclePart, RowBatch, RowField};
         use flashprove_iop::code::Code;
+        let main_code = Code {
+            log_n: 3,
+            ell: 1,
+            r: 1,
+        };
+        let mask_code = Code {
+            log_n: 2,
+            ell: 1,
+            r: 1,
+        };
+        let main_tails = generate_row_tails(main_code, RowField::Base, 2).unwrap();
+        let mask_tails = generate_row_tails(mask_code, RowField::Cubic, 1).unwrap();
+        let mask = generate_send_mask(mask_code, 1, 0).unwrap();
         let part = OraclePart {
             main: Some(RowBatch {
-                code: Code {
-                    log_n: 3,
-                    ell: 1,
-                    r: 0,
-                },
+                code: main_code,
                 field: RowField::Base,
                 rows: 2,
                 messages: &[Fp::ZERO; 2],
-                tails: &[],
+                tails: &main_tails,
             }),
             mask: Some(RowBatch {
-                code: Code {
-                    log_n: 2,
-                    ell: 1,
-                    r: 0,
-                },
+                code: mask_code,
                 field: RowField::Cubic,
                 rows: 1,
-                messages: &[Fp::ZERO; 3],
-                tails: &[],
+                messages: &mask,
+                tails: &mask_tails,
             }),
         };
         let commitment = commit_oracle(shape.clone(), &[part], salts).unwrap();
@@ -167,5 +282,84 @@ mod tests {
         assert_eq!(opening.mask_column(0), opening.mask_column(1));
         assert_ne!(&opening.salts[..64], &opening.salts[64..]);
         check_opening(&commitment.root(), &shape, &list, &opening, None).unwrap();
+    }
+
+    fn mask_code() -> Code {
+        Code {
+            log_n: 3,
+            ell: 4,
+            r: 2,
+        }
+    }
+
+    #[test]
+    fn field_admission_and_send_mask_match_cpp() {
+        let mut reference = include_str!("../tests/fixtures/mig02-cpp-masks.txt").lines();
+        let parse = |line: &str| -> Vec<u64> {
+            line.split_whitespace()
+                .map(|word| word.parse().unwrap())
+                .collect()
+        };
+        let p = flashprove_field::MODULUS;
+        let mut candidates = [0, p - 1, p, u64::MAX, 9].into_iter();
+        let accepted = generate_field_coins_from(3, |bytes| {
+            for word in bytes.chunks_exact_mut(8) {
+                word.copy_from_slice(&candidates.next().unwrap().to_le_bytes());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            accepted.into_iter().map(Fp::value).collect::<Vec<_>>(),
+            parse(reference.next().unwrap())
+        );
+        assert!(candidates.next().is_none());
+
+        let mask = generate_send_mask_from(mask_code(), 3, 2, |count| {
+            Ok((1..=count as u64)
+                .map(|j| Fp::from_canonical(j).unwrap())
+                .collect())
+        })
+        .unwrap();
+        assert_eq!(
+            mask.into_iter().map(Fp::value).collect::<Vec<_>>(),
+            parse(reference.next().unwrap())
+        );
+    }
+
+    #[test]
+    fn private_row_inventory_and_errors() {
+        assert_eq!(
+            generate_row_tails(mask_code(), RowField::Base, 3)
+                .unwrap()
+                .len(),
+            6
+        );
+        assert_eq!(
+            generate_row_tails(mask_code(), RowField::Cubic, 3)
+                .unwrap()
+                .len(),
+            18
+        );
+        assert!(matches!(
+            generate_row_tails(mask_code(), RowField::Cubic, usize::MAX),
+            Err(FieldCoinError::SizeOverflow)
+        ));
+        assert!(matches!(
+            generate_send_mask(mask_code(), 3, 5),
+            Err(FieldCoinError::InvalidShape)
+        ));
+        let mut draws = 0;
+        assert!(matches!(
+            generate_field_coins_from(513, |bytes| {
+                draws += 1;
+                if draws == 2 {
+                    return Err(getrandom::Error::UNSUPPORTED);
+                }
+                bytes.fill(0);
+                Ok(())
+            }),
+            Err(FieldCoinError::Entropy(_))
+        ));
     }
 }
