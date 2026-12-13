@@ -2943,7 +2943,12 @@ fn run_audit_core(
                 bindings.digits.small.norm.planes.lookup.state.at + 1,
                 bindings.bindings.len(),
             );
-            return Err("HEAD: full-size functional reads replay pending".into());
+            let covered = bindings.bind_functional_weights()?.bind_coverage(&request)?;
+            println!(
+                "FULL_SIZE_HEAD_FUNCTIONAL_HANDOFF functions={} cost_positions={}",
+                covered.functional.functions.len(), covered.coverage.count,
+            );
+            return Err("HEAD: full-size endpoint replay pending".into());
         }
 
         if compare.contains_key("--reply") {

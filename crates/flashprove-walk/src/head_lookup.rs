@@ -1875,41 +1875,29 @@ impl HeadDigitBindings {
         let small = &self.digits.small;
         let norm = &small.norm;
         let planes = &norm.planes;
-        let state = &planes.lookup.state;
-
-        if state.at + 1 != 7968
-            || state.next_slot != 2854
-            || state.equations.len() != 145
-            || small.tables.len() != 15
-        {
-            return Err("H FUNCTIONAL: invalid entry".into());
-        }
-
-        let zx = &planes.lookup.key.rho[..20];
-        let zl = &zx[12..20];
-        let zt = &zx[14..20];
-
-        // All six lookup calls share Zl and zt.
-        for point in &planes.call_points {
-            if point.len() != 20 || &point[12..20] != zl {
-                return Err("H FUNCTIONAL: merged point mismatch".into());
-            }
-        }
-
-        if norm.norm.point.len() != 15
-            || norm.ledger.point.len() != 6
-            || norm.reciprocal.point.len() != 6
-            || norm.logits.point.len() != 15
-            || norm.pv.len() != 6
+        let token_bits = planes.lookup.public.geometry.tokens.ilog2() as usize;
+        let table = small.tables.first().ok_or("H FUNCTIONAL: missing feature table")?;
+        let feature_bits = table.run.ilog2() as usize;
+        let token_suffix = |p: &[E]| -> Result<Vec<E>, String> {
+            let first = p.len().checked_sub(token_bits).ok_or("H FUNCTIONAL: token width")?;
+            Ok(p[first..].to_vec())
+        };
+        let key = &planes.lookup.key.rho[..planes.lookup.public.forest.dt as usize];
+        let first = key.len().checked_sub(feature_bits).ok_or("H FUNCTIONAL: feature width")?;
+        let zl = &key[first..];
+        if feature_bits <= token_bits || planes.call_points.iter().any(|p| !p.ends_with(zl))
+            || norm.ledger.point.len() != token_bits
+            || norm.reciprocal.point.len() != token_bits
+            || norm.pv.len() != token_bits
+            || norm.logits.point.len() < token_bits
         {
             return Err("H FUNCTIONAL: point geometry".into());
         }
-
-        let zv = &norm.norm.point[7..15];
-
-        let yn = long_point(&zl[..2], &norm.reciprocal.point)?;
-
-        let pin = flashprove_iop::lookup_planes::count_weights(13)?;
+        let zt = token_suffix(zl)?;
+        let first = norm.norm.point.len().checked_sub(feature_bits)
+            .ok_or("H FUNCTIONAL: normalization width")?;
+        let zv = &norm.norm.point[first..];
+        let yn = long_point(&zl[..feature_bits - token_bits], &norm.reciprocal.point)?;
 
         let pending = vec!["hf@phiZ", "hr@phiC", "hr@rhoC"];
 
@@ -1926,11 +1914,11 @@ impl HeadDigitBindings {
 
                 "xbL@Y_N" => long_phi(&yn)?,
 
-                "hd@zt_FC" => eq_table(zt)?,
+                "hd@zt_FC" => eq_table(&zt)?,
 
-                "hd@r_H" => eq_table(&norm.logits.point[..6])?,
+                "hd@r_H" => eq_table(&norm.logits.point[..token_bits])?,
 
-                "hr@zt_ROW" => eq_table(zt)?,
+                "hr@zt_ROW" => eq_table(&zt)?,
 
                 "hr@P_V" => eq_table(&norm.pv)?,
 
@@ -1942,7 +1930,7 @@ impl HeadDigitBindings {
 
                 "bH-bits-1" => planes.rows1.clone(),
 
-                "bH-pin" => pin.clone(),
+                "bH-pin" => planes.counts.clone(),
 
                 name if pending.contains(&name) => {
                     println!("H_FUNCTIONAL_PENDING name={name} reason=request_coverage");
@@ -1968,13 +1956,6 @@ impl HeadDigitBindings {
                 }
             }
 
-            for (j, &value) in phi.iter().enumerate() {
-                println!(
-                    "H_FUNCTIONAL_COEFF name={} index={} value={:?}",
-                    table.name, j, value,
-                );
-            }
-
             println!(
                 "H_FUNCTIONAL name={} matrix={} first={} run={} entries={} reads={}",
                 table.name, table.matrix, table.first, table.run, table.length, table.segments,
@@ -1992,18 +1973,9 @@ impl HeadDigitBindings {
             });
         }
 
-        if functions.len() != 12 || coefficients != 25728 || entries != 9728 || reads != 515 {
-            return Err(format!(
-                "H FUNCTIONAL: inventory functions={} coefficients={} entries={} reads={}",
-                functions.len(),
-                coefficients,
-                entries,
-                reads,
-            ));
-        }
-
         println!(
-            "H_FUNCTIONAL_INVENTORY functions=12 coefficients={coefficients} entries={entries} reads={reads} pending=3"
+            "H_FUNCTIONAL_INVENTORY functions={} coefficients={coefficients} entries={entries} reads={reads} pending={}",
+            functions.len(), pending.len(),
         );
 
         println!("H_FUNCTIONAL_PUBLIC_NATIVE=PASS");
@@ -2031,7 +2003,11 @@ pub struct HeadCoverage {
 
 impl HeadCoverage {
     pub fn parse(request: &[u8], token: u32, vocabulary: u32) -> Result<Self, String> {
-        if request.len() != 264 || vocabulary == 0 || token >= vocabulary {
+        Self::parse_for(request, token, vocabulary, 64)
+    }
+
+    fn parse_for(request: &[u8], token: u32, vocabulary: u32, positions: usize) -> Result<Self, String> {
+        if request.len() != 4 * (positions + 2) || vocabulary == 0 || token >= vocabulary {
             return Err("H COVER: statement geometry".into());
         }
 
@@ -2040,27 +2016,27 @@ impl HeadCoverage {
             .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
             .collect();
 
-        let tokens = words[..64].to_vec();
-        let first = words[64] as usize;
-        let end = words[65] as usize;
+        let tokens = words[..positions].to_vec();
+        let first = words[positions] as usize;
+        let end = words[positions + 1] as usize;
 
         if first >= end
-            || end > 64
-            || (end < 64 && token != 0)
+            || end > positions
+            || (end < positions && token != 0)
             || tokens.iter().any(|&x| x >= vocabulary)
         {
             return Err("H COVER: invalid statement".into());
         }
 
-        let mut on = vec![false; 64];
-        let mut cost = vec![false; 64];
-        let mut win = vec![0_u32; 64];
+        let mut on = vec![false; positions];
+        let mut cost = vec![false; positions];
+        let mut win = vec![0_u32; positions];
 
         for t in first..end {
             on[t] = true;
-            cost[t] = t < 63;
+            cost[t] = t + 1 < positions;
 
-            win[t] = if t < 63 { tokens[t + 1] } else { token };
+            win[t] = if t + 1 < positions { tokens[t + 1] } else { token };
         }
 
         let count = cost.iter().filter(|&&x| x).count();
@@ -2094,26 +2070,22 @@ impl HeadFunctionalWeights {
         let planes = &small.norm.planes;
         let state = &planes.lookup.state;
 
-        if self.functions.len() != 12
-            || self.pending.len() != 3
-            || state.at + 1 != 7968
-            || state.next_slot != 2854
-        {
-            return Err("H COVER: invalid entry".into());
-        }
-
-        let coverage = HeadCoverage::parse(
+        let positions = planes.lookup.public.geometry.tokens as usize;
+        let coverage = HeadCoverage::parse_for(
             request,
             planes.lookup.public.token,
             planes.lookup.public.geometry.vocabulary as u32,
+            positions,
         )?;
-
-        let zt = &planes.call_points[0][14..20];
-
-        let mut phi_c = eq_table(zt)?;
-        let mut rho_c = vec![E::ZERO; 64];
-
-        for t in 0..64 {
+        let logit_call = planes.lookup.public.calls.iter()
+            .position(|call| call.segments.iter().any(|part| part.name == "HD0"))
+            .ok_or("H COVER: missing HD0 call")?;
+        let point = &planes.call_points[logit_call];
+        let token_bits = positions.ilog2() as usize;
+        let first = point.len().checked_sub(token_bits).ok_or("H COVER: token width")?;
+        let mut phi_c = eq_table(&point[first..])?;
+        let mut rho_c = vec![E::ZERO; positions];
+        for t in 0..positions {
             if coverage.cost[t] {
                 rho_c[t] = E::ONE;
             } else {
@@ -2127,9 +2099,15 @@ impl HeadFunctionalWeights {
             return Err("H COVER: cost count".into());
         }
 
-        let phi_z = phi_c.repeat(4);
+        let run = small.tables.iter().find(|table| table.name == "hf@phiZ")
+            .ok_or("H COVER: missing cost feature table")?.run;
+        if run % positions != 0 {
+            return Err("H COVER: feature run".into());
+        }
+        let feature_count = run / positions;
+        let phi_z = phi_c.repeat(feature_count);
 
-        if sum_weights(&phi_z) != head_base(4) * erc {
+        if sum_weights(&phi_z) != head_base(feature_count as u64) * erc {
             return Err("H COVER: long projection".into());
         }
 
@@ -2143,13 +2121,6 @@ impl HeadFunctionalWeights {
 
             if phi.len() != table.run {
                 return Err("H COVER: functional geometry".into());
-            }
-
-            for (j, &value) in phi.iter().enumerate() {
-                println!(
-                    "H_COST_COEFF name={} index={} value={:?}",
-                    table.name, j, value,
-                );
             }
 
             self.functions.push(Functional {
@@ -2166,7 +2137,7 @@ impl HeadFunctionalWeights {
         let mut reads = 0_usize;
         let mut coefficients = 0_usize;
 
-        if self.functions.len() != 15 {
+        if self.functions.len() != small.tables.len() {
             return Err("H COVER: functional count".into());
         }
 
@@ -2180,21 +2151,36 @@ impl HeadFunctionalWeights {
             coefficients += f.phi.len();
         }
 
-        if (next, reads, coefficients) != (11264, 707, 26112) {
+        if next as u64 != planes.offsets.total {
             return Err("H COVER: final inventory".into());
         }
 
         self.pending.clear();
 
-        for t in 0..64 {
-            println!(
-                "H_COVER_TOKEN t={} input={} on={} cost={} win={}",
-                t,
-                coverage.tokens[t],
-                u8::from(coverage.on[t]),
-                u8::from(coverage.cost[t]),
-                coverage.win[t],
-            );
+        if std::env::var_os("FP_MIG01_HEAD_FUNCTIONAL_TRACE").is_some() {
+            let limbs = |value: E| {
+                let [a, b, c] = value.0.map(Fp::value);
+                format!("{a} {b} {c}")
+            };
+            for (index, (table, function)) in small.tables.iter().zip(&self.functions).enumerate() {
+                println!(
+                    "H_FUNCTIONAL_TRACE_TABLE {index} {} {} {} {} {} {}",
+                    table.name, table.matrix, table.first, table.length, table.run, table.segments,
+                );
+                for (j, &value) in function.phi.iter().enumerate() {
+                    println!("H_FUNCTIONAL_TRACE_PHI {index} {j} {}", limbs(value));
+                }
+            }
+            for t in 0..positions {
+                println!(
+                    "H_FUNCTIONAL_TRACE_COST {t} {} {} {} {}",
+                    coverage.tokens[t], u8::from(coverage.on[t]), u8::from(coverage.cost[t]),
+                    coverage.win[t],
+                );
+            }
+            println!("H_FUNCTIONAL_TRACE_ERC {}", limbs(erc));
+            let at = state.at - self.bindings.digits.forest.geometry.rounds() - 5;
+            println!("H_FUNCTIONAL_TRACE_HANDOFF {} {}", at + 1, small.smallness.first_slot);
         }
 
         println!(
@@ -2204,7 +2190,10 @@ impl HeadFunctionalWeights {
 
         println!("H_COST_ERC={erc:?}");
 
-        println!("H_FUNCTIONAL_COMPLETE functions=15 coefficients=26112 entries=11264 reads=707");
+        println!(
+            "H_FUNCTIONAL_COMPLETE functions={} coefficients={coefficients} entries={next} reads={reads}",
+            self.functions.len(),
+        );
 
         println!("H_REQUEST_COVERAGE_NATIVE=PASS");
         println!("H_U3_ROW_WEIGHTS_NATIVE=PASS");
