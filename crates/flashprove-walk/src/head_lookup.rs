@@ -2767,10 +2767,6 @@ pub struct HeadPolicyBindings {
 const HEAD_GAPS: [(u64, u32); 6] = [(0, 5), (5, 1), (6, 5), (11, 5), (16, 2), (18, 3)];
 
 fn head_gap(first: u64, number: usize, wsum: E) -> Result<U3Equation, String> {
-    if !matches!(first, 6400 | 6528) {
-        return Err("H POLICY: gap table".into());
-    }
-
     let &(offset, n) = HEAD_GAPS.get(number).ok_or("H POLICY: gap number")?;
 
     let mut a = head_constant(E::ZERO);
@@ -2831,17 +2827,26 @@ impl HeadLedgerBindings {
         let state = &norm.planes.lookup.state;
         let g = &norm.planes.lookup.public.geometry;
 
-        if state.at + 1 != 7968
-            || state.next_slot != 2854
-            || self.equations.len() != 22
-            || self.endpoints.equations.len() != 4
-            || g.channels != 512
-            || g.jv != 512
-            || g.vocabulary != 512
-        {
+        if self.equations.len() != 22 || self.endpoints.equations.len() != 4 {
             return Err("H POLICY: invalid entry".into());
         }
-
+        let tables = &covered.functional.bindings.digits.small.tables;
+        let find = |name: &str| {
+            tables.iter().find(|table| table.name == name)
+                .ok_or_else(|| format!("H POLICY: missing {name}"))
+        };
+        let phi_c = find("hr@phiC")?;
+        let rho_c = find("hr@rhoC")?;
+        let feature = find("hf@phiZ")?;
+        let block = feature.run as u64 / g.tokens;
+        if block == 0 || feature.run as u64 % g.tokens != 0 || g.jv % block != 0
+            || phi_c.length < 120 || rho_c.length < 120
+        {
+            return Err("H POLICY: invalid table geometry".into());
+        }
+        let feature_end = tables.iter().filter(|table| table.name == "hf@phiZ")
+            .map(|table| (table.first + table.length) as u64).max()
+            .ok_or("H POLICY: missing feature span")?;
         let (clip, theta, cap, f) = head_policy_words(policy)?;
 
         let count = covered.coverage.count as u64;
@@ -2851,29 +2856,29 @@ impl HeadLedgerBindings {
         let mut equations = Vec::new();
 
         // B2: c + C*b + u - theta*hRC.
-        let mut b2 = head_gap(6528, 0, r)?;
+        let mut b2 = head_gap(rho_c.first as u64, 0, r)?;
 
-        b2.add_scaled(&head_gap(6528, 1, r)?, head_base(clip));
+        b2.add_scaled(&head_gap(rho_c.first as u64, 1, r)?, head_base(clip));
 
-        b2.add_scaled(&head_gap(6528, 2, r)?, E::ONE);
+        b2.add_scaled(&head_gap(rho_c.first as u64, 2, r)?, E::ONE);
 
         b2.hidden.constant -= r * head_base(theta);
 
         equations.push(("policy-B2", b2));
 
         // B3: b + z - cap.
-        let mut b3 = head_gap(6528, 1, r)?;
+        let mut b3 = head_gap(rho_c.first as u64, 1, r)?;
 
-        b3.add_scaled(&head_gap(6528, 4, r)?, E::ONE);
+        b3.add_scaled(&head_gap(rho_c.first as u64, 4, r)?, E::ONE);
 
         b3.hidden.constant -= head_base(if count == 0 { 0 } else { cap });
 
         equations.push(("policy-B3", b3));
 
         // B4: c + k - C, projected by phiC.
-        let mut b4 = head_gap(6400, 0, erc)?;
+        let mut b4 = head_gap(phi_c.first as u64, 0, erc)?;
 
-        b4.add_scaled(&head_gap(6400, 3, erc)?, E::ONE);
+        b4.add_scaled(&head_gap(phi_c.first as u64, 3, erc)?, E::ONE);
 
         b4.hidden.constant -= erc * head_base(clip);
 
@@ -2881,7 +2886,7 @@ impl HeadLedgerBindings {
 
         // Z: zs + sum_v ex_v - 2^F.
         // oE = 4*d + 3*JV.
-        let mut z = head_gap(6400, 5, erc)?;
+        let mut z = head_gap(phi_c.first as u64, 5, erc)?;
 
         let off_e = 128 * ((1_u64 << 24) - 1) / 255 + 1;
         let oe = 4 * g.channels + 3 * g.jv;
@@ -2892,10 +2897,10 @@ impl HeadLedgerBindings {
         for l in 0..3_u64 {
             let scale = head_base(1_u64 << (8 * l));
 
-            for xh in 0..g.jv / 4 {
-                let j = 1280 + (oe + l * g.jv) / 4 + xh;
+            for xh in 0..g.jv / block {
+                let j = feature.first as u64 + (oe + l * g.jv) / block + xh;
 
-                if !(1280..2560).contains(&j) {
+                if !(feature.first as u64..feature_end).contains(&j) {
                     return Err("H POLICY: exponential table bounds".into());
                 }
 
@@ -2905,7 +2910,7 @@ impl HeadLedgerBindings {
 
         equations.push(("policy-Z", z));
 
-        let expected = [11, 3, 10, 387];
+        let expected = [11, 3, 10, 3 + 3 * (g.jv / block) as usize];
 
         for ((name, a), n) in equations.iter().zip(expected) {
             let m = a.materialize_masks(&state.slots)?;
@@ -2932,7 +2937,8 @@ impl HeadLedgerBindings {
             clip, theta, cap, f, count,
         );
 
-        println!("H_POLICY_INVENTORY equations=4 coefficients=411");
+        println!("H_POLICY_INVENTORY equations=4 coefficients={}", expected.iter().sum::<usize>());
+        trace_head_equations("policy", &equations);
 
         println!("H_POLICY_EQUATIONS_NATIVE=PASS");
 

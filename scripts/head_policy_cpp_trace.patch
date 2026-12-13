@@ -1,0 +1,25 @@
+--- a/verifier/src/vf_output_head_check.inc
++++ b/verifier/src/vf_output_head_check.inc
+@@ -578,10 +578,10 @@
+        at least C. So the clipped costs sum to at most theta hRC, and at most cap costs exceed C. */
+     {
+       const Ex R_ = eI((i64)hRC);
+-      F.lin(gapAt("rhoC", 0, R_) + gapAt("rhoC", 1, R_) * eI((i64)h.clipC) + gapAt("rhoC", 2, R_) -
++      traceHeadEquation("policy", 0, gapAt("rhoC", 0, R_) + gapAt("rhoC", 1, R_) * eI((i64)h.clipC) + gapAt("rhoC", 2, R_) -
+             affC(eS(R_, h.theta)));
+-      F.lin(gapAt("rhoC", 1, R_) + gapAt("rhoC", 4, R_) - affC(eI(hRC ? (i64)h.cap : 0)));
+-      F.lin(gapAt("phiC", 0, ERC) + gapAt("phiC", 3, ERC) - affC(eS(ERC, h.clipC)));
++      traceHeadEquation("policy", 1, gapAt("rhoC", 1, R_) + gapAt("rhoC", 4, R_) - affC(eI(hRC ? (i64)h.cap : 0)));
++      traceHeadEquation("policy", 2, gapAt("phiC", 0, ERC) + gapAt("phiC", 3, ERC) - affC(eS(ERC, h.clipC)));
+       /* (Z), tested like (B4) at one point (see prover/head/plan_rounds.h): at each position with a
+          cost, zs and the position's V table values ex add up to 2^F (F: h.famF), so the values add
+          up to at most 2^F. EX[0] = 2^F and every row of the table is at least 1, so no middle digit
+@@ -595,7 +595,7 @@
+         u64 sc = 1;
+         for (u64 l = 0; l < EXC; l++, sc *= 256)
+           for (u64 xh = 0; xh < L.JV / S2; xh++) affAdd(a, U3at(te, (L.oE + l * L.JV) / S2 + xh), eI((i64)sc));
+-        F.lin(a);
++        traceHeadEquation("policy", 3, a);
+       }
+     }
+     // The forest's three claims on the bits of its multiplicities, read in bH's tables.

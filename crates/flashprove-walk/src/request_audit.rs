@@ -2954,7 +2954,9 @@ fn run_audit_core(
                 "FULL_SIZE_HEAD_LEDGER_HANDOFF endpoints={} equations={}",
                 ledger.endpoints.equations.len(), ledger.equations.len(),
             );
-            return Err("HEAD: full-size policy equation replay pending".into());
+            let head_policy = ledger.bind_policy(&policy)?;
+            println!("FULL_SIZE_HEAD_POLICY_HANDOFF equations={}", head_policy.equations.len());
+            return Err("HEAD: full-size lookup join replay pending".into());
         }
 
         if compare.contains_key("--reply") {
