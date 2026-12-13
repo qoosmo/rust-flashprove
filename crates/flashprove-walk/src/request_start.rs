@@ -9231,8 +9231,8 @@ impl HeadFold {
         let seed_round = folded.next_round;
         let loc_round = seed_round + 1;
 
-        if seed_round != 7994
-            || loc_round != 7995
+        let reference = folded.request.request.links.len() == 5;
+        if reference && (seed_round != 7994 || loc_round != 7995)
         {
             return Err(
                 "H LOC: invalid boundary".into()
@@ -9269,20 +9269,19 @@ impl HeadFold {
         let st = folded.session.statement();
         let layout = &folded.single.layout;
 
-        if layout.k != 8
-            || layout.h != 0
-            || folded.single.gamma.len() != 8
+        if layout.h != 0
+            || folded.single.gamma.len() != layout.k as usize
+            || (reference && (layout.k != 8 || folded.single.fresh != 32))
             || folded.single.kept_rows != 0
             || !folded.single.kept.is_empty()
             || folded.single.masks != 2
-            || folded.single.fresh != 32
         {
             return Err(
                 "H LOC: folded input geometry".into()
             );
         }
 
-        if layout.members != [29,30,31,33,34]
+        if (reference && layout.members != [29,30,31,33,34])
             || layout.kept.iter().any(|&v| v)
         {
             return Err(
@@ -9304,7 +9303,7 @@ impl HeadFold {
             trees.insert(place.tree);
         }
 
-        if trees.iter().copied()
+        if reference && trees.iter().copied()
             .collect::<Vec<_>>() != [13,14,15]
         {
             return Err(
@@ -9384,7 +9383,11 @@ impl HeadFold {
         let mut symbols =
             Vec::with_capacity(draws.len());
 
+        let trace = std::env::var_os("FP_MIG01_HEAD_LOC_TRACE").is_some();
         for (i,&x) in draws.iter().enumerate() {
+            if trace {
+                println!("H_LOC_TRACE_DRAW {i} {x}");
+            }
             let mut main =
                 vec![E::ZERO; 1 << layout.k];
 
@@ -9463,6 +9466,10 @@ impl HeadFold {
             ];
 
             for (j,v) in y.iter().enumerate() {
+                if trace {
+                    let [a, b, c] = v.0.map(Fp::value);
+                    println!("H_LOC_TRACE_VALUE symbol {i} {j} {a} {b} {c}");
+                }
                 println!(
                     "H_LOC_SYMBOL draw={} x={} symbol={} value={},{},{}",
                     i,

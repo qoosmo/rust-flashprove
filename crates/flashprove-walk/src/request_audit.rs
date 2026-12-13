@@ -3016,7 +3016,13 @@ fn run_audit_core(
             println!("FULL_SIZE_HEAD_BAT_HANDOFF group={} next_round={}", bat.group, bat.next_round);
             let folded = bat.reduce_head_fold(&proof, first)?;
             println!("FULL_SIZE_HEAD_FOLD_HANDOFF next_round={} masks={}", folded.next_round, folded.single.masks);
-            return Err("HEAD: full-size terminal code switch replay pending".into());
+            let loc = folded.read_head_loc_symbols(&proof, first)?;
+            println!(
+                "FULL_SIZE_HEAD_LOC_HANDOFF seed={} loc={} draws={} symbols={}",
+                loc.seed_round, loc.loc_round, loc.draws.len(),
+                loc.symbols.iter().map(Vec::len).sum::<usize>(),
+            );
+            return Err("HEAD: full-size terminal IOPP admission replay pending".into());
         }
 
         if compare.contains_key("--reply") {
