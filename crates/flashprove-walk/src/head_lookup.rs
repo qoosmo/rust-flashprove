@@ -1314,29 +1314,39 @@ pub struct HeadSmallness {
 }
 
 pub(crate) fn head_allocation(plan: &flashprove_iop::smallness::Plan) -> Result<Vec<HeadTable>, String> {
-    if plan.matrices.len() != 5 {
+    head_allocation_for(plan, 1, 256, 64, 11264)
+}
+
+fn head_allocation_for(
+    plan: &flashprove_iop::smallness::Plan,
+    parts: usize,
+    feature_run: usize,
+    token_run: usize,
+    total: usize,
+) -> Result<Vec<HeadTable>, String> {
+    if parts == 0 || plan.matrices.len() != parts + 4 {
         return Err("H ALLOC: matrix inventory".into());
     }
-
-    // Exact upstream addFun() order:
-    // vf_output_head_check.inc.
-    let specs = [
-        ("hf@Z", 0, 256),
-        ("hf@phiZ", 0, 256),
-        ("xbL@Z_V", 4, 256),
-        ("xbL@Y_N", 4, 256),
-        ("hd@zt_FC", 1, 64),
-        ("hd@r_H", 1, 64),
-        ("hr@zt_ROW", 2, 64),
-        ("hr@P_V", 2, 64),
-        ("hr@r_tV", 2, 64),
-        ("hr@rt_N", 2, 64),
-        ("hr@phiC", 2, 64),
-        ("hr@rhoC", 2, 64),
-        ("bH-bits-0", 3, 8192),
-        ("bH-bits-1", 3, 8192),
-        ("bH-pin", 3, 8192),
-    ];
+    let (hd, hr, bits, border) = (parts, parts + 1, parts + 2, parts + 3);
+    let mut specs = Vec::new();
+    for name in ["hf@Z", "hf@phiZ"] {
+        specs.extend((0..parts).map(|matrix| (name, matrix, feature_run)));
+    }
+    specs.extend([
+        ("xbL@Z_V", border, feature_run),
+        ("xbL@Y_N", border, feature_run),
+        ("hd@zt_FC", hd, token_run),
+        ("hd@r_H", hd, token_run),
+        ("hr@zt_ROW", hr, token_run),
+        ("hr@P_V", hr, token_run),
+        ("hr@r_tV", hr, token_run),
+        ("hr@rt_N", hr, token_run),
+        ("hr@phiC", hr, token_run),
+        ("hr@rhoC", hr, token_run),
+        ("bH-bits-0", bits, plan.matrices[bits].rows),
+        ("bH-bits-1", bits, plan.matrices[bits].rows),
+        ("bH-pin", bits, plan.matrices[bits].rows),
+    ]);
 
     let mut first = 0_usize;
     let mut tables = Vec::new();
@@ -1386,7 +1396,7 @@ pub(crate) fn head_allocation(plan: &flashprove_iop::smallness::Plan) -> Result<
         }
     }
 
-    if covered.iter().any(|&x| !x) || first != 11264 {
+    if covered.iter().any(|&x| !x) || first != total {
         return Err("H ALLOC: incomplete U3 coverage".into());
     }
 
@@ -1394,6 +1404,76 @@ pub(crate) fn head_allocation(plan: &flashprove_iop::smallness::Plan) -> Result<
 }
 
 impl HeadNormalization {
+    pub(crate) fn receive_full_smallness(
+        mut self,
+        proof: &[u8],
+        chain: &crate::ChainWalk,
+        policy: &[u8],
+        head_link: usize,
+    ) -> Result<HeadSmallness, String> {
+        use crate::native_model_smallness::policy_number;
+        use flashprove_iop::model_plan::ModelPlan;
+        use flashprove_iop::smallness::{Matrix, Plan};
+
+        let model_group = (head_link / 2).checked_sub(1).ok_or("H SMALL: missing border owner")?;
+        let model = ModelPlan::reference(policy, model_group)?;
+        model.validate_coverage()?;
+        let g = &self.planes.lookup.public.geometry;
+        let parts = policy_number(policy, "NHf")? as usize;
+        let bits_rows = 1_u64.checked_shl(policy_number(policy, "lmbH")? as u32)
+            .ok_or("H SMALL: invalid multiplicity height")?;
+        let feature_run = 1_usize.checked_shl(policy_number(policy, "la")? as u32)
+            .ok_or("H SMALL: invalid feature run")?;
+        let tau = policy_number(policy, "tau")? as usize;
+        let geometry = (0..parts).map(|part| (format!("hf{part}"), g.m, g.k)).chain([
+            ("hd".into(), g.md, g.kd),
+            ("hr".into(), g.mr, g.kr),
+            ("bH".into(), bits_rows, g.kb),
+            ("xbL".into(), model.border.rows, model.border.columns),
+        ]);
+        let (names, matrices): (Vec<_>, Vec<_>) = geometry.map(|(name, rows, columns)| {
+            (name, Matrix { rows: rows as usize, columns: columns as usize })
+        }).unzip();
+        let plan = Plan::new(matrices, tau)?;
+        let offsets = &self.planes.offsets;
+        let tables = head_allocation_for(
+            &plan, parts, feature_run, g.tokens as usize, offsets.total as usize,
+        )?;
+        if tables[tables.len() - 3..].iter().map(|t| t.first as u64)
+            .ne([offsets.tb0, offsets.tb1, offsets.tp])
+        {
+            return Err("H ALLOC: plane offsets disagree".into());
+        }
+
+        let state = &mut self.planes.lookup.state;
+        let (at, slot, equations) = (state.at, state.next_slot, state.equations.len());
+        let trit_count = plan.trit_count()?;
+        let smallness = crate::model_smallness::receive(proof, chain, state, plan, names)?;
+        if state.at != at + 5 || state.next_slot != slot || smallness.first_slot != slot
+            || state.equations.len() != equations || smallness.trits.len() != trit_count
+        {
+            return Err("H SMALL: invalid reception accounting".into());
+        }
+        if std::env::var_os("FP_MIG01_HEAD_SMALLNESS_TRACE").is_some() {
+            let plan = &smallness.plan;
+            println!(
+                "H_SMALLNESS_TRACE_PLAN {} {} {} {} {}",
+                plan.matrices.len(), plan.matrix_rows, plan.matrix_columns, plan.tau, trit_count,
+            );
+            for (i, (name, matrix)) in smallness.names.iter().zip(&plan.matrices).enumerate() {
+                println!(
+                    "H_SMALLNESS_TRACE_MATRIX {i} {name} {} {} {} {}",
+                    matrix.rows, matrix.columns, plan.row_first[i], plan.column_first[i],
+                );
+            }
+            for (i, chunk) in smallness.trits.chunks(4096).enumerate() {
+                let digits: String = chunk.iter().map(|&t| char::from(b'0' + (t + 1) as u8)).collect();
+                println!("H_SMALLNESS_TRACE_TRITS {} {digits}", i * 4096);
+            }
+        }
+        Ok(HeadSmallness { norm: self, tables, smallness })
+    }
+
     pub fn receive_smallness(
         mut self,
         proof: &[u8],

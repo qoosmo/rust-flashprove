@@ -2930,7 +2930,13 @@ fn run_audit_core(
                 "FULL_SIZE_HEAD_NORM_HANDOFF next_round={} slots={} equations={}",
                 state.at + 1, state.next_slot, state.equations.len(),
             );
-            return Err("HEAD: full-size smallness replay pending".into());
+            let small = norm.receive_full_smallness(&proof, first, &policy, group)?;
+            println!(
+                "FULL_SIZE_HEAD_SMALLNESS_HANDOFF next_round={} matrices={} trits={} tables={}",
+                small.norm.planes.lookup.state.at + 1, small.smallness.plan.matrices.len(),
+                small.smallness.trits.len(), small.tables.len(),
+            );
+            return Err("HEAD: full-size digit forest replay pending".into());
         }
 
         if compare.contains_key("--reply") {
