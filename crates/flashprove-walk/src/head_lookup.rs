@@ -640,13 +640,13 @@ fn head_plane_claims(
     columns0: &[E],
     columns1: &[E],
     active: (E, E),
+    real_keys: u64,
 ) -> Result<PlaneClaims, String> {
     use flashprove_iop::hidden::Affine;
 
     let n = offsets.columns as usize;
 
-    if n != 1536
-        || columns0.len() != n
+    if columns0.len() != n
         || columns1.len() != n
         || sum_weights(columns0) != active.0
         || sum_weights(columns1) != active.1
@@ -658,7 +658,7 @@ fn head_plane_claims(
 
     let mut bits = U3Equation::new(Affine::slot(bit_slot));
 
-    let mut count = U3Equation::new(Affine::constant(E::ZERO - head_base(237056)));
+    let mut count = U3Equation::new(Affine::constant(E::ZERO - head_base(real_keys)));
 
     for c in 0..n {
         leaves.add_entry(offsets.index(0, c as u64)?, scale * columns0[c]);
@@ -677,9 +677,6 @@ fn head_plane_claims(
 
 impl HeadLookup {
     pub fn bind_planes(self) -> Result<HeadPlanes, String> {
-        use flashprove_iop::lookup_planes::{count_weights, real_key_count, PlaneWeights};
-        use flashprove_iop::lookup_tables::eq_table;
-
         if self.state.at + 1 != 7246
             || self.state.next_slot != 1531
             || self.state.equations.len() != 74
@@ -688,16 +685,24 @@ impl HeadLookup {
             return Err("H PLANES: invalid entry".into());
         }
 
+        self.bind_live_planes(11264, 13)
+    }
+
+    pub(crate) fn bind_live_planes(self, total: u64, log_rows: usize) -> Result<HeadPlanes, String> {
+        use flashprove_iop::lookup_planes::{count_weights, real_key_count, PlaneWeights};
+        use flashprove_iop::lookup_tables::eq_table;
+
         let f = &self.public.forest;
         let p0 = &self.leaves.pending_leaf.point;
         let p1 = &self.leaves.bit_point;
 
-        if f.kt != 16
-            || f.ck != 3
-            || p0.len() != 24
-            || p1.len() != 24
-            || self.public.calls.len() != 6
-            || self.public.tables.len() != 6
+        let kt = f.kt as usize;
+        let ck = f.ck as usize;
+        let n = self.public.calls.len();
+        let column_count = self.public.geometry.kb;
+        if n == 0 || n > 1 << ck || p0.len() != kt + ck + 5
+            || p1.len() != p0.len() || self.public.tables.len() != n
+            || self.key.rho.len() != f.key_variables() as usize
         {
             return Err("H PLANES: invalid geometry".into());
         }
@@ -710,7 +715,7 @@ impl HeadLookup {
 
             let value = crate::attention_lookup::checked_table_mle(
                 &self.public.tables[q],
-                &p0[16 - k..16],
+                &p0[kt.checked_sub(k).ok_or("H PLANES: table width")?..kt],
             )?;
 
             public_mles.push(value);
@@ -721,18 +726,18 @@ impl HeadLookup {
             );
         }
 
-        let call0 = eq_table(&p0[16..19])?;
-        let call1 = eq_table(&p1[16..19])?;
+        let call0 = eq_table(&p0[kt..kt + ck])?;
+        let call1 = eq_table(&p1[kt..kt + ck])?;
 
-        let active0 = sum_weights(&call0[..6]);
-        let active1 = sum_weights(&call1[..6]);
+        let active0 = sum_weights(&call0[..n]);
+        let active1 = sum_weights(&call1[..n]);
 
         // Upstream:
         // of = min(c, NC-1).
         let mut shifted_table = E::ZERO;
 
         for (c, &weight) in call0.iter().enumerate() {
-            let q = c.min(5);
+            let q = c.min(n - 1);
 
             shifted_table += weight * (public_mles[q] + self.theta * head_base(q as u64));
         }
@@ -741,53 +746,35 @@ impl HeadLookup {
 
         let scale = self.leaves.pending_leaf.array_scale * leaves_a;
 
-        let w0 = PlaneWeights::new(p0, 16, 3, 13)?;
-        let w1 = PlaneWeights::new(p1, 16, 3, 13)?;
+        let w0 = PlaneWeights::new(p0, kt, ck, log_rows)?;
+        let w1 = PlaneWeights::new(p1, kt, ck, log_rows)?;
 
         let rows0 = w0.row_weights();
         let rows1 = w1.row_weights();
 
-        let columns0 = w0.column_weights(6, 3)?;
-        let columns1 = w1.column_weights(6, 3)?;
+        let columns0 = w0.column_weights(n, ck)?;
+        let columns1 = w1.column_weights(n, ck)?;
 
-        let counts = count_weights(13)?;
+        let counts = count_weights(log_rows)?;
 
-        if rows0.len() != 8192
-            || rows1.len() != 8192
-            || counts.len() != 8192
-            || columns0.len() != 1536
-            || columns1.len() != 1536
+        if rows0.len() != 1 << log_rows
+            || rows1.len() != 1 << log_rows
+            || counts.len() != 1 << log_rows
+            || columns0.len() as u64 != column_count
+            || columns1.len() as u64 != column_count
             || sum_weights(&rows0) != E::ONE
             || sum_weights(&rows1) != E::ONE
             || sum_weights(&columns0) != active0
             || sum_weights(&columns1) != active1
-            || sum_weights(&w0.column_weights(8, 3)?) != E::ONE
-            || sum_weights(&w1.column_weights(8, 3)?) != E::ONE
+            || sum_weights(&w0.column_weights(1 << ck, ck)?) != E::ONE
+            || sum_weights(&w1.column_weights(1 << ck, ck)?) != E::ONE
         {
             return Err("H PLANES: invalid partition".into());
         }
 
         let real = real_key_count(f.key_variables(), f.padding_count()?)?;
 
-        if real != 237056 {
-            return Err("H PLANES: incorrect key count".into());
-        }
-
-        // H821 reference U3 layout, vf_output_head_plan.inc.
-        // hf: 2*1280; xbL: 2*640;
-        // hd: 2*1024; hr: 6*128; bH: 3*1536.
-        let g = &self.public.geometry;
-
-        let hf = g.filled * g.tokens / 256;
-        let xb = 20_u64 * (8192 / 256);
-
-        let total = 2 * hf + 2 * xb + 2 * g.fill_d + 6 * g.fill_r + 3 * g.kb;
-
-        if total != 11264 || g.kb != 1536 {
-            return Err("H PLANES: invalid U3 layout".into());
-        }
-
-        let offsets = PlaneOffsets::from_tail(total, g.kb)?;
+        let offsets = PlaneOffsets::from_tail(total, column_count)?;
 
         let claims = head_plane_claims(
             &offsets,
@@ -797,6 +784,7 @@ impl HeadLookup {
             &columns0,
             &columns1,
             (active0, active1),
+            real,
         )?;
 
         let mut support = BTreeSet::new();
@@ -808,7 +796,7 @@ impl HeadLookup {
         ] {
             let mask = eq.materialize_masks(&self.state.slots)?;
 
-            if eq.entries.len() != 1536 {
+            if eq.entries.len() as u64 != column_count {
                 return Err("H PLANES: incomplete support".into());
             }
 
@@ -836,23 +824,23 @@ impl HeadLookup {
         // Reconstruct key-call points and padding weights.
         use crate::lookup_levels::eq_index;
 
-        let zx = &self.key.rho[..20];
-        let zy = &self.key.rho[20..];
+        let (zx, zy) = self.key.rho.split_at(f.dt as usize);
 
         let mut call_points = Vec::new();
         let mut forest_weights = Vec::new();
         let mut padding_weights = Vec::new();
 
         for (q, call) in self.public.calls.iter().enumerate() {
-            if f.iota[q] != 0 {
-                return Err("H POINTS: unsupported split call".into());
+            let iota = f.iota[q] as usize;
+            let prefix = zy.len().checked_sub(iota).ok_or("H POINTS: invalid split")?;
+            let outer = eq_index(&zy[..prefix], f.first[q] >> iota);
+            let mut z = zy[prefix..].to_vec();
+            z.extend_from_slice(zx);
+            let column_bits = call.used.len().trailing_zeros() as usize;
+            if z.len() != call.spec.n as usize || column_bits > z.len() {
+                return Err("H POINTS: invalid point width".into());
             }
-
-            let outer = eq_index(zy, f.first[q]);
-
-            let z = zx.to_vec();
-
-            let columns = eq_table(&z[..14])?;
+            let columns = eq_table(&z[..column_bits])?;
 
             if columns.len() != call.used.len() {
                 return Err("H POINTS: column geometry".into());
@@ -885,7 +873,7 @@ impl HeadLookup {
 
         let mut outer = sum_weights(&forest_weights);
 
-        for y in f.nt..8 {
+        for y in f.nt..(1 << f.rk) {
             outer += eq_index(zy, y);
         }
 
@@ -904,12 +892,42 @@ impl HeadLookup {
             offsets.tb0, offsets.tb1, offsets.tp, total,
         );
 
-        println!("H_PLANE_WEIGHTS rows=8192 columns=1536 real_keys={real}");
+        println!("H_PLANE_WEIGHTS rows={} columns={column_count} real_keys={real}", rows0.len());
 
-        println!("H_PUBLIC_MLE_DIFFERENTIAL=6/6");
         println!("H_PLANE_PARTITION=PASS");
         println!("H_PLANE_CLAIMS_NATIVE=PASS");
         println!("H_KEY_POINTS_NATIVE=PASS");
+
+        if std::env::var_os("FP_MIG01_HEAD_PLANES_TRACE").is_some() {
+            let emit = |kind: &str, row, index, value: E| {
+                let [a, b, c] = value.0.map(Fp::value);
+                println!("HEAD_PLANES_RUST {kind} {row} {index} {a} {b} {c}");
+            };
+            let affine = |row, form: &flashprove_iop::hidden::Affine| {
+                emit("constant", row, 0, form.constant);
+                for (&index, &value) in &form.slots {
+                    emit("slot", row, u64::from(index), value);
+                }
+            };
+            for (row, point) in [&self.key.rho, &self.table.rho, p0, p1].into_iter().enumerate() {
+                for (index, &value) in point.iter().enumerate() {
+                    emit("point", row, index as u64, value);
+                }
+            }
+            for (row, equation) in self.state.equations.iter().enumerate() {
+                affine(row, equation);
+            }
+            for (offset, equation) in [&claims.leaves, &claims.bits, &claims.count]
+                .into_iter()
+                .enumerate()
+            {
+                let row = self.state.equations.len() + offset;
+                affine(row, &equation.hidden);
+                for (&index, &value) in &equation.entries {
+                    emit("u3", row, index, value);
+                }
+            }
+        }
 
         Ok(HeadPlanes {
             lookup: self,
@@ -4194,6 +4212,7 @@ mod tests {
             &w0,
             &w1,
             (a, b),
+            237056,
         )
         .unwrap();
 
@@ -4215,6 +4234,7 @@ mod tests {
             &w0,
             &w1,
             (a + E::ONE, b),
+            237056,
         )
         .is_err());
     }

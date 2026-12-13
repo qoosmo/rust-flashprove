@@ -2914,7 +2914,17 @@ fn run_audit_core(
                 "FULL_SIZE_HEAD_LOOKUP_HANDOFF next_round={} slots={} equations={}",
                 lookup.state.at + 1, lookup.state.next_slot, lookup.state.equations.len(),
             );
-            return Err("HEAD: full-size plane binding and normalization pending".into());
+            let u3 = head.layout.find(group, "U3").ok_or("HEAD PLANES: missing U3")?;
+            if u3.matrix.size_i != 1 {
+                return Err("HEAD PLANES: invalid U3 row count".into());
+            }
+            let log_rows = crate::native_model_smallness::policy_number(&policy, "lmbH")?;
+            let planes = lookup.bind_live_planes(u3.matrix.size_c, log_rows as usize)?;
+            println!(
+                "FULL_SIZE_HEAD_PLANES_HANDOFF next_round={} columns={} u3={}",
+                planes.lookup.state.at + 1, planes.columns0.len(), planes.offsets.total,
+            );
+            return Err("HEAD: full-size normalization replay pending".into());
         }
 
         if compare.contains_key("--reply") {
