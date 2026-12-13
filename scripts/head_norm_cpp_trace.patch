@@ -1,0 +1,30 @@
+--- a/verifier/src/vf_output_head_check.inc
++++ b/verifier/src/vf_output_head_check.inc
+@@ -135,6 +135,27 @@
+   tH.sEnd = pscEnds(F, tr, slot, tH.p, 2, 2);
+   tH.rowU = pscRow(F, tH.p, F.shown(tH.sEnd) * F.shown(tH.sEnd + 1));
+   const u32 sV = tH.sEnd + 1;
++  if (getenv("FP_MIG01_HEAD_NORM_TRACE")) {
++    fprintf(stderr, "HEAD_NORM_CPP_GEOMETRY %zu %u\n", tr.one.queries() + 1, slot);
++    auto emit = [](const char *kind, size_t row, size_t index, const Ex &value) {
++      fprintf(stderr, "HEAD_NORM_CPP %s %zu %zu %llu %llu %llu\n", kind, row, index,
++              (unsigned long long)eC(value, 0), (unsigned long long)eC(value, 1), (unsigned long long)eC(value, 2));
++    };
++    auto point = [&](size_t row, const vector<Ex> &v) {
++      for (size_t j = 0; j < v.size(); ++j) emit("point", row, j, v[j]);
++    };
++    auto affine = [&](size_t row, const Aff &form) {
++      if (!form.e.empty()) refuse("trace-head-norm-array");
++      emit("constant", row, 0, form.c);
++      for (const auto &term : form.s) emit("slot", row, term.first, term.second);
++    };
++    vector<Ex> logits = tH.r;
++    logits.insert(logits.end(), st.rs.rbegin(), st.rs.rend());
++    const vector<Ex> *points[] = {&PV, &gp, &omV, &wpl.r, &tV.r, &tN.r, &logits};
++    for (size_t j = 0; j < 7; ++j) point(j, *points[j]);
++    const Aff *rows[] = {&wpl.row, &tV.rowU, &tN.rowU, &tH.rowU};
++    for (size_t j = 0; j < 4; ++j) affine(j, *rows[j]);
++  }
+   // The prover commits to U3, the evaluation tables: entry (c, g) = sum_i phi[i] M[g L + i][c].
+   rootInH(F, tr, {(int)iU3});
+   auto lastLa = [&](const vector<Ex> &z) {

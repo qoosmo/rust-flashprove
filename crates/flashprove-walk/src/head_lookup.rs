@@ -1005,7 +1005,7 @@ fn head_token_psc(
     use flashprove_iop::hidden::{reduce_mask_only, Affine};
     use flashprove_iop::psc::{self, Weight};
 
-    if !matches!(point.len(), 6 | 15)
+    if point.is_empty()
         || !matches!(shown, 2 | 4)
         || (shown == 4) != products.is_some()
     {
@@ -1088,17 +1088,28 @@ impl HeadPlanes {
         use flashprove_iop::psc::{self, Weight};
         use flashprove_iop::psc_weights::inverse;
 
-        if self.lookup.state.at + 1 != 7246
-            || self.lookup.state.next_slot != 1531
-            || self.lookup.state.equations.len() != 74
-            || self.call_points.len() != 6
-        {
-            return Err("H NORM: invalid entry".into());
-        }
-
+        let geometry = &self.lookup.public.geometry;
+        let token_bits = geometry.tokens.ilog2() as usize;
+        let channel_bits = geometry.channels.next_power_of_two().ilog2() as usize;
+        let norm_bits = token_bits + channel_bits;
+        let token_point = |segment: &str| -> Result<Vec<E>, String> {
+            let (index, call) = self.lookup.public.calls.iter().enumerate()
+                .find(|(_, call)| call.segments.iter().any(|part| part.name == segment))
+                .ok_or_else(|| format!("H NORM: missing {segment} call"))?;
+            let column_bits = call.used.len().ilog2() as usize;
+            let z = self.call_points.get(index).ok_or("H NORM: missing call point")?;
+            if z.len() != token_bits + column_bits {
+                return Err("H NORM: invalid call point width".into());
+            }
+            Ok(z[column_bits..].to_vec())
+        };
+        let reciprocal_point = token_point("NF")?;
+        let mut logit_point = token_point("HD0")?;
         let state = &mut self.lookup.state;
+        let entry_slots = state.next_slot;
+        let entry_equations = state.equations.len();
 
-        let pv = point(chain, state.at, "ZERO", 6, 0)?;
+        let pv = point(chain, state.at, "ZERO", token_bits, 0)?;
         state.at += 1;
 
         let convolution_first = prefix(proof, chain, state, 9, 0)?;
@@ -1111,7 +1122,7 @@ impl HeadPlanes {
 
         let half = inverse(head_base(2)).ok_or("H NORM: inverse of two")?;
 
-        let scale = inverse(head_base(512)).ok_or("H NORM: inverse of 512")?;
+        let scale = inverse(head_base(1 << channel_bits)).ok_or("H NORM: inverse channel width")?;
 
         let mut start = Affine::default();
 
@@ -1119,7 +1130,7 @@ impl HeadPlanes {
             start.add_scaled(&Affine::slot(convolution_first + j as u32), w * scale);
         }
 
-        let mut rho = vec![half; 9];
+        let mut rho = vec![half; channel_bits];
         rho.extend_from_slice(&pv);
 
         let weights = rho
@@ -1135,14 +1146,14 @@ impl HeadPlanes {
             Ok(vec![v[0] * v[1]])
         })?;
 
-        if reduction.point.len() != 15
-            || reduction.fresh_hp.len() != 33
+        if reduction.point.len() != norm_bits
+            || reduction.fresh_hp.len() != 2 * norm_bits + 3
             || reduction.ends.len() != 2
         {
             return Err("H NORM: product geometry".into());
         }
 
-        let end_first = state.next_slot + 33;
+        let end_first = state.next_slot + reduction.fresh_hp.len() as u32;
 
         let (row, next) = reduce_mask_only(&mut state.slots, state.next_slot, &start, &reduction)?;
 
@@ -1169,7 +1180,7 @@ impl HeadPlanes {
         state.equations.push(norm.row.clone());
 
         println!(
-            "H_NORM_SQUARES vars=15 first={} left={} right={} next_slot={} next_round={}",
+            "H_NORM_SQUARES vars={norm_bits} first={} left={} right={} next_slot={} next_round={}",
             convolution_first,
             end_first,
             end_first + 1,
@@ -1189,26 +1200,23 @@ impl HeadPlanes {
 
         state.equations.push(ledger.row.clone());
 
-        // NF and HD0 belong to R16a.
-        // Their key points have a common token suffix.
-        let zt = &self.call_points[0][14..20];
-
-        let reciprocal = head_token_psc(proof, chain, state, zt, 2, None)?;
-
+        let reciprocal = head_token_psc(proof, chain, state, &reciprocal_point, 2, None)?;
         state.equations.push(reciprocal.row.clone());
 
-        // Six token variables followed by nine
-        // channel variables, summed uniformly.
-        let mut logit_point = zt.to_vec();
-        logit_point.extend([half; 9]);
-
+        logit_point.extend(std::iter::repeat_n(half, channel_bits));
         let logits = head_token_psc(proof, chain, state, &logit_point, 2, None)?;
 
         state.equations.push(logits.row.clone());
 
         state.slots.require_initialized(state.next_slot as usize)?;
 
-        if state.equations.len() != 78 || state.next_slot != 1656 {
+        let norm_slots = 2 * norm_bits + 5;
+        let ledger_slots = 2 * token_bits + 8;
+        let reciprocal_slots = 2 * token_bits + 6;
+        let logit_slots = 2 * norm_bits + 6;
+        let expected_slots = entry_slots
+            + (9 + 7 + norm_slots + ledger_slots + reciprocal_slots + logit_slots) as u32;
+        if state.equations.len() != entry_equations + 4 || state.next_slot != expected_slots {
             return Err(format!(
                 "H NORM: final accounting slots={} equations={} round={}",
                 state.next_slot,
@@ -1249,6 +1257,28 @@ impl HeadPlanes {
 
         println!("H_NORMALIZATION_NATIVE=PASS");
         println!("H_LOGIT_PSC_NATIVE=PASS");
+
+        if std::env::var_os("FP_MIG01_HEAD_NORM_TRACE").is_some() {
+            println!("HEAD_NORM_RUST_GEOMETRY {} {}", state.at + 1, state.next_slot);
+            let emit = |kind: &str, row, index, value: E| {
+                let [a, b, c] = value.0.map(Fp::value);
+                println!("HEAD_NORM_RUST {kind} {row} {index} {a} {b} {c}");
+            };
+            for (row, values) in [
+                &pv, &convolution_weights, &product_weights, &norm.point, &ledger.point,
+                &reciprocal.point, &logits.point,
+            ].into_iter().enumerate() {
+                for (index, &value) in values.iter().enumerate() {
+                    emit("point", row, index, value);
+                }
+            }
+            for (row, reduction) in [&norm, &ledger, &reciprocal, &logits].into_iter().enumerate() {
+                emit("constant", row, 0, reduction.row.constant);
+                for (&index, &value) in &reduction.row.slots {
+                    emit("slot", row, index as usize, value);
+                }
+            }
+        }
 
         Ok(HeadNormalization {
             planes: self,

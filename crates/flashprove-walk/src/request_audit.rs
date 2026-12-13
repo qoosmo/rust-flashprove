@@ -2924,7 +2924,13 @@ fn run_audit_core(
                 "FULL_SIZE_HEAD_PLANES_HANDOFF next_round={} columns={} u3={}",
                 planes.lookup.state.at + 1, planes.columns0.len(), planes.offsets.total,
             );
-            return Err("HEAD: full-size normalization replay pending".into());
+            let norm = planes.reduce_normalization(&proof, first)?;
+            let state = &norm.planes.lookup.state;
+            println!(
+                "FULL_SIZE_HEAD_NORM_HANDOFF next_round={} slots={} equations={}",
+                state.at + 1, state.next_slot, state.equations.len(),
+            );
+            return Err("HEAD: full-size smallness replay pending".into());
         }
 
         if compare.contains_key("--reply") {
