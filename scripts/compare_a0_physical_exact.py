@@ -276,8 +276,9 @@ def compare_full_size_masks(rust_path, cpp_path, group, mask_count=4190):
             if fields[:2] == [f"{group}_DIFF", "mask"]:
                 put(masks, int(fields[2]), tuple(map(int, re.findall(r"Fp\((\d+)\)", line))))
             if fields[:2] == [f"{group}_DIFF", "target"]:
-                assert target is None
-                target = canonical(tuple(map(int, re.findall(r"Fp\((\d+)\)", line))))
+                value = canonical(tuple(map(int, re.findall(r"Fp\((\d+)\)", line))))
+                assert target is None or (group == "H" and target == value)
+                target = value
     seen = set()
     cpp_target = None
     with Path(cpp_path).open() as trace:
