@@ -153,7 +153,7 @@ fn generate_send_mask_from(
     Ok(values)
 }
 
-fn row_coin_count(
+pub(crate) fn row_coin_count(
     code: Code,
     rows: usize,
     width: u64,
@@ -257,7 +257,8 @@ mod tests {
         };
         let main_tails = generate_row_tails(main_code, RowField::Base, 2).unwrap();
         let mask_tails = generate_row_tails(mask_code, RowField::Cubic, 1).unwrap();
-        let mask = generate_send_mask(mask_code, 1, 0).unwrap();
+        let mut mask = generate_send_mask(mask_code, 1, 1).unwrap();
+        crate::send::fill_send_sample_pads(mask_code, RowField::Cubic, 1, 1, &mut mask).unwrap();
         let part = OraclePart {
             main: Some(RowBatch {
                 code: main_code,
