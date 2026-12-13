@@ -233,9 +233,9 @@ def read_cpp(path, expected, group):
         ):
             raise AssertionError(("unknown C++ record", line))
 
-    assert len(ends) == 1, ends
+    assert ends == [[str(sum(shape[2] for shape in expected.values()))]], ends
 
-    assert len(inventory) == 8
+    assert len(inventory) == len(expected)
 
     assert set(arrays) == set(expected)
 

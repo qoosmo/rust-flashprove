@@ -2139,7 +2139,7 @@ fn assemble_head_for_group(
         }
 
         for t in &claim.terms {
-            eq.terms.push(digit_term(t, group, w)?);
+            eq.terms.push(digit_term_sized(t, group, w, plan.zz_columns())?);
         }
 
         w *= s.chi;
@@ -2237,10 +2237,16 @@ fn assemble_head_for_group(
         )?;
     }
 
+    let (scale, on_rows) = factor_rows(combination)?;
     for mut columns in [tie_columns, read_columns] {
         columns.resize(cols.next_power_of_two(), E::ZERO);
-
-        eq.terms.push(zz_virtual_row(group, combination, columns)?);
+        eq.terms.push(ReqTerm {
+            born: group,
+            array: "ZZ".into(),
+            scale,
+            on_rows: on_rows.clone(),
+            on_columns: IndexWeights::written(columns),
+        });
     }
 
     let outgoing = s.weight.merge.outgoing_slot as usize;
