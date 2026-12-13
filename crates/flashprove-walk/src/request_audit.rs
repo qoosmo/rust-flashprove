@@ -2958,7 +2958,19 @@ fn run_audit_core(
             println!("FULL_SIZE_HEAD_POLICY_HANDOFF equations={}", head_policy.equations.len());
             let join = head_policy.bind_lookup_lines(&policy)?;
             println!("FULL_SIZE_HEAD_JOIN_HANDOFF lines={} keys={}", join.lines.len(), join.keys.len());
-            return Err("HEAD: full-size weight replay pending".into());
+            let weight = join.bind_weights(&proof, first, &policy)?;
+            println!(
+                "FULL_SIZE_HEAD_WEIGHT_HANDOFF next_round={} mask_slot={} first_row={} last_row={}",
+                weight.join.policy.ledger.endpoints.covered.functional.bindings.digits.small.norm.planes.lookup.state.at + 1,
+                weight.merge.outgoing_slot, weight.pending.first(), weight.pending.last(),
+            );
+            let settlement = weight.prepare_settlement(first)?;
+            println!(
+                "FULL_SIZE_HEAD_READ_HANDOFF claims={} reads={} ties={} u3={}",
+                settlement.claims.total, settlement.reads.rows.len(),
+                settlement.ties.len(), settlement.reads.covered_entries,
+            );
+            return Err("HEAD: full-size ordered batch replay pending".into());
         }
 
         if compare.contains_key("--reply") {

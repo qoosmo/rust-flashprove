@@ -3425,7 +3425,7 @@ pub struct HeadWeightBindings {
 /// AV[v] = -sR*ew[v]
 ///         + wx*sum_{t: win[t]=v} eH[t].
 fn head_vocabulary_factor(ew: &[E], eh: &[E], coverage: &HeadCoverage) -> Result<Vec<E>, String> {
-    if ew.len() != 512 || eh.len() != 64 || coverage.on.len() != 64 || coverage.win.len() != 64 {
+    if ew.is_empty() || eh.len() != coverage.on.len() || eh.len() != coverage.win.len() {
         return Err("H WEIGHT: vocabulary geometry".into());
     }
 
@@ -3458,10 +3458,10 @@ fn head_vocabulary_factor(ew: &[E], eh: &[E], coverage: &HeadCoverage) -> Result
     Ok(av)
 }
 
-fn head_activation_form(point: &[E], slot: u32) -> Result<U3Equation, String> {
+fn head_activation_form(point: &[E], slot: u32, first: u64, channels: u64) -> Result<U3Equation, String> {
     use flashprove_iop::lookup_tables::eq_table;
 
-    if point.len() != 9 {
+    if channels == 0 || point.len() != channels.next_power_of_two().ilog2() as usize {
         return Err("H LOGIT: channel point".into());
     }
 
@@ -3471,10 +3471,10 @@ fn head_activation_form(point: &[E], slot: u32) -> Result<U3Equation, String> {
 
     let mut a = head_slot(slot);
 
-    for (k, &w) in weights.iter().enumerate() {
-        a.add_entry(4864 + k as u64, E::ZERO - w);
+    for (k, &w) in weights.iter().take(channels as usize).enumerate() {
+        a.add_entry(first + k as u64, E::ZERO - w);
 
-        a.add_entry(4864 + 512 + k as u64, E::ZERO - head_base(256) * w);
+        a.add_entry(first + channels + k as u64, E::ZERO - head_base(256) * w);
     }
 
     Ok(a)
@@ -3492,25 +3492,22 @@ impl HeadJoin {
 
         let covered = &mut self.policy.ledger.endpoints.covered;
 
-        let norm = &mut covered.functional.bindings.digits.small.norm;
-
-        if norm.logits.point.len() != 15
-            || norm.logits.end_first != 1654
-            || norm.planes.lookup.state.at + 1 != 7968
-            || norm.planes.lookup.state.next_slot != 2854
-            || self.lines.len() != 9
-            || self.keys.len() != 6
+        let small = &mut covered.functional.bindings.digits.small;
+        let activation_start = small.tables.iter().find(|table| table.name == "hd@r_H")
+            .ok_or("H WEIGHT: missing activation table")?.first as u64;
+        let norm = &mut small.norm;
+        let planes = &norm.planes;
+        let geometry = &planes.lookup.public.geometry;
+        let token_bits = geometry.tokens.ilog2() as usize;
+        let channels = geometry.channels;
+        let vocabulary = geometry.vocabulary as usize;
+        if norm.logits.point.len() != token_bits + channels.next_power_of_two().ilog2() as usize
+            || self.lines.len() != 9 || self.keys.len() != 6
         {
             return Err("H WEIGHT: invalid entry".into());
         }
-
-        let rt = norm.logits.point[..6].to_vec();
-
-        let channel_point = norm.logits.point[6..].to_vec();
-
-        let eh = eq_table(&rt)?;
-
-        let planes = &norm.planes;
+        let (rt, channel_point) = norm.logits.point.split_at(token_bits);
+        let eh = eq_table(rt)?;
 
         let mut hd0 = None;
 
@@ -3520,7 +3517,8 @@ impl HeadJoin {
                     return Err("H WEIGHT: duplicate HD0".into());
                 }
 
-                let ec = eq_table(&planes.call_points[q][..14])?;
+                let point = &planes.call_points[q];
+                let ec = eq_table(&point[..point.len() - token_bits])?;
 
                 let ew = seg
                     .positions
@@ -3534,15 +3532,17 @@ impl HeadJoin {
 
         let ew = hd0.ok_or("H WEIGHT: missing HD0")?;
 
-        let av = head_vocabulary_factor(&ew, &eh, &covered.coverage)?;
+        let active = ew.get(..vocabulary).ok_or("H WEIGHT: vocabulary span")?;
+        let av = head_vocabulary_factor(active, &eh, &covered.coverage)?;
 
-        let activation = head_activation_form(&channel_point, norm.logits.end_first)?;
+        let activation = head_activation_form(channel_point, norm.logits.end_first, activation_start, channels)?;
 
-        let lay = crate::model_weight_factors::reference_layout(policy)?;
+        let lay = crate::model_weight_factors::policy_layout(policy)?;
 
-        let ui = lay.unit(13, 8)?;
+        let layers = crate::native_model_smallness::policy_number(policy, "L")?;
+        let ui = lay.unit(13, u32::try_from(layers).map_err(|_| "H WEIGHT: layer count overflow")?)?;
 
-        if ui + 1 != lay.units.len() || lay.lk != 11 || lay.rows != 59392 {
+        if ui + 1 != lay.units.len() {
             return Err("H WEIGHT: layout geometry".into());
         }
 
@@ -3551,22 +3551,26 @@ impl HeadJoin {
         if unit.groups.len() != 2
             || unit.groups[0].name != "x"
             || unit.groups[0].class != Class::A
-            || unit.groups[0].r != 512
+            || unit.groups[0].r != vocabulary
             || unit.groups[1].name != "kk"
             || unit.groups[1].class != Class::E
-            || unit.groups[1].z != 9
-            || unit.groups[1].odd != 1
         {
             return Err("H WEIGHT: factor geometry".into());
         }
+
+        let group = &unit.groups[1];
+        let split = channel_point.len().checked_sub(group.z)
+            .ok_or("H WEIGHT: invalid channel split")?;
+        let hv = eq_table(&channel_point[..split])?;
+        let hv = hv.get(..group.odd).ok_or("H WEIGHT: invalid odd channel count")?.to_vec();
 
         let claim = Claim {
             unit: ui,
             factors: vec![
                 Factor::A(av.clone()),
                 Factor::E {
-                    hv: vec![E::ONE],
-                    pt: channel_point.clone(),
+                    hv,
+                    pt: channel_point[split..].to_vec(),
                 },
             ],
         };
@@ -3577,12 +3581,12 @@ impl HeadJoin {
 
         let activation_masks = activation.materialize_masks(&state.slots)?;
 
-        if activation.entries.len() != 1024 || activation_masks.coefficients.len() != 1 {
+        if activation.entries.len() as u64 != 2 * channels || activation_masks.coefficients.len() != 1 {
             return Err("H LOGIT: activation tie geometry".into());
         }
 
         let merge =
-            crate::model_weight_merge::run_head(proof, chain, state, norm.logits.end_first + 1)?;
+            crate::model_weight_merge::run_head(proof, chain, state, norm.logits.end_first + 1, lay.lk)?;
 
         let reduced = claim.reduce(&lay, &merge.rm, E::ONE)?;
 
@@ -3599,53 +3603,57 @@ impl HeadJoin {
             merge.fvp,
         )?;
 
-        if pending.matrix_rows() != 59392
-            || pending.psi().len() != 11
+        if pending.matrix_rows() != lay.rows
+            || pending.psi().len() != lay.lk
             || pending.target() != merge.fvp
             || pending.values().iter().all(|&x| x == E::ZERO)
         {
             return Err("H WEIGHT: pending functional".into());
         }
 
-        for (j, &value) in av.iter().enumerate() {
-            println!("H_WEIGHT_AV index={} value={:?}", j, value,);
-        }
+        if std::env::var_os("FP_MIG01_HEAD_WEIGHT_TRACE").is_some() {
+            for (j, &value) in av.iter().enumerate() {
+                println!("H_WEIGHT_AV index={} value={:?}", j, value,);
+            }
 
-        for (j, &value) in channel_point.iter().enumerate() {
-            println!("H_WEIGHT_CHANNEL index={} value={:?}", j, value,);
-        }
+            for (j, &value) in channel_point.iter().enumerate() {
+                println!("H_WEIGHT_CHANNEL index={} value={:?}", j, value,);
+            }
 
-        for (&j, &value) in &activation.entries {
-            println!("H_ACTIVATION_U3 index={} value={:?}", j, value,);
-        }
+            for (&j, &value) in &activation.entries {
+                println!("H_ACTIVATION_U3 index={} value={:?}", j, value,);
+            }
 
-        for (j, &value) in pending.values().iter().enumerate() {
-            println!(
-                "H_WEIGHT_GAMMA index={} value={:?}",
-                pending.first() + j,
-                value,
-            );
-        }
+            for (j, &value) in pending.values().iter().enumerate() {
+                println!(
+                    "H_WEIGHT_GAMMA index={} value={:?}",
+                    pending.first() + j,
+                    value,
+                );
+            }
 
-        for (j, &value) in pending.psi().iter().enumerate() {
-            println!("H_WEIGHT_PSI index={} value={:?}", j, value,);
+            for (j, &value) in pending.psi().iter().enumerate() {
+                println!("H_WEIGHT_PSI index={} value={:?}", j, value,);
+            }
+
         }
 
         println!(
-            "H_ACTIVATION_BINDING entries=1024 masks=1 slot=1654 constant={:?}",
-            activation_masks.constant,
+            "H_ACTIVATION_BINDING entries={} masks=1 slot={} constant={:?}",
+            activation.entries.len(), norm.logits.end_first, activation_masks.constant,
         );
 
         println!(
-            "H_WEIGHT_UNIT X=13 layer=8 unit={} first={} rows={}",
+            "H_WEIGHT_UNIT X=13 layer={layers} unit={} first={} rows={}",
             ui, unit.off, unit.rows,
         );
 
         println!(
-            "H_WEIGHT_PENDING first={} last={} matrix_rows={} columns=2048 external_slot={}",
+            "H_WEIGHT_PENDING first={} last={} matrix_rows={} columns={} external_slot={}",
             pending.first(),
             pending.last(),
             pending.matrix_rows(),
+            1_u64 << lay.lk,
             merge.outgoing_slot,
         );
 
@@ -3675,8 +3683,12 @@ pub struct HeadClaimPlan {
 
 impl HeadClaimPlan {
     pub fn reference() -> Self {
+        Self::from_geometry(74, 67, 5, 707)
+    }
+
+    fn from_geometry(main_forest: usize, digit_forest: usize, ties: usize, reads: usize) -> Self {
         let inventory = [
-            ("main-forest", 74),
+            ("main-forest", main_forest),
             ("square-psc", 1),
             ("square-endpoints", 2),
             ("ledger-aggregation", 1),
@@ -3689,10 +3701,10 @@ impl HeadClaimPlan {
             ("main-key-join", 1),
             ("acceptance-policy", 4),
             ("main-planes", 3),
-            ("digit-forest", 67),
+            ("digit-forest", digit_forest),
             ("digit-bindings", 4),
-            ("matrix-ties", 5),
-            ("functional-reads", 707),
+            ("matrix-ties", ties),
+            ("functional-reads", reads),
             ("logit-psc", 1),
             ("activation-endpoint", 1),
             ("weight-merge", 1),
@@ -3748,23 +3760,30 @@ impl HeadWeightBindings {
 
         let state = &norm.planes.lookup.state;
 
-        if state.at + 1 != 7983
-            || state.next_slot != 2879
-            || state.equations.len() != 145
-            || self.merge.outgoing_slot != 2878
-            || covered.functional.functions.len() != 15
+        let digit_start = bound.digits.forest.first_equation;
+        let main_count = digit_start.checked_sub(4).ok_or("H SETTLE: normalization inventory")?;
+        let digit_count = bound.digits.forest.geometry.equations();
+        let read_count = small.tables.iter().map(|table| table.segments).sum::<usize>();
+        let u3_size = norm.planes.offsets.total as usize;
+        if state.next_slot != self.merge.outgoing_slot + 1
+            || state.equations.len() != digit_start + digit_count
+            || covered.functional.functions.len() != small.tables.len()
             || bound.bindings.len() != 4
+            || self.join.policy.ledger.equations.len() != 22
+            || self.join.policy.ledger.endpoints.equations.len() != 4
         {
             return Err("H SETTLE: invalid entry".into());
         }
 
-        let claims = HeadClaimPlan::reference();
+        let claims = HeadClaimPlan::from_geometry(
+            main_count, digit_count, small.smallness.plan.matrices.len(), read_count,
+        );
 
         let mut ordinary = Vec::new();
 
         // Main forest only: the four normalization
         // PSC rows follow at positions 74..78.
-        for row in &state.equations[..74] {
+        for row in &state.equations[..main_count] {
             ordinary.push(U3Equation::new(row.clone()));
         }
 
@@ -3803,14 +3822,14 @@ impl HeadWeightBindings {
 
         let (digit_first, digit_count) = claims.section("digit-forest")?;
 
-        if ordinary.len() != digit_first || digit_count != 67 {
+        if ordinary.len() != digit_first {
             return Err(format!(
                 "H SETTLE: ordinary count actual={} expected={digit_first}",
                 ordinary.len(),
             ));
         }
 
-        let digit_rows: Vec<_> = state.equations[78..]
+        let digit_rows: Vec<_> = state.equations[digit_start..]
             .iter()
             .cloned()
             .map(U3Equation::new)
@@ -3837,7 +3856,7 @@ impl HeadWeightBindings {
             .get(state.at + 1)
             .ok_or("H SETTLE: missing BAT")?;
 
-        if next.name != "BAT" || next.message_bytes != 0 || next.round != 7984 {
+        if next.name != "BAT" || next.message_bytes != 0 || next.round != (state.at + 2) as u64 {
             return Err("H SETTLE: BAT boundary".into());
         }
 
@@ -3869,13 +3888,13 @@ impl HeadWeightBindings {
             trits,
             chi,
             claims.total,
-            11264,
+            u3_size,
         )?;
 
-        if ties.len() != 5
-            || reads.rows.len() != 707
-            || reads.covered_entries != 11264
-            || reads.combination_weights.len() != 128
+        if ties.len() != plan.matrices.len()
+            || reads.rows.len() != read_count
+            || reads.covered_entries != u3_size
+            || reads.combination_weights.len() != plan.tau
         {
             return Err("H SETTLE: smallness inventory".into());
         }
@@ -3885,13 +3904,13 @@ impl HeadWeightBindings {
         for (q, r) in reads.rows.iter().enumerate() {
             if r.exponent != base + q * plan.step
                 || r.u3_indices.len() != r.u3_weights.len()
-                || r.u3_indices.iter().any(|&j| j >= 11264)
+                || r.u3_indices.iter().any(|&j| j >= u3_size)
             {
                 return Err("H SETTLE: functional read order".into());
             }
         }
 
-        if reads.next_exponent != base + 707 * plan.step {
+        if reads.next_exponent != base + read_count * plan.step {
             return Err("H SETTLE: final exponent".into());
         }
 
@@ -3919,7 +3938,7 @@ impl HeadWeightBindings {
         for (i, a) in ordinary.iter().enumerate() {
             let m = a.materialize_masks(&state.slots)?;
 
-            if m.coefficients.contains_key(&2878) || a.entries.keys().any(|&j| j >= 11264) {
+            if m.coefficients.contains_key(&self.merge.outgoing_slot) || a.entries.keys().any(|&j| j >= u3_size as u64) {
                 return Err("H SETTLE: ordinary support".into());
             }
 
@@ -3935,9 +3954,10 @@ impl HeadWeightBindings {
         println!("H_SETTLEMENT_CHI={chi:?}");
 
         println!(
-            "H_CLAIM_INVENTORY ordinary={} digit={} bindings=4 ties=5 reads=707 suffix=3 total={}",
+            "H_CLAIM_INVENTORY ordinary={} digit={} bindings=4 ties={} reads={read_count} suffix=3 total={}",
             ordinary.len(),
             digit_rows.len(),
+            ties.len(),
             claims.total,
         );
 
@@ -3948,6 +3968,13 @@ impl HeadWeightBindings {
             base,
             reads.next_exponent,
         );
+
+        if std::env::var_os("FP_MIG01_HEAD_READ_TRACE").is_some() {
+            println!("H_READ_PLAN {} {} {}", state.at + 1, state.next_slot, claims.total);
+            let [a, b, c] = chi.0.map(Fp::value);
+            println!("H_READ_CHI {a} {b} {c}");
+            crate::model_smallness_reads::trace_reads("H", &small.smallness, &ties, &reads);
+        }
 
         let state = &mut self
             .join
@@ -4153,7 +4180,7 @@ mod tests {
         point[6] = E::ONE;
         point[8] = E::ONE;
 
-        let a = head_activation_form(&point, 1654).unwrap();
+        let a = head_activation_form(&point, 1654, 4864, 512).unwrap();
 
         assert_eq!(a.entries.len(), 2);
 
@@ -4161,7 +4188,7 @@ mod tests {
 
         assert_eq!(a.entries[&5381], E::ZERO - head_base(256),);
 
-        assert!(head_activation_form(&point[..8], 1654,).is_err());
+        assert!(head_activation_form(&point[..8], 1654, 4864, 512).is_err());
     }
 
     #[test]

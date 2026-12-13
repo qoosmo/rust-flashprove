@@ -483,11 +483,14 @@ pub fn run_head(
     chain: &ChainWalk,
     state: &mut LookupState,
     claim_slot: u32,
+    lk: usize,
 ) -> Result<MergeCore, String> {
-    if state.at + 1 != 7968 || state.next_slot != 2854 || claim_slot != 1655 {
+    if claim_slot >= state.next_slot || lk == 0 {
         return Err("H MERGE: initial geometry".into());
     }
 
+    let first_slot = state.next_slot;
+    let first_round = state.at;
     let r = chain
         .rounds
         .get(state.at)
@@ -503,13 +506,13 @@ pub fn run_head(
 
     state.at += 1;
 
-    let result = merge_core(proof, chain, state, vec![claim_slot], rho, 11)?;
+    let result = merge_core(proof, chain, state, vec![claim_slot], rho, lk)?;
 
-    if result.rm.len() != 11
+    if result.rm.len() != lk
         || result.coefficients != [E::ONE]
-        || result.outgoing_slot != 2878
-        || state.next_slot != 2879
-        || state.at + 1 != 7983
+        || result.outgoing_slot != first_slot + (2 * lk + 2) as u32
+        || state.next_slot != result.outgoing_slot + 1
+        || state.at != first_round + lk + 4
     {
         return Err(format!(
             "H MERGE: final geometry lk={} outgoing={} slots={} round={}",
@@ -521,7 +524,8 @@ pub fn run_head(
     }
 
     println!(
-        "H_WEIGHT_MERGE_NATIVE claims=1 lk=11 outgoing_slot=2878 next_slot=2879 next_round=7983"
+        "H_WEIGHT_MERGE_NATIVE claims=1 lk={lk} outgoing_slot={} next_slot={} next_round={}",
+        result.outgoing_slot, state.next_slot, state.at + 1,
     );
 
     Ok(result)

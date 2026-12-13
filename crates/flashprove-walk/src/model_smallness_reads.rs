@@ -380,6 +380,15 @@ pub fn run(
 }
 
 pub(crate) fn trace_body(group: &str, small: &SmallnessState, claims: &SmallnessClaims, reads: &Reads) {
+    trace_reads(group, small, &claims.ties, reads);
+}
+
+pub(crate) fn trace_reads(
+    group: &str,
+    small: &SmallnessState,
+    ties: &[flashprove_iop::smallness_ties::MatrixTie],
+    reads: &Reads,
+) {
     let emit = |kind: &str, values: &[E]| {
         for &value in values {
             let [a, b, c] = value.0.map(flashprove_field::Fp::value);
@@ -388,7 +397,7 @@ pub(crate) fn trace_body(group: &str, small: &SmallnessState, claims: &Smallness
     };
     let plane_width = small.plan.matrix_rows;
     emit("combination", &reads.combination_weights);
-    for tie in &claims.ties {
+    for tie in ties {
         println!(
             "{group}_READ_TIE {} {} {} {} {} {} {}",
             tie.matrix,
