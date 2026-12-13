@@ -2936,7 +2936,14 @@ fn run_audit_core(
                 small.norm.planes.lookup.state.at + 1, small.smallness.plan.matrices.len(),
                 small.smallness.trits.len(), small.tables.len(),
             );
-            return Err("HEAD: full-size digit forest replay pending".into());
+            let digits = small.reduce_digits(&proof, first, &policy)?;
+            let bindings = digits.bind_digits()?;
+            println!(
+                "FULL_SIZE_HEAD_DIGIT_HANDOFF next_round={} bindings={}",
+                bindings.digits.small.norm.planes.lookup.state.at + 1,
+                bindings.bindings.len(),
+            );
+            return Err("HEAD: full-size functional reads replay pending".into());
         }
 
         if compare.contains_key("--reply") {

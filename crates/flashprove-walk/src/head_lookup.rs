@@ -1633,27 +1633,18 @@ impl HeadSmallness {
     ) -> Result<HeadDigits, String> {
         let state = &mut self.norm.planes.lookup.state;
 
-        if state.at + 1 != 7309
-            || state.next_slot != 1656
-            || state.equations.len() != 78
-            || self.smallness.plan.matrix_rows != 40960
-        {
-            return Err("H DIGITS: invalid entry".into());
-        }
+        let first_round = state.at;
+        let first_slot = state.next_slot;
+        let first_equation = state.equations.len();
 
         let forest =
             crate::model_smallness_forest::run(proof, chain, state, &self.smallness, policy)?;
 
         let g = &forest.geometry;
 
-        if forest.first_slot != 1656
-            || forest.first_equation != 78
-            || g.v != 24
-            || g.d != 11
-            || g.nt != 2
-            || g.padding_per_call != 3145728
-            || state.next_slot != 2854
-            || state.equations.len() != 145
+        if forest.first_slot != first_slot
+            || forest.first_equation != first_equation
+            || state.at != first_round + g.rounds()
         {
             return Err(format!(
                 "H DIGITS: accounting slots={} equations={} next_round={}",
@@ -1667,7 +1658,7 @@ impl HeadSmallness {
 
         let mut terms = 0_usize;
 
-        for eq in &state.equations[78..] {
+        for eq in &state.equations[first_equation..] {
             let row = state.slots.materialize(eq)?;
 
             if row.coefficients.is_empty() || row.coefficients.keys().any(|&j| j >= state.next_slot)
@@ -1683,7 +1674,7 @@ impl HeadSmallness {
             .get(state.at)
             .ok_or("H DIGITS: missing final batch")?;
 
-        if next.name != "BAT-sigma" || next.message_bytes != 0 || next.round != 7968 {
+        if next.name != "BAT-sigma" || next.message_bytes != 0 || next.round != (state.at + 1) as u64 {
             return Err(format!(
                 "H DIGITS: expected final BAT-sigma, got {} {} bytes={}",
                 next.round, next.name, next.message_bytes,
@@ -1714,6 +1705,7 @@ impl HeadSmallness {
             state.equations.len(),
         );
 
+        forest.trace("H", state);
         println!("H_DIGIT_FOREST_NATIVE=PASS");
 
         Ok(HeadDigits {
@@ -1735,11 +1727,9 @@ impl HeadDigits {
 
         let plan = &self.small.smallness.plan;
 
-        if state.at + 1 != 7968
-            || state.next_slot != 2854
-            || state.equations.len() != 145
-            || plan.matrix_rows != 40960
-            || plan.tau != 128
+        let geometry = self.forest.geometry;
+        if state.next_slot as usize != self.forest.first_slot as usize + geometry.slots()
+            || state.equations.len() != self.forest.first_equation + geometry.equations()
         {
             return Err("H BIND: invalid entry".into());
         }
@@ -1764,12 +1754,25 @@ impl HeadDigits {
         let mut terms = 0_usize;
         let mut cells = 0_usize;
 
-        for (binding, (name, count)) in bindings.iter().zip(expected) {
+        let exact_trace = std::env::var_os("FP_MIG01_DIGIT_BINDINGS_TRACE").is_some();
+        let limbs = |value: E| {
+            let [a, b, c] = value.0.map(Fp::value);
+            format!("{a} {b} {c}")
+        };
+        for (equation, (binding, (name, count))) in bindings.iter().zip(expected).enumerate() {
             if binding.name != name || binding.terms.len() != count {
                 return Err("H BIND: equation order".into());
             }
 
             let row = state.slots.materialize(&binding.affine)?;
+            if exact_trace {
+                println!("H_BINDING_ROW {equation} {count} {}", limbs(binding.affine.constant));
+                for (&slot, &value) in &binding.affine.slots {
+                    if value != E::ZERO {
+                        println!("H_BINDING_SLOT {equation} {slot} {}", limbs(value));
+                    }
+                }
+            }
 
             for t in &binding.terms {
                 let end = t
@@ -1779,7 +1782,7 @@ impl HeadDigits {
 
                 match t.array {
                     "ZZ" => {
-                        if t.rows.len() != 128 || t.columns.len() != 40960 || end > 81920 {
+                        if t.rows.len() != plan.tau || t.columns.len() != plan.matrix_rows || end > plan.zz_columns() {
                             return Err("H BIND: ZZ geometry".into());
                         }
                     }
@@ -1804,22 +1807,17 @@ impl HeadDigits {
                     t.scale,
                 );
 
-                for (j, &v) in t.rows.iter().enumerate() {
+                if exact_trace {
                     println!(
-                        "H_DIGIT_FACTOR term={} axis=row index={} value={:?}",
-                        terms - 1,
-                        j,
-                        v,
+                        "H_BINDING_TERM {equation} {} {} {} {}",
+                        t.array, t.first_column, t.rows.len(), t.columns.len(),
                     );
-                }
-
-                for (j, &v) in t.columns.iter().enumerate() {
-                    println!(
-                        "H_DIGIT_FACTOR term={} axis=column index={} value={:?}",
-                        terms - 1,
-                        j,
-                        v,
-                    );
+                    for &value in &t.rows {
+                        println!("H_BINDING_R {}", limbs(value));
+                    }
+                    for &value in &t.columns {
+                        println!("H_BINDING_C {}", limbs(t.scale * value));
+                    }
                 }
             }
 
@@ -1833,20 +1831,20 @@ impl HeadDigits {
         }
 
         if terms != 5
-            || cells != 10682368
             || bindings[0].terms[0].first_column != 0
-            || bindings[0].terms[1].first_column != 40960
+            || bindings[0].terms[1].first_column != plan.matrix_rows
         {
             return Err("H BIND: physical inventory".into());
         }
 
         let count = state.slots.materialize(&bindings[3].affine)?;
 
-        if !count.coefficients.is_empty() || count.constant != E::ZERO - head_base(10485760) {
+        let real = 2 * geometry.real_per_call;
+        if !count.coefficients.is_empty() || count.constant != E::ZERO - head_base(real as u64) {
             return Err("H BIND: multiplicity count".into());
         }
 
-        println!("H_DIGIT_COUNT real=10485760 padding=6291456");
+        println!("H_DIGIT_COUNT real={real} padding={}", 2 * geometry.padding_per_call);
 
         println!("H_DIGIT_BINDINGS_CONSTRUCTED equations=4 terms=5 logical_cells={cells}");
 
