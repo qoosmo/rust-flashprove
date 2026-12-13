@@ -1,0 +1,85 @@
+--- a/verifier/src/vf_output_head_check.inc
++++ b/verifier/src/vf_output_head_check.inc
+@@ -325,6 +325,23 @@
+       return eI(1ll << k);
+     };
+     const Ex o1 = eI(128), o2 = eI(32896);
++    auto traceHeadEquation = [&](const char *group, size_t row, const Aff &f) {
++      if (getenv("FP_MIG01_HEAD_ENDPOINT_LEDGER_TRACE")) {
++        auto emit = [&](const char *kind, u64 at, const Ex &x) {
++          fprintf(stderr, "H_NORM_EQUATION_TRACE %s %zu %s %llu %llu %llu %llu\n",
++                  group, row, kind, (unsigned long long)at,
++                  (unsigned long long)eC(x, 0), (unsigned long long)eC(x, 1),
++                  (unsigned long long)eC(x, 2));
++        };
++        emit("constant", 0, f.c);
++        for (const auto &s : f.s) emit("slot", s.first, s.second);
++        for (const auto &e : f.e) {
++          if (e.tree != iU3) refuse("trace-head-equation-array");
++          emit("u3", e.row * F.trees[e.tree].K + e.idx, e.coef);
++        }
++      }
++      F.lin(f);
++    };
+     // The forest's claims that read mask entries only.
+     forestObjects(F, g1);
+     // Sl: the form SL of 11-4, "Three short forms".
+@@ -385,7 +402,7 @@
+     F.section("head: the final norm: the sum of squares");
+     // Claims: wpl's own; its two end values are equal, as it sums squares; sL as read in xbL@Z_V.
+     layerObject(F, wpl);
+-    F.lin(S_(wpl.sL) - S_(wpl.sR));
++    traceHeadEquation("endpoint", 0, S_(wpl.sL) - S_(wpl.sR));
+     {
+       if ((int)y.xb.nl != residualStreamLimbs) refuse("plan-tensor-layout"); // the number of sums follows the number of limbs
+       const vector<Ex> e = hiTab(wpl.r, la, lPd - ls);
+@@ -393,7 +410,7 @@
+       Aff b = S_(wpl.sL);
+       for (u64 kh = 0; kh < d / S2; kh++)
+         for (u64 l = 0; l < y.xb.nl; l++) affAdd(b, U3at(t, tenCell(y.xb, l, 0, 0) / S2 + kh), eZ() - e[kh] * gp[l]);
+-      F.lin(b);
++      traceHeadEquation("endpoint", 1, b);
+     }
+     F.section("head: the final norm: the row ledger's lines (root, reciprocal, carries)");
+     /* tV: its sum Cl is the combination by omV of the products at sPv; the claim that its sumcheck
+@@ -401,22 +418,22 @@
+     {
+       Aff a = S_(tV.sCl);
+       for (u32 i = 0; i < (u32)ledNP(); i++) affAdd(a, S_(sPv + i), eZ() - omV[i]);
+-      F.lin(a);
++      traceHeadEquation("endpoint", 2, a);
+       F.lin(tV.rowU);
+     }
+     // Five limbs: four end values (a, b, Rlo, Rhi), nine carry equations, eight more (vf_norm_digit_rows.h).
+     if (residualStreamLimbs == 5) {
+       const Row5<Aff> r = row5At("r_tV");
+-      F.lin(S_(tV.sEnd) - r.a);
+-      F.lin(S_(tV.sEnd + 1) - r.b);
+-      F.lin(S_(tV.sEnd + 2) - r.Rlo);
+-      F.lin(S_(tV.sEnd + 3) - r.Rhi);
++      traceHeadEquation("ledger", 0, S_(tV.sEnd) - r.a);
++      traceHeadEquation("ledger", 1, S_(tV.sEnd + 1) - r.b);
++      traceHeadEquation("ledger", 2, S_(tV.sEnd + 2) - r.Rlo);
++      traceHeadEquation("ledger", 3, S_(tV.sEnd + 3) - r.Rhi);
+       const Row5<Aff> q = row5At("P_V");
+-      for (int s = 0; s < 9; s++) F.lin(ledCarry5<Aff>(q, s, S_(sW + (u32)s)));
++      for (int s = 0; s < 9; s++) traceHeadEquation("ledger", 4 + s, ledCarry5<Aff>(q, s, S_(sW + (u32)s)));
+       Aff Pr[7], out[8];
+       for (u32 j = 0; j < 7; j++) Pr[j] = S_(sPv + j);
+       ledLines5<Aff>(q, Pr, eI((i64)h.epsF), affC(eI(1ll << (h.MF + 1))), out);
+-      for (const Aff &o : out) F.lin(o);
++      for (size_t j = 0; j < 8; ++j) traceHeadEquation("ledger", 13 + j, out[j]);
+     } else {
+       const RowAH r = rowAt("r_tV");
+       F.lin(S_(tV.sEnd) - r.sig);
+@@ -441,8 +458,8 @@
+       Aff SX;
+       for (u64 kh = 0; kh < d / S2; kh++) affAdd(SX, xbA(t, kh), wh[kh]);
+       F.lin(tN.rowU);
+-      F.lin(S_(tN.sEnd) - (residualStreamLimbs == 5 ? row5At("rt_N").R : rowAt("rt_N").R));
+-      F.lin(S_(tN.sEnd + 1) - SX);
++      traceHeadEquation("ledger", 21, S_(tN.sEnd) - (residualStreamLimbs == 5 ? row5At("rt_N").R : rowAt("rt_N").R));
++      traceHeadEquation("endpoint", 3, S_(tN.sEnd + 1) - SX);
+     }
+     /* Number i of a position's six hidden numbers (i = 0 .. 5: c, b, u, k, z, zs; LEDG,
+        vf_norm_digit_rows.h), summed over the positions with the coefficient vector P, "phiC" or "rhoC". A

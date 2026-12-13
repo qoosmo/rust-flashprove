@@ -2948,7 +2948,13 @@ fn run_audit_core(
                 "FULL_SIZE_HEAD_FUNCTIONAL_HANDOFF functions={} cost_positions={}",
                 covered.functional.functions.len(), covered.coverage.count,
             );
-            return Err("HEAD: full-size endpoint replay pending".into());
+            let endpoints = covered.bind_endpoints()?;
+            let ledger = endpoints.bind_ledger(&policy)?;
+            println!(
+                "FULL_SIZE_HEAD_LEDGER_HANDOFF endpoints={} equations={}",
+                ledger.endpoints.equations.len(), ledger.equations.len(),
+            );
+            return Err("HEAD: full-size policy equation replay pending".into());
         }
 
         if compare.contains_key("--reply") {
