@@ -2970,7 +2970,13 @@ fn run_audit_core(
                 settlement.claims.total, settlement.reads.rows.len(),
                 settlement.ties.len(), settlement.reads.covered_entries,
             );
-            return Err("HEAD: full-size ordered batch replay pending".into());
+            let batch = settlement.settle()?;
+            println!(
+                "FULL_SIZE_HEAD_BATCH_HANDOFF claims={} masks={} u3={}",
+                batch.settlement.claims.total, batch.masks.coefficients.len(),
+                batch.batch.row.entries.len(),
+            );
+            return Err("HEAD: full-size physical request replay pending".into());
         }
 
         if compare.contains_key("--reply") {
