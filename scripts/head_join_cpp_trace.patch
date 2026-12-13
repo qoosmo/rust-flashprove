@@ -1,0 +1,11 @@
+--- a/verifier/src/vf_output_head_check.inc
++++ b/verifier/src/vf_output_head_check.inc
+@@ -567,7 +567,7 @@
+       for (size_t q = 0; q < L.calls.size(); q++) KF.push_back(keyForm(L.calls[q], q));
+       forestPaddingLaid(g1, laid);
+       F.section(FOREST_JOIN_SECTION);
+-      F.lin(forestJoin(g1, KF));
++      traceHeadEquation("join", 0, forestJoin(g1, KF));
+     }
+     F.section("head: the four lines on the hidden numbers (the acceptance policy)");
+     /* All six hidden numbers are at least 0 only by their digits' lookup (ROW); no equation wraps,

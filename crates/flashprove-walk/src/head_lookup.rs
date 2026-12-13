@@ -2959,19 +2959,19 @@ pub struct HeadJoin {
 
 /// Exact segment projection on complete
 /// four-feature blocks, upstream ewh().
-fn head_block_projection(columns: &[E], positions: &[usize]) -> Result<Vec<E>, String> {
-    if positions.len() % 4 != 0 {
+fn head_block_projection(columns: &[E], positions: &[usize], block: usize) -> Result<Vec<E>, String> {
+    if positions.len() % block != 0 {
         return Err("H LINE: block width".into());
     }
 
     let mut out = Vec::new();
 
-    for p in positions.chunks_exact(4) {
-        if p[0] % 4 != 0 || p.iter().enumerate().any(|(j, &x)| x != p[0] + j) {
+    for p in positions.chunks_exact(block) {
+        if p[0] % block != 0 || p.iter().enumerate().any(|(j, &x)| x != p[0] + j) {
             return Err("H LINE: block alignment".into());
         }
 
-        out.push(*columns.get(p[0] / 4).ok_or("H LINE: column bounds")?);
+        out.push(*columns.get(p[0] / block).ok_or("H LINE: column bounds")?);
     }
 
     Ok(out)
@@ -2984,10 +2984,12 @@ fn head_short_line(
     offset: u64,
     limbs: u64,
     width: u64,
+    block: u64,
+    span: std::ops::Range<u64>,
 ) -> Result<U3Equation, String> {
-    if offset % 4 != 0
-        || width % 4 != 0
-        || weights.len() as u64 > width / 4
+    if offset % block != 0
+        || width % block != 0
+        || weights.len() as u64 > width / block
         || !(1..=3).contains(&limbs)
     {
         return Err("H LINE: tensor geometry".into());
@@ -2999,9 +3001,9 @@ fn head_short_line(
         let scale = head_base(1_u64 << (8 * l));
 
         for (j, &w) in weights.iter().enumerate() {
-            let index = (offset + l * width) / 4 + j as u64;
+            let index = span.start + (offset + l * width) / block + j as u64;
 
-            if index >= 1280 {
+            if !span.contains(&index) {
                 return Err("H LINE: hf table bounds".into());
             }
 
@@ -3023,15 +3025,30 @@ impl HeadPolicyBindings {
         let p = &norm.planes;
         let l = &p.lookup;
 
-        if l.state.at + 1 != 7968
-            || l.state.next_slot != 2854
-            || l.state.equations.len() != 145
-            || l.public.calls.len() != 6
-            || l.public.geometry.channels != 512
-            || l.public.geometry.vocabulary != 512
-        {
+        if self.equations.len() != 4 || l.public.calls.len() != p.call_points.len() {
             return Err("H LINE: invalid entry".into());
         }
+        let geometry = &l.public.geometry;
+        let tables = &c.functional.bindings.digits.small.tables;
+        let find = |name: &str| {
+            tables.iter().find(|table| table.name == name)
+                .ok_or_else(|| format!("H LINE: missing {name}"))
+        };
+        let feature = find("hf@Z")?;
+        let hf_end = tables.iter().filter(|table| table.name == "hf@Z")
+            .map(|table| (table.first + table.length) as u64).max()
+            .ok_or("H LINE: missing feature span")?;
+        let hf_span = feature.first as u64..hf_end;
+        let phi_c = find("hr@phiC")?.first as u64;
+        let row_start = find("hr@zt_ROW")?.first as u64;
+        let hd_start = find("hd@zt_FC")?.first as u64;
+        let token_bits = geometry.tokens.ilog2() as usize;
+        let block = feature.run as u64 / geometry.tokens;
+        if block == 0 || !block.is_power_of_two() || feature.run as u64 % geometry.tokens != 0 {
+            return Err("H LINE: feature block".into());
+        }
+        let block_bits = block.ilog2() as usize;
+        let vocab = geometry.vocabulary as usize;
 
         let source = std::str::from_utf8(policy).map_err(|_| "H LINE: policy encoding")?;
 
@@ -3087,8 +3104,8 @@ impl HeadPolicyBindings {
             return Err("H LINE: inverse".into());
         }
 
-        let d = 512_u64;
-        let jv = 512_u64;
+        let d = geometry.channels;
+        let jv = geometry.jv;
 
         let oaw = 0_u64;
         let ora = 2 * d;
@@ -3106,13 +3123,11 @@ impl HeadPolicyBindings {
         for (q, call) in l.public.calls.iter().enumerate() {
             let point = &p.call_points[q];
 
-            if point.len() != 20 {
-                return Err("H LINE: point shape".into());
-            }
-
-            let ec = eq_table(&point[..14])?;
-            let eh = eq_table(&point[..12])?;
-            let et = eq_table(&point[14..20])?;
+            let columns = point.len().checked_sub(token_bits).ok_or("H LINE: token width")?;
+            let high_columns = columns.checked_sub(block_bits).ok_or("H LINE: column width")?;
+            let ec = eq_table(&point[..columns])?;
+            let eh = eq_table(&point[..high_columns])?;
+            let et = eq_table(&point[columns..])?;
 
             let on_sum = et
                 .iter()
@@ -3146,15 +3161,21 @@ impl HeadPolicyBindings {
                 }
 
                 let w = sum_weights(&ew);
-                let wr = w * on_sum;
+                let v0 = if sn == "HE1" { geometry.jva as usize } else { 0 };
+                let active = if matches!(sn, "HD0" | "HD1" | "HD2" | "HE0" | "HE1") {
+                    sum_weights(&ew[..ew.len().min(vocab.saturating_sub(v0))])
+                } else {
+                    w
+                };
+                let wr = active * on_sum;
 
                 let wh = if sn == "ROW" {
                     Vec::new()
                 } else {
-                    head_block_projection(&eh, &seg.positions)?
+                    head_block_projection(&eh, &seg.positions, block as usize)?
                 };
 
-                let sl = |off, n, j| head_short_line(&wh, off, n, j);
+                let sl = |off, n, j| head_short_line(&wh, off, n, j, block, hf_span.clone());
 
                 let a = match sn {
                     "NF" => {
@@ -3194,13 +3215,13 @@ impl HeadPolicyBindings {
                     }
 
                     "HD0" => {
-                        if ew.len() != 512 {
+                        if ew.len() != jv as usize {
                             return Err("H LINE: HD0 width".into());
                         }
 
-                        let mut prefix = vec![E::ZERO; 512];
+                        let mut prefix = vec![E::ZERO; vocab];
 
-                        for v in 1..512 {
+                        for v in 1..vocab {
                             prefix[v] = prefix[v - 1] + ew[v - 1];
                         }
 
@@ -3214,11 +3235,11 @@ impl HeadPolicyBindings {
 
                         let mut a = head_constant(E::ZERO - place - o2 * wr * pw(sh) - o1 * wr);
 
-                        a.add_scaled(&head_slot(norm.logits.claim_first), pw(9));
+                        a.add_scaled(&head_slot(norm.logits.claim_first), head_base(d.next_power_of_two()));
 
-                        a.add_scaled(&head_gap(6400, 0, c.erc)?, w);
+                        a.add_scaled(&head_gap(phi_c, 0, c.erc)?, active);
 
-                        a.add_scaled(&head_gap(6400, 1, c.erc)?, w * pw(37));
+                        a.add_scaled(&head_gap(phi_c, 1, c.erc)?, active * pw(37));
 
                         a.add_scaled(&sl(od1, 2, jv)?, E::ZERO - pw(sh));
 
@@ -3232,7 +3253,7 @@ impl HeadPolicyBindings {
                     }
 
                     "HE0" | "HE1" => {
-                        let v0 = if sn == "HE1" { 256 } else { 0 };
+                        let v0 = v0 as u64;
 
                         let mut a = head_constant(o2 * wr + offe * w * pw(16));
 
@@ -3255,7 +3276,7 @@ impl HeadPolicyBindings {
 
                             let scale = w * head_base(mu);
 
-                            a.add_entry(5888 + j as u64, scale);
+                            a.add_entry(row_start + j as u64, scale);
 
                             a.hidden.constant += o1 * scale;
                         }
@@ -3264,7 +3285,7 @@ impl HeadPolicyBindings {
                     }
 
                     "CNF" => {
-                        if ew.len() != 512 {
+                        if ew.len() != d as usize {
                             return Err("H LINE: CNF width".into());
                         }
 
@@ -3273,9 +3294,9 @@ impl HeadPolicyBindings {
                         a.add_scaled(&sl(oaw, 2, d)?, E::ONE);
 
                         for (j, &w) in ew.iter().enumerate() {
-                            a.add_entry(3840 + j as u64, w * pw(28));
+                            a.add_entry(hd_start + j as u64, w * pw(28));
 
-                            a.add_entry(3840 + d + j as u64, w * pw(36));
+                            a.add_entry(hd_start + d + j as u64, w * pw(36));
                         }
 
                         a
@@ -3284,7 +3305,7 @@ impl HeadPolicyBindings {
                     _ => return Err(format!("H LINE: unknown segment {sn}")),
                 };
 
-                if a.entries.keys().any(|&j| j >= 11264) {
+                if a.entries.keys().any(|&j| j >= p.offsets.total) {
                     return Err("H LINE: U3 bounds".into());
                 }
 
@@ -3344,12 +3365,13 @@ impl HeadPolicyBindings {
             join.add_scaled(key, E::ZERO - w);
         }
 
-        for y in l.public.forest.nt..8 {
-            join.hidden.constant += eq_index(&l.key.rho[20..], y) * l.alpha;
+        for y in l.public.forest.nt..(1 << l.public.forest.rk) {
+            join.hidden.constant += eq_index(&l.key.rho[l.public.forest.dt as usize..], y) * (l.alpha - E::from_base(l.public.calls[0].spec.padding_key));
         }
 
         join.hidden.add_scaled(&l.key.claim, E::ZERO - E::ONE);
 
+        trace_head_equations("join", &[("lookup-join", join.clone())]);
         let masks = join.materialize_masks(&l.state.slots)?;
 
         if lines.len() != 9
@@ -4169,22 +4191,22 @@ mod tests {
         let columns = [head_base(3), head_base(7), head_base(11)];
 
         assert_eq!(
-            head_block_projection(&columns, &[4, 5, 6, 7]).unwrap(),
+            head_block_projection(&columns, &[4, 5, 6, 7], 4).unwrap(),
             vec![head_base(7)],
         );
 
-        assert!(head_block_projection(&columns, &[4, 6, 5, 7]).is_err());
+        assert!(head_block_projection(&columns, &[4, 6, 5, 7], 4).is_err());
     }
 
     #[test]
     fn head_line_limb_indexing() {
-        let a = head_short_line(&[E::ONE; 128], 2048, 2, 512).unwrap();
+        let a = head_short_line(&[E::ONE; 128], 2048, 2, 512, 4, 0..1280).unwrap();
 
         assert_eq!(a.entries.len(), 256);
         assert_eq!(a.entries[&512], E::ONE);
         assert_eq!(a.entries[&640], head_base(256));
 
-        assert!(head_short_line(&[E::ONE; 128], 5120, 2, 512,).is_err());
+        assert!(head_short_line(&[E::ONE; 128], 5120, 2, 512, 4, 0..1280).is_err());
     }
 
     #[test]
