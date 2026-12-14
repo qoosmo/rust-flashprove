@@ -15,7 +15,8 @@ Treat this work as a separate track from the implementation migration.
 | Tracked upstream Lean source files | 29,563 under `lean/` |
 | Tracked Rust-repository Lean source files | 0 |
 | Local Lean toolchain | Lean 4.29.1 and Lake 5.0 on Darwin arm64 |
-| Source tree check | 29,550 library files and 13 separate asking files passed |
+| Source tree and words checks | Passed on 29,550 library files and 13 separate asking files |
+| Import reachability rerun | Stopped during transitive traversal on this host. No local verdict. |
 | Stored full-size configurations | 90 source comparisons passed, including 11 comparisons against example files |
 | Stored-configuration checker controls | 153 changes produced the expected outcomes |
 | Kernel replay at this checkout | Pending |
@@ -109,7 +110,9 @@ git diff --exit-code HEAD -- . ../tools/lean-verify
 git ls-tree -r --name-only HEAD -- . | awk '/\.lean$/ {n++} END {print n}'
 lake --version
 python3 -B scripts/check.py --digest
-python3 -B scripts/check.py --only tree,words,imports
+python3 -B scripts/check.py --only tree,words
+# Run the transitive import check when resuming the full proof audit.
+python3 -B scripts/check.py --only imports
 python3 -B scripts/check_stored_examples.py . ../examples
 python3 -B scripts/check_stored_examples.py . ../examples --self-test
 ```
