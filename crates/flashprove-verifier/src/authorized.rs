@@ -36,7 +36,7 @@ pub fn require_exact_h821_profile(policy: &[u8]) -> Result<(), PublicVerificatio
         || n("theta")? != exact || n("cap")? != 0 {
         return Err(UnsupportedProfile("non-exact acceptance policy"));
     }
-    require_small_geometry(policy)
+    supported_context(policy).map(|_| ())
 }
 
 fn policy_field<'a>(policy: &'a [u8], key: &str) -> Result<&'a str, PublicVerificationError> {
@@ -62,19 +62,22 @@ fn policy_number(policy: &[u8], key: &str) -> Result<u32, PublicVerificationErro
     policy_field(policy, key)?.parse().map_err(|_| PublicVerificationError::InvalidPolicy(format!("invalid {key}")))
 }
 
-fn require_small_geometry(policy: &[u8]) -> Result<(), PublicVerificationError> {
+fn supported_context(policy: &[u8]) -> Result<u32, PublicVerificationError> {
     use PublicVerificationError::UnsupportedProfile;
-    let n = |key: &str| policy_number(policy, key);
-    // The current end-to-end verifier has fixed H821 small-model topology.
-    // Other model geometries require independent differential validation.
-    for (key, expected) in [("lt",6), ("L",8), ("ll",2), ("d",512),
-        ("H",4), ("G",2), ("dh",128), ("f",1024), ("fe",512),
-        ("NE",4), ("V",512), ("toksrc",1)] {
-        if n(key)? != expected {
-            return Err(UnsupportedProfile("model geometry outside validated H821 fixture shape"));
+
+    let log_context = policy_number(policy, "lt")?;
+    let expected = match log_context {
+        6 => [8, 2, 512, 4, 2, 128, 1024, 512, 4, 512, 1],
+        10 => [48, 2, 5120, 40, 8, 128, 16384, 8192, 128, 202048, 1],
+        _ => return Err(UnsupportedProfile("model geometry outside validated H821 fixture shapes")),
+    };
+    let keys = ["L", "ll", "d", "H", "G", "dh", "f", "fe", "NE", "V", "toksrc"];
+    for (key, expected) in keys.into_iter().zip(expected) {
+        if policy_number(policy, key)? != expected {
+            return Err(UnsupportedProfile("model geometry outside validated H821 fixture shapes"));
         }
     }
-    Ok(())
+    Ok(1_u32 << log_context)
 }
 
 /// Accept only after the existing KEY -> LINK -> REQ verifier succeeds.
@@ -100,6 +103,17 @@ mod tests {
     fn larger_geometry_is_not_a_verdict() {
         assert!(matches!(require_exact_h821_profile(P.replace("lt 6", "lt 10").as_bytes()), Err(PublicVerificationError::UnsupportedProfile(_))));
     }
+    #[test]
+    fn full_size_geometry_is_admitted_as_a_unit() {
+        let policy = b"lt 10\nL 48\nll 2\nd 5120\nH 40\nG 8\ndh 128\nf 16384\nfe 8192\nNE 128\nV 202048\ntoksrc 1\n";
+        assert_eq!(supported_context(policy).unwrap(), 1024);
+        let partial = P.replace("lt 6", "lt 10").replace("L 8", "L 48");
+        assert!(matches!(
+            supported_context(partial.as_bytes()),
+            Err(PublicVerificationError::UnsupportedProfile(_))
+        ));
+    }
+
     #[test]
     fn malformed_policy_is_not_admitted() {
         for p in [format!("{P}cap 0\n"), P.replace("sh 8", "sh 32"), P.replace("theta 256\n", "")] {
@@ -209,7 +223,7 @@ pub fn verify_authorized_clipped(input: GlobalInputs<'_>, expected: ClippedGapPo
     if policy_field(input.policy, "version")? != "H821" {
         return Err(UnsupportedProfile("protocol version"));
     }
-    require_small_geometry(input.policy)?;
+    let context = supported_context(input.policy)?;
     if policy_number(input.policy, "sT")?.checked_add(4) != Some(expected.digit_shift)
         || policy_number(input.policy, "F")? != 24 {
         return Err(UnsupportedProfile("not the supported step-table policy"));
@@ -217,16 +231,16 @@ pub fn verify_authorized_clipped(input: GlobalInputs<'_>, expected: ClippedGapPo
     if ClippedGapPolicy::from_policy(input.policy)? != expected {
         return Err(InvalidPolicy("named policy mismatch".into()));
     }
-    let request = flashprove_format::Request::parse(input.request, 64)
+    let request = flashprove_format::Request::parse(input.request, context as usize)
         .map_err(|e| InvalidPolicy(e.to_string()))?;
     request.validate_window().map_err(|e| InvalidPolicy(e.to_string()))?;
-    if request.tokens.len() != 64 { return Err(UnsupportedProfile("request context")); }
+    if request.tokens.len() != context as usize { return Err(UnsupportedProfile("request context")); }
     let token = flashprove_format::parse_next_token(input.reply).map_err(|e| InvalidPolicy(e.to_string()))?;
     request.validate_next_token(token).map_err(|e| InvalidPolicy(e.to_string()))?;
-    let last = request.e.min(63);
+    let last = request.e.min(context - 1);
     let count = last.saturating_sub(request.r);
-    expected.check(count, 64)?;
-    let has_next_token = request.e == 64;
+    expected.check(count, context)?;
+    let has_next_token = request.e == context;
     // The same cryptographic acceptance path, including the existing
     // HeadCoverage and HeadLedgerBindings::bind_policy equations.
     let verified = flashprove_walk::native_global_verify::verify(input).map_err(PublicVerificationError::Global)?;

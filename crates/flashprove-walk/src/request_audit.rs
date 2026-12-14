@@ -822,6 +822,45 @@ fn replay_full_body(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn pending_lin_count(parameters: &[u8]) -> Result<u64, String> {
+    let parameters = flashprove_transcript::first_query::parse_parameters(parameters)
+        .map_err(|error| error.to_string())?;
+    let mut items = parameters.items.iter().filter(|item| item.name == "pending rows");
+    let item = items.next().ok_or("LIN: missing pending rows parameter")?;
+    if items.next().is_some() {
+        return Err("LIN: duplicate pending rows parameter".into());
+    }
+    let bytes = item.value.as_slice().try_into()
+        .map_err(|_| "LIN: invalid pending count encoding")?;
+    Ok(u64::from_le_bytes(bytes))
+}
+
+fn verify_lin_public_binding(
+    first_parameters: &[u8],
+    first_statement: &[u8],
+    shared_parameters: &[u8],
+    shared_statement: &[u8],
+) -> Result<(), String> {
+    use flashprove_transcript::first_query::parse_parameters;
+    let first = parse_parameters(first_parameters).map_err(|error| error.to_string())?;
+    let shared = parse_parameters(shared_parameters).map_err(|error| error.to_string())?;
+    for name in ["codes", "the test on the table"] {
+        let a: Vec<_> = first.items.iter().filter(|item| item.name == name).collect();
+        let b: Vec<_> = shared.items.iter().filter(|item| item.name == name).collect();
+        if a.len() != 1 || b.len() != 1 || a[0].value != b[0].value {
+            return Err(format!("LIN: public mismatch {name}"));
+        }
+    }
+    let first = crate::parse_items(first_statement).map_err(|error| error.to_string())?;
+    let shared = crate::parse_items(shared_statement).map_err(|error| error.to_string())?;
+    let a: Vec<_> = first.iter().filter(|item| item.name == "table").collect();
+    let b: Vec<_> = shared.iter().filter(|item| item.name == "table").collect();
+    if a.len() != 1 || b.len() != 1 || a[0].value != b[0].value {
+        return Err("LIN: table binding mismatch".into());
+    }
+    Ok(())
+}
+
 fn run_audit_core(
     proof: Vec<u8>,
     request: Vec<u8>,
@@ -3040,6 +3079,9 @@ fn run_audit_core(
             let batt_round = base.next_round + 2;
             let (mut terminal_session, mut terminal_book) = base.verify_iopp_base(&proof, first)?;
             println!("FULL_SIZE_TERMINAL_IOPP_HANDOFF stages={stages} next_round={batt_round}");
+            if pending_lin_count(&fp)? != lin_pending_rows_live.len() as u64 {
+                return Err("LIN: live pending count differs from first query".into());
+            }
             let batt = crate::model_weight_pending::reduce_batt(
                 &proof, first, &mut terminal_session, index_masks,
                 &lin_pending_rows_live, &lin_pending_masks, batt_round,
@@ -3049,6 +3091,8 @@ fn run_audit_core(
                 &proof, first, &fp, &mut terminal_session, &mut terminal_book, batt,
             )?;
             let lin_shared = crate::shared_chain::verify_shared_context(&proof, &w, &sp, &ss)?;
+            verify_lin_public_binding(&fp, &fs_, &sp, &ss)?;
+            lin_shared.statement.require_all_tested()?;
             let shared_chain = w.chains.iter().find(|c| c.label == 0x46524d03)
                 .ok_or("LIN: missing shared chain")?;
             let second_chain = w.chains.iter().find(|c| c.label == 0x46524d04)
@@ -3681,35 +3725,7 @@ fn run_audit_core(
             println!("LIN_INDEX_MASK_HANDOFF=PASS");
             println!("LIN_FIRST_CONTEXT_PRESERVED=PASS");
 
-            // Read the pending-claim count through
-            // the canonical first-query parser.
-            let lin_parameters =
-                flashprove_transcript::first_query
-                    ::parse_parameters(&fp)
-                    .map_err(|e|e.to_string())?;
-
-            let mut pending_items =
-                lin_parameters.items.iter()
-                    .filter(|i| i.name == "pending rows");
-
-            let pending_item = pending_items.next()
-                .ok_or("LIN: missing pending rows parameter")?;
-
-            if pending_items.next().is_some() {
-                return Err(
-                    "LIN: duplicate pending rows parameter".into()
-                );
-            }
-
-            let pending_bytes: [u8;8] =
-                pending_item.value.as_slice()
-                    .try_into()
-                    .map_err(
-                        |_| "LIN: invalid pending count encoding"
-                    )?;
-
-            let pending_count =
-                u64::from_le_bytes(pending_bytes);
+            let pending_count = pending_lin_count(&fp)?;
 
             if pending_count != 3 {
                 return Err(format!(
@@ -4072,75 +4088,11 @@ fn run_audit_core(
                     &ss,
                 )?;
 
-            // LIN's first and shared contexts must
-            // be bound to the same public shape.
-            if lin_first.shape.to_bytes()
-                != lin_shared.shape.to_bytes()
-            {
-                return Err(
-                    "LIN: first/shared shape mismatch".into()
-                );
+            if lin_first.shape.to_bytes() != lin_shared.shape.to_bytes() {
+                return Err("LIN: first/shared shape mismatch".into());
             }
-
-            let p1 =
-                flashprove_transcript::first_query
-                    ::parse_parameters(&fp)
-                    .map_err(|e|e.to_string())?;
-
-            let p3 =
-                flashprove_transcript::first_query
-                    ::parse_parameters(&sp)
-                    .map_err(|e|e.to_string())?;
-
-            for name in [
-                "codes",
-                "the test on the table",
-            ] {
-                let a = p1.items.iter()
-                    .filter(|i|i.name==name)
-                    .collect::<Vec<_>>();
-
-                let b = p3.items.iter()
-                    .filter(|i|i.name==name)
-                    .collect::<Vec<_>>();
-
-                if a.len()!=1
-                    || b.len()!=1
-                    || a[0].value != b[0].value
-                {
-                    return Err(format!(
-                        "LIN: public mismatch {name}"
-                    ));
-                }
-            }
-
-            let a =
-                crate::parse_items(&fs_)
-                    .map_err(|e|e.to_string())?;
-
-            let b =
-                crate::parse_items(&ss)
-                    .map_err(|e|e.to_string())?;
-
-            let a = a.iter()
-                .filter(|i|i.name=="table")
-                .collect::<Vec<_>>();
-
-            let b = b.iter()
-                .filter(|i|i.name=="table")
-                .collect::<Vec<_>>();
-
-            if a.len()!=1
-                || b.len()!=1
-                || a[0].value != b[0].value
-            {
-                return Err(
-                    "LIN: table binding mismatch".into()
-                );
-            }
-
-            lin_shared.statement
-                .require_all_tested()?;
+            verify_lin_public_binding(&fp, &fs_, &sp, &ss)?;
+            lin_shared.statement.require_all_tested()?;
 
             let omega =
                 lin_shared.statement

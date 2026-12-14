@@ -2210,8 +2210,6 @@ pub fn verify_lin_final_iopp(
     }
 
 
-    let key_context = first_chain.label==0x46524d02;
-
     let mut expected_members:Vec<u32> =
         first.claim.masks.iter()
             .map(|m|m.id.oracle)
@@ -2616,11 +2614,11 @@ pub fn verify_lin_final_iopp(
             );
         }
 
-        let draws =
-            opening(
-                full_tree,
-                cs_round as u64,
-            )?.draw_list.clone();
+        let full_opening = opening(full_tree, cs_round as u64)?;
+        let draws = &full_opening.draw_list;
+        if draws.is_empty() || draws.len() != full_opening.draws {
+            return Err("LIN FINAL: incorrect draw count".into());
+        }
 
         // Check every projected draw across every
         // participating tree before reading symbols.
@@ -2691,18 +2689,6 @@ pub fn verify_lin_final_iopp(
             "LIN_FINAL_CS_PROJECTION_CHECK stage={} PASS",
             stage_index,
         );
-
-        // Position count comes from the replay of the canonical bound plan.
-        // Preserve the existing reference inference regression counts.
-        let expected_draws = if key_context {
-            opening(full_tree,cs_round as u64)?.draws
-        } else if stage_index==0 {59} else {75};
-
-        if expected_draws==0 || draws.len()!=expected_draws {
-            return Err(
-                "LIN FINAL: incorrect draw count".into()
-            );
-        }
 
         let mut ys =
             Vec::with_capacity(draws.len());
@@ -2799,7 +2785,7 @@ pub fn verify_lin_final_iopp(
             &single,
             &target,
             ids[0],
-            &draws,
+            draws,
             &ys,
         )?;
 
@@ -3085,14 +3071,9 @@ pub fn verify_lin_final_iopp(
     let rec = opening(p.tree,base_round)?;
 
 
-    let expected_base_queries =
-        if key_context {rec.draws} else {73};
-
-    if expected_base_queries==0 || rec.draw_list.len()!=expected_base_queries {
-
-        return Err(
-            "LIN FINAL: BASE position count".into()
-        );
+    let expected_base_queries = rec.draws;
+    if expected_base_queries == 0 || rec.draw_list.len() != expected_base_queries {
+        return Err("LIN FINAL: BASE position count".into());
     }
 
     let st = session.statement();
@@ -3234,20 +3215,6 @@ pub fn verify_lin_final_iopp(
         );
     }
 
-
-    if !key_context
-        && (
-            book.trees()!=25
-            || oracles!=52
-            || sampled!=39
-            || spent!=13
-            || groups!=13
-        )
-    {
-        return Err(
-            "LIN FINAL: inference inventory changed".into()
-        );
-    }
 
     println!(
         "LIN_FINAL_DERIVED_LIFECYCLE_INVENTORY=PASS"

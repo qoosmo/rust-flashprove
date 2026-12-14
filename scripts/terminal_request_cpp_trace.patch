@@ -1,0 +1,58 @@
+--- a/blocks/frame/check.h
++++ b/blocks/frame/check.h
+@@ -175,11 +175,13 @@
+   BLK_REQUIRE(r.replied, "check_proof: the links hand out no reply");
+   if (!(r.reply == reply)) return stands("first chain: the reply"), why = "the proof is about another reply", ProofVerdict::NO;
+   BLK_REQUIRE(r.pending.size() == first_ch.get(x.pending_rows), "check_proof: the links leave another number of rows on the table than the first query says");
++  std::fprintf(stderr, "CPP_REQUEST_BATT next_round=%zu claims=%zu\n", first_ch.queries()+1, r.pending.size());
+   LinFirst first;
+   if (!member_first_verify(first_V, x.lin, r.index_masks, std::move(r.pending), first)) return no(first_ch, "first chain: the rows on the table");
+   Sealed seal;
+   if (!first_ch.seal(R_SEAL, seal) || !first_ch.finish_inside_a_file()) return no(first_ch, "first chain: its end");
+ 
++  std::fprintf(stderr, "CPP_REQUEST_FIRST rounds=%zu\n", first_ch.queries());
+   stands("between the first chain and the shared chain");
+   LinBindingRoot binding_root;
+   u64 place = 0;
+@@ -200,6 +202,7 @@
+   if (!shared_ch.seal(R_SEAL, shared_seal) || !shared_ch.finish_inside_a_file()) return no(shared_ch, "shared chain: its end");
+   shared_V.st.require_all_tested();
+ 
++  std::fprintf(stderr, "CPP_REQUEST_SHARED rounds=%zu\n", shared_ch.queries());
+   Binder second_b(LABEL_PROOF_SECOND_CHAIN, plans.chains[2].plan);
+   bind_second_chain(second_b, c, seal, shared_seal);
+   VerifierRounds second_ch(second_b, file, session);
+@@ -209,6 +212,7 @@
+   if (!lin_second_tests_verify(V, x.lin, first, second)) return no(second_ch, "second chain: a proximity test");
+   if (!second_ch.finish()) return no(second_ch, "second chain: its end");  // also: no byte is left over
+   V.st.require_all_tested();
++  std::fprintf(stderr, "CPP_REQUEST_SECOND rounds=%zu\n", second_ch.queries());
+   stands("behind the chains");
+   if (!session.accepted()) return why = "a chain of the proof was refused", ProofVerdict::NO;  // false if a chain rejected; else ends the process if one is unfinished
+   if (facts) facts->seal = seal.digest(), facts->place = place;
+--- a/blocks/iop/batt.h
++++ b/blocks/iop/batt.h
+@@ -161,9 +161,22 @@
+ template <class Ch>
+ bool batt_verify(Ch &ch, std::vector<TensorRow> rows, MaskLedger &ledger, TensorRow &out) {
+   const unsigned k_col = batt_k_col(rows);
+-  BattClaim b = batt_claim(rows, batt_draw(ch, rows.size()));
++  const E x = batt_draw(ch, rows.size());
++  BattClaim b = batt_claim(rows, x);
+   PscOutput<E> o;
+   if (!psc_verify<E>(ch, std::move(b.claim), b.summand, ledger.take(batt_masks(k_col)), o)) return false;
++  if (rows.size() == 13) {
++    auto trace = [](const char *kind, unsigned i, unsigned j, const E &value) {
++      std::fprintf(stderr, "CPP_REQUEST_BATT_VALUE %s %u %u %llu %llu %llu\n", kind, i, j,
++                   (unsigned long long)value.c[0].v, (unsigned long long)value.c[1].v,
++                   (unsigned long long)value.c[2].v);
++    };
++    trace("challenge", 0, 0, x);
++    trace("target", 0, 0, o.row_target);
++    for (const auto &term : o.row_maps) trace("scale", term.map, 0, term.coeff);
++    for (unsigned i = 0; i < o.point.size(); ++i) trace("point", i, 0, o.point[i]);
++    for (const auto &m : o.row_masks) trace("mask", m.slot.oracle(), m.slot.index(), m.coeff);
++  }
+   out = batt_row(rows, std::move(o));
+   return ch.ok();
+ }
