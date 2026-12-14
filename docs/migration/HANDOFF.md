@@ -1,6 +1,6 @@
 # FlashProve Rust migration handoff
 
-Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated verifier implementation is `e3f6a8a`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
+Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated terminal implementation tested for this checkpoint is `ad1ff894d14af274a0b1f7bd0fc27ffa55eb11e6`. The branch tip adds this handoff, the roadmap and a trace patch with the same instrumentation. The pre-validation snapshot remains at `ad1ff89` on `checkpoint/mig01-terminal-iopp-wip-20261214`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
 
 Resume CPU prover work from `migration/mig02-merkle-generation` at `9d424b902179b9369e3f2422f36f3e1f9b224acb`. The branch validates CPU row encoding, oracle assembly and openings, OS-sourced leaf salts and unbiased field coins, encoding tails, SEND masks and pre-commit SEND sample pad placement. The field admission and 36 mask components match pinned C++. A separate C++ vector matches 168 pad coefficients across base main, cubic main and cubic mask tables. Nine release tests and targeted strict Clippy passed. SEND answer and state integration, pad readback across engine transfers, indexed session randomness, transcript writing and sumcheck generation remain open. [Field coins](https://github.com/qoosmo/rust-flashprove/blob/63d88ed16cd5269946cfc3565f74edb54ffd1177/docs/migration/MIG-02-CPU-FIELD-COINS.md) · [SEND pads](https://github.com/qoosmo/rust-flashprove/blob/9d424b902179b9369e3f2422f36f3e1f9b224acb/docs/migration/MIG-02-CPU-SEND-PADS.md)
 
@@ -71,8 +71,9 @@ release run passed 815 tests with no failures and five ignored.
 Both small-fixture inference audits passed, and the serial CLI
 differential passed 22/22 on the terminal LOC implementation. Terminal LOC at round 48237
 matches pinned C++ on 219 position draws and 657 opened symbols per
-fixture. Both full-size audits stop at terminal IOPP admission.
-The public full-size verdicts remain open.
+fixture. At the localization checkpoint, both full-size audits stopped
+at terminal IOPP admission. See the terminal replay section below for
+subsequent results.
 
 
 ## Verifier evidence
@@ -2135,3 +2136,129 @@ Apply the BAT patch before the FOLD patch when collecting both together.
 | FOLD | `scripts/head_fold_cpp_trace.patch` | `FP_MIG01_HEAD_FOLD_TRACE=1` | `python3 scripts/compare_head_fold.py "$rust_log" "$cpp_log"` |
 | Terminal LOC | `scripts/head_loc_cpp_trace.patch` | `FP_MIG01_HEAD_LOC_TRACE=1` | `python3 scripts/compare_head_loc.py "$rust_log" "$cpp_log"` |
 | Pending LIN | `scripts/head_pending_lin_cpp_trace.patch` | `FP_MIG01_HEAD_PENDING_LIN_TRACE=1` | `python3 scripts/compare_head_pending_lin.py "$rust_log" "$cpp_log"` |
+
+## Full-size terminal IOPP, BATT and LIN
+
+Terminal localization at round 48237 leads into six IOPP stages, including
+BASE at 48270. Both fixtures replay through BASE and reconstruct BATT
+at round 48271 from 12 body claims and one head claim. Rust checks all
+3,076,096 combined row coefficients and 50 mask terms per fixture.
+BATT hands off to LIN at round 48291. The public verifier recognizes the
+two supported H821 model geometries and derives the clipped-gap request
+context from the policy. The KEY, LINK and request authorization checks
+still apply. The instrumented C++ reference and Rust BATT trace match on
+83 extension-field elements per fixture. These are the batch challenge,
+output target, 13 ordered factors, 18 point coordinates and 50 mask
+coefficients. The reference completes the first, shared and second
+request chains in 48,293, 68 and 30 rounds, respectively. All nine input
+files per fixture match the pinned Git blobs.
+
+Both fixtures complete four final LIN FOLD and CS transitions, check
+88 BASE encodings and settle all 36 request groups. The first, shared
+and second Rust chain lengths match the C++ counts above. Both public
+CLIs exit 0 and agree on the verdict.
+
+| Profile | Public verdict | Rust wall time on the Mac |
+| --- | --- | ---: |
+| full-size | `YES` | 394.58 s |
+| full-size-clipped-gap | `WITHIN LIMITS: clipped-gap C=25856 theta=512 cap=1 s=15 sh=8` | 397.73 s |
+
+The exact verdict authenticates token 52599. The clipped-gap verdict
+covers tokens 24 through 1023, allows at most one gap above the clip
+and authenticates next token 61122. Both use authorized copy 0. The
+timings are for concurrent Rust runs, with peak RSS about 2.9 GB each.
+The legacy audit scope line is informational. The public exit status
+and verdict follow completed LIN settlement.
+
+The release workspace passed 816 tests with zero failures and five
+ignored. The authorized small-model C++ differential passed 22/22,
+including 20 negative cases. `git diff --check` passed. Workspace formatting still reports
+pre-existing differences. Strict Clippy stops on two existing blank
+lines after doc comments in `crates/flashprove-iop/src/relation.rs`.
+
+The first terminal replay failed because LOC admission expected the
+small model's 655 group rows. The full-size inventory is derived from
+the authenticated localization draws. The first final-LIN replay failed
+because its CS and BASE counts came from the small-model trace. The
+full-size reduction now checks the draw counts from the native-plan
+transcript walk and preserves the per-tree projection and lifecycle
+checks. The public CLI initially rejected both fixtures at the
+small-only geometry gate.
+
+### Reproduction
+
+Run the following in Bash from the Rust checkout. The reference build
+uses the pinned upstream source and adds logging around the request
+chains and BATT.
+
+```bash
+set -euo pipefail
+RUST_REPO="$PWD"
+UPSTREAM="$HOME/Downloads/FlashProve"
+PIN=9e2bdd8ff5bf9c62f18263d7dac189b0400b260c
+EVIDENCE="$(mktemp -d)"
+CPP_SRC="$EVIDENCE/cpp-src"
+mkdir "$CPP_SRC"
+git -C "$UPSTREAM" archive "$PIN" -- blocks prover verifier | tar -xf - -C "$CPP_SRC"
+patch -d "$CPP_SRC" -p1 < "$RUST_REPO/scripts/terminal_request_cpp_trace.patch"
+(
+  cd "$CPP_SRC/verifier/src"
+  g++-15 -isysroot "$(xcrun --show-sdk-path)" -B /usr/bin/ -O2 -fno-ipa-modref \
+    -std=c++17 -pthread -I. -I../../blocks -I../../prover \
+    -DBLK_FIELD=2 -DBLK_COUNT_HASH_CALLS=1 -DSERVING_BUILD=1 -DDIGEST_WORDS=8 \
+    '-DVF_SOURCE_DIGEST="b454276003ab35a2426798e75b3ab9da149d9dbb7b7f148c34996a8e76a3338e"' \
+    cp_verify.cpp -o "$EVIDENCE/cp_verify"
+)
+export CARGO_TARGET_DIR="$RUST_REPO/target/mig01-validation"
+cargo build --release --offline --locked -p flashprove-cli -p flashprove-verifier \
+  --bin flashprove --example mig01_fixture
+cargo test --workspace --release --offline --locked | tee "$EVIDENCE/workspace-tests.log"
+
+for profile in full-size full-size-clipped-gap; do
+  fixture="$UPSTREAM/examples/$profile"
+  files=(ivk/key.bin ivk/leaf/0.bin example.proof example.req example.y \
+    config/policy.txt config/layout.txt config/KL.bin)
+  paths=()
+  for file in ID.txt "${files[@]}"; do
+    object="examples/$profile/$file"
+    test "$(git -C "$UPSTREAM" hash-object --no-filters "$object")" = \
+      "$(git -C "$UPSTREAM" rev-parse "$PIN:$object")"
+  done
+  for file in "${files[@]}"; do paths+=("$fixture/$file"); done
+  auth=$("$CARGO_TARGET_DIR/release/examples/mig01_fixture" auth-pinned "$fixture")
+  read -r config_digest leaf_root <<< "$auth"
+  identity="$(cat "$fixture/ID.txt")"
+  cpp_policy=()
+  rust_policy=()
+  mode=verify
+  if [[ "$profile" == full-size-clipped-gap ]]; then
+    mode=verify-clipped
+    rust_policy=(clipped-gap,25856,512,1,15,8)
+    cpp_policy=(-policy "${rust_policy[0]}")
+  fi
+  "$EVIDENCE/cp_verify" "$fixture/config" "$fixture/ivk" "$fixture/example.req" \
+    "$fixture/example.y" "$fixture/example.proof" -id "$identity" -q \
+    "${cpp_policy[@]}" > "$EVIDENCE/$profile.cpp.log" 2>&1
+  FP_MIG01_QUIET_GEOMETRY=1 "$CARGO_TARGET_DIR/release/flashprove" "$mode" \
+    "${paths[@]}" "$identity" "$config_digest" "$leaf_root" 0 "${rust_policy[@]}" \
+    > "$EVIDENCE/$profile.rust.log" 2>&1
+  python3 scripts/compare_terminal_request.py \
+    "$EVIDENCE/$profile.cpp.log" "$EVIDENCE/$profile.rust.log"
+done
+
+FP_MIG01_QUIET_GEOMETRY=1 python3 scripts/authorized_rejection_differential.py \
+  --upstream "$UPSTREAM" --cpp "$EVIDENCE/cp_verify" \
+  --rust "$CARGO_TARGET_DIR/release/flashprove" \
+  --fixture-helper "$CARGO_TARGET_DIR/release/examples/mig01_fixture" --jobs 1
+```
+
+### Remaining obligations
+
+1. Extend end-to-end differential coverage to the full-size mutation
+   tables and additional supported request profiles.
+2. Complete independent coefficient comparisons wherever the verifier
+   inventory records only an internal identity or an accepting fixture.
+   Cover physical H/U3/ZZ settlement and prohibited policy and topology
+   variations.
+3. Clear the formatting and strict Clippy baseline, rerun the expanded
+   corpus in CI and close MIG-01 against its published criteria.
