@@ -12,6 +12,7 @@ import tempfile
 from differential_smoke import PINNED_UPSTREAM, final_line
 
 HELPER = "examples/rejected-proofs/try_altered_copies.py"
+EXTENDED_TABLE = "every_kind_of_item.tsv"
 FILES = (
     "ivk/key.bin", "ivk/leaf/0.bin", "example.proof", "example.req",
     "example.y", "config/policy.txt", "config/layout.txt", "config/KL.bin",
@@ -87,7 +88,24 @@ def main():
     parser.add_argument("--full-size", action="store_true", help="apply the pinned mutation tables to the full-size profiles")
     parser.add_argument("--profile", choices=("accepted-proof", "accepted-proof-clipped-gap", "full-size", "full-size-clipped-gap"))
     parser.add_argument("--rejections-only", action="store_true")
+    parser.add_argument(
+        "--extended",
+        action="store_true",
+        help="run the pinned byte-specific table for the small exact fixture",
+    )
+    parser.add_argument(
+        "--case",
+        action="append",
+        metavar="ID",
+        help="select an extended table case by ID, for example K16 (repeatable)",
+    )
     args = parser.parse_args()
+    if args.extended:
+        if args.full_size or args.profile not in (None, "accepted-proof"):
+            parser.error("--extended requires the accepted-proof fixture")
+        args.profile = "accepted-proof"
+    elif args.case:
+        parser.error("--case requires --extended")
     if args.full_size and args.profile and not args.profile.startswith("full-size"):
         parser.error("--full-size requires a full-size profile")
     if args.jobs < 1:
@@ -125,6 +143,8 @@ def main():
             table = upstream["TABLES"]["accepted-proof"]
         if args.profile and args.profile != profile:
             continue
+        if args.extended:
+            table = EXTENDED_TABLE
         fixture = args.upstream / "examples" / profile
         verify_fixture(args.upstream, fixture)
         environment["EXAMPLE"] = fixture
@@ -140,6 +160,13 @@ def main():
             raise ValueError(f"invalid fixture authorization for {profile}")
         policy_words, expected = fixture_policy()
         cases = list(upstream["cases"](args.cpp, table_path))
+        if args.case:
+            indexed = {case[0].split(":", 1)[0]: case for case in cases}
+            unknown = set(args.case) - indexed.keys()
+            if unknown:
+                parser.error("unknown extended case IDs: " + ", ".join(sorted(unknown)))
+            selected = set(args.case)
+            cases = [case for case_id, case in indexed.items() if case_id in selected]
         if not args.rejections_only:
             cases.insert(0, ("unaltered proof", {}, identity, expected))
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:

@@ -2221,11 +2221,11 @@ fn verify_key_in_memory_impl(
 
     let seal1 = c1.seal.expect("one-time seal");
 
-    let (broot, place, used) =
-        binding_root(&proof[c1.end..], binding, &configuration, &seal1).unwrap();
-
-    assert_eq!(place, 0);
-    assert_eq!(used, 48);
+    let (broot, place, used) = binding_root(&proof[c1.end..], binding, &configuration, &seal1)
+        .map_err(|error| format!("KEY binding tree: {error:?}"))?;
+    if place != 0 || used != 48 {
+        return Err("KEY binding tree: unexpected path geometry".into());
+    }
 
     let statement2 = crate::native_statement::derive_shared(&table_item, &broot).unwrap();
 
