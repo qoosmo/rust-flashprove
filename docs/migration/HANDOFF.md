@@ -1,6 +1,6 @@
 # FlashProve Rust migration handoff
 
-Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated terminal implementation tested for this checkpoint is `ad1ff894d14af274a0b1f7bd0fc27ffa55eb11e6`. The branch tip adds this handoff, the roadmap and a trace patch with the same instrumentation. The pre-validation snapshot remains at `ad1ff89` on `checkpoint/mig01-terminal-iopp-wip-20261214`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
+Resume verifier work from branch `checkpoint/mig01-full-size-inference-algebra-20261208`. The validated implementation and differential scripts for this checkpoint are at `3caf0de1f076103c19c9673890e10da5b8b6bc72`. The branch tip includes this handoff and the roadmap update. The pre-validation snapshot remains at `ad1ff89` on `checkpoint/mig01-terminal-iopp-wip-20261214`. The stable small-model branch is `migration/d9a-psc` at `268e6ca`. The parallel G0 implementation is preserved at `50f61f5` on `checkpoint/mig01-parallel-g0-20261209`.
 
 Resume CPU prover work from `migration/mig02-merkle-generation` at `9d424b902179b9369e3f2422f36f3e1f9b224acb`. The branch validates CPU row encoding, oracle assembly and openings, OS-sourced leaf salts and unbiased field coins, encoding tails, SEND masks and pre-commit SEND sample pad placement. The field admission and 36 mask components match pinned C++. A separate C++ vector matches 168 pad coefficients across base main, cubic main and cubic mask tables. Nine release tests and targeted strict Clippy passed. SEND answer and state integration, pad readback across engine transfers, indexed session randomness, transcript writing and sumcheck generation remain open. [Field coins](https://github.com/qoosmo/rust-flashprove/blob/63d88ed16cd5269946cfc3565f74edb54ffd1177/docs/migration/MIG-02-CPU-FIELD-COINS.md) · [SEND pads](https://github.com/qoosmo/rust-flashprove/blob/9d424b902179b9369e3f2422f36f3e1f9b224acb/docs/migration/MIG-02-CPU-SEND-PADS.md)
 
@@ -2262,3 +2262,156 @@ FP_MIG01_QUIET_GEOMETRY=1 python3 scripts/authorized_rejection_differential.py \
    variations.
 3. Clear the formatting and strict Clippy baseline, rerun the expanded
    corpus in CI and close MIG-01 against its published criteria.
+
+## Full-size rejection and physical parity checkpoint
+
+The workspace formatting commit is `23726fb`. The Clippy cleanup is
+`b4e6ab6`. It preserves the Rust 1.82 minimum and keeps the existing
+function signatures. Narrow lint annotations cover established
+many-argument calls and fallible interval methods. The release workspace
+passed 816 tests with zero failures and five ignored. Both
+`cargo fmt --all -- --check` and
+`cargo clippy --offline --locked --workspace --all-targets -- -D warnings`
+passed.
+
+The pinned mutation helper and tables were reused on the two full-size
+fixtures after validating their stored input hashes. Both full-size
+requests end at the final context position and authenticate a next
+token, so both use the table that mutates a bound next token. The
+small-model clipped-gap table assumes an earlier end and a zero
+placeholder. All 20 full-size rejection cases agreed with pinned C++.
+Both positive controls passed in the physical trace runs. The
+[rejection matrix](AUTHORIZED-REJECTION-DIFFERENTIAL.md) records the
+rejection boundaries case by case.
+
+At A2 round 11565, both Rust traces match pinned C++ on the BAT
+challenge, six group members, all 3,295 ordered row targets, all 8,192
+mask coefficients, the output target and four form evaluations. The
+form evaluations are deterministic spot checks. The earlier A2
+physical comparison establishes all 265,357,080 logical cells before BAT.
+
+| Comparison | Result per full-size fixture |
+| --- | --- |
+| G0 normalized physical factors | 17 terms and 4,602,737 coefficients match pinned C++ |
+| G1–G11 normalized physical factors | 187 terms and 50,625,707 coefficients match pinned C++ |
+| A3–A11 exact physical matrices | 72 arrays, 2,388,213,720 logical cells, 37,710 mask coefficients and nine targets match pinned C++ |
+| A2 BAT | 3,295 ordered row targets, 8,192 mask coefficients, batch challenge, output target and four form evaluations match pinned C++ |
+| Authorized public verdict | Rust and C++ both accept the pinned exact and clipped-gap requests |
+| Authorized rejection tests | 10/10 matching refusals on each profile |
+
+The G0–G11 count is 55,228,444 coefficients per fixture. Comparison
+covers the SHA-256 of the complete normalized factor records with
+dimensions and ordinal inventory. Rust G0 captures ended once the
+complete diagnostics had been emitted and replay had entered G1. The
+public verdicts were checked separately on both complete proofs.
+The A3–A11 coefficient proof uses the deterministic row-span method
+and includes all U3, BZ and ZZ cells. The previously validated A0–A2
+and output head comparisons remain in the checkpoint history.
+
+The extended upstream table uses offsets and byte preconditions specific
+to the small exact fixture. A full-size version of that corpus and
+differential coverage for other request shapes remain open. Check those
+before making a wider verifier compatibility claim. Then rerun the
+expanded corpus in CI and review the MIG-01 closure criteria.
+
+### Reproduce
+
+Use the same pinned reference, fixture paths, authorized CLI arguments
+and compiler flags as in the preceding section. Build a separate
+reference binary from a fresh pinned source export for each named
+patch. The three patches below affect only tracing.
+
+```bash
+export PYTHONDONTWRITEBYTECODE=1 FP_MIG01_QUIET_GEOMETRY=1
+export CARGO_TARGET_DIR="$PWD/target/mig01-validation"
+cargo fmt --all -- --check
+cargo clippy --offline --locked --workspace --all-targets -- -D warnings
+cargo test --workspace --release --offline --locked
+cargo build --release --offline --locked -p flashprove-cli -p flashprove-verifier \
+  --bin flashprove --example mig01_fixture
+cargo build --release --offline --locked -p flashprove-walk --bin mig01_inference_replay
+
+python3 scripts/authorized_rejection_differential.py --full-size \
+  --upstream "$UPSTREAM" --cpp "$CPP_TERMINAL" \
+  --rust "$CARGO_TARGET_DIR/release/flashprove" \
+  --fixture-helper "$CARGO_TARGET_DIR/release/examples/mig01_fixture" --jobs 2
+```
+
+Build each reference binary with the pinned export and compiler command
+in the terminal IOPP section. Apply `scripts/a2_bat_cpp_trace.patch`,
+`scripts/body_physical_cpp_trace.patch` and
+`scripts/attention_physical_cpp_trace.patch` in separate exports.
+Set `CPP_A2_BAT`, `CPP_BODY` and `CPP_ATTENTION` to the resulting
+executables, and `CPP_TERMINAL` to the terminal trace reference.
+Build `CPP_G0` separately with `scripts/g0_full_physical_cpp_trace.patch`.
+
+```bash
+set -euo pipefail
+run_cpp() {
+  "$1" "$fixture/config" "$fixture/ivk" "$fixture/example.req" \
+    "$fixture/example.y" "$fixture/example.proof" -id "$identity" -q "${cpp_policy[@]}"
+}
+run_rust() {
+  "$CARGO_TARGET_DIR/release/flashprove" "$mode" \
+    "$fixture/ivk/key.bin" "$fixture/ivk/leaf/0.bin" "$fixture/example.proof" \
+    "$fixture/example.req" "$fixture/example.y" "$fixture/config/policy.txt" \
+    "$fixture/config/layout.txt" "$fixture/config/KL.bin" \
+    "$identity" "$config_digest" "$leaf_root" 0 "${rust_policy[@]}"
+}
+attention_records() {
+  awk -v prefix="$1" '
+    /^A([3-9]|1[01])_PHYS_(CPP|RUST)/ || /^A([3-9]|1[01])_DIFF (mask|target) / {
+      split($1, label, "_")
+      print > (prefix "." label[1] ".log")
+    }
+    /^YES$|^WITHIN LIMITS:|^NOT CHECKED:/ {print}
+  '
+}
+for profile in full-size full-size-clipped-gap; do
+  fixture="$UPSTREAM/examples/$profile"
+  identity="$(cat "$fixture/ID.txt")"
+  read -r config_digest leaf_root <<< "$("$CARGO_TARGET_DIR/release/examples/mig01_fixture" auth-pinned "$fixture")"
+  mode=verify
+  cpp_policy=()
+  rust_policy=()
+  if [[ "$profile" == full-size-clipped-gap ]]; then
+    mode=verify-clipped
+    rust_policy=(clipped-gap,25856,512,1,15,8)
+    cpp_policy=(-policy "${rust_policy[0]}")
+  fi
+
+  FP_MIG01_A2_BAT_TRACE=1 run_cpp "$CPP_A2_BAT" > "$EVIDENCE/$profile.a2.cpp.log" 2>&1
+  FP_MIG01_A2_BAT_TRACE=1 "$CARGO_TARGET_DIR/release/mig01_inference_replay" \
+    "$fixture" audit > "$EVIDENCE/$profile.a2.rust.log" 2>&1
+  python3 scripts/compare_a1_bat.py --stage A2 \
+    "$EVIDENCE/$profile.a2.rust.log" "$EVIDENCE/$profile.a2.cpp.log"
+
+  FP_MIG01_G0_PHYSICAL_TRACE=1 run_cpp "$CPP_G0" 2>&1 | \
+    python3 scripts/digest_body_physical.py --g0-only > "$EVIDENCE/$profile.g0.cpp.digest"
+  FP_MIG01_G0_PHYSICAL_TRACE=1 run_rust 2>&1 | \
+    python3 scripts/digest_body_physical.py --g0-only > "$EVIDENCE/$profile.g0.rust.digest"
+  cmp "$EVIDENCE/$profile.g0.cpp.digest" "$EVIDENCE/$profile.g0.rust.digest"
+
+  FP_MIG01_PHYSICAL_REQ_TRACE=1 run_cpp "$CPP_BODY" 2>&1 | \
+    python3 scripts/digest_body_physical.py > "$EVIDENCE/$profile.body.cpp.digest"
+  FP_MIG01_PHYSICAL_REQ_TRACE=1 run_rust 2>&1 | \
+    python3 scripts/digest_body_physical.py > "$EVIDENCE/$profile.body.rust.digest"
+  cmp "$EVIDENCE/$profile.body.cpp.digest" "$EVIDENCE/$profile.body.rust.digest"
+
+  FP_MIG01_ATTENTION_PHYSICAL_TRACE=1 run_cpp "$CPP_ATTENTION" 2>&1 | \
+    attention_records "$EVIDENCE/$profile.cpp"
+  (
+    for stage in {3..11}; do export "RUSTFLASH_A${stage}_DUMP=1"; done
+    run_rust 2>&1 | attention_records "$EVIDENCE/$profile.rust"
+  )
+  for stage in {3..11}; do
+    python3 scripts/compare_a0_physical_exact.py "--a$stage" \
+      "$EVIDENCE/$profile.rust.A$stage.log" "$EVIDENCE/$profile.cpp.A$stage.log"
+  done
+done
+```
+
+The feed-forward manifest covers the dimensions and SHA-256 of every
+normalized row and column factor, keyed by group, originating array and
+term ordinal. The attention comparison uses an exact row-span basis and
+checks the mask vector and target separately.

@@ -1,10 +1,25 @@
-# Authorized rejection differential for the small H821 profiles
+# Authorized rejection differential for H821 profiles
 
 The harness runs the two default pinned upstream rejection tables against the C++ verifier and Rust's public authorized CLI. Each table includes an unmodified positive control. The C++ run must match the rejection reason specified in the table. For Rust, the run must reach the authorized entry point and return a verifier error. The Rust CLI currently uses exit 5 and `NOT CHECKED` for those errors. A missing file, unsupported profile, panic, or unexpected acceptance fails the differential.
 
 The harness checks the upstream mutation helper and tables against the pinned Git objects, and it checks fixture SHA-256 hashes before reading test authorization. The expected Rust configuration and leaf digests come from the genuine pinned fixture and stay fixed across mutations. Both binaries receive the same inputs, including the same changed commitment ID for the ID test.
 
-This check covers the two currently supported public small-model profiles. It exercises the ten default single-input mutations per profile. The upstream 79-row extended table and public full-size verification remain open.
+The default invocation covers the two small-model profiles. Use `--full-size` for the full-size exact and clipped-gap profiles. Both full-size requests authenticate a next token, so their ten mutations use the pinned table with the next-token case. The 79-row extended upstream table embeds exact offsets and byte preconditions for the small exact fixture. Applying its scenarios to full-size proofs requires a new position-derived corpus.
+
+On both full-size profiles, Rust and pinned C++ agreed on all ten rejections.
+
+| Mutation | Pinned C++ outcome | Rust rejection boundary |
+| --- | --- | --- |
+| Bit changed in proof | `proof-refused` | Inference Merkle root |
+| Last proof byte removed | `proof-refused` | Final LIN opening length |
+| Byte appended to proof | `proof-refused` | Inference EOF |
+| Bit changed in KEY | `key-refused` | KEY shared-chain Merkle root |
+| Bit changed in LINK leaf | `entry-refused` | LINK Merkle root |
+| Prompt token changed | `proof-refused` | Request transcript work |
+| Checked reply token changed | `proof-refused` | Request transcript work |
+| Next token changed | `reply-differs` | Authenticated reply binding |
+| Fixed-point scale changed | `model-statement` | Authorized configuration digest |
+| Commitment ID changed | `model-statement` | Published model identity |
 
 ## Reproduce
 
@@ -18,3 +33,9 @@ python3 scripts/authorized_rejection_differential.py \
   --rust target/release/flashprove \
   --fixture-helper target/release/examples/mig01_fixture --jobs 4
 ```
+
+Repeat with `--full-size` and use `--jobs 1` or `--jobs 2` on a
+memory-constrained host. Use `--profile full-size-clipped-gap` or
+`--profile full-size` to run one full-size profile. The
+`--rejections-only` option skips the positive control when the public
+verdict is captured by a coefficient comparison run.
