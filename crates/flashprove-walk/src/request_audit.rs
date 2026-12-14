@@ -3022,10 +3022,48 @@ fn run_audit_core(
                 loc.seed_round, loc.loc_round, loc.draws.len(),
                 loc.symbols.iter().map(Vec::len).sum::<usize>(),
             );
-            return Err("HEAD: full-size terminal IOPP admission replay pending".into());
-        }
-
-        if compare.contains_key("--reply") {
+            let initial = loc.admit_final_iopp(&proof, first)?;
+            let stages = initial.request.last.len();
+            if stages < 2 {
+                return Err("IOPP: missing terminal stage".into());
+            }
+            let initial = initial.batch_iopp(&proof, first)?;
+            let mut folded = initial.reduce_iopp_fold(&proof, first)?;
+            for expected in 1..stages - 1 {
+                let switched = folded.switch_iopp(&proof, first)?;
+                if switched.stage_index != expected {
+                    return Err("IOPP: recursive stage order".into());
+                }
+                folded = switched.reduce_iopp_fold(&proof, first)?;
+            }
+            let base = folded.switch_iopp(&proof, first)?;
+            let batt_round = base.next_round + 2;
+            let (mut terminal_session, mut terminal_book) = base.verify_iopp_base(&proof, first)?;
+            println!("FULL_SIZE_TERMINAL_IOPP_HANDOFF stages={stages} next_round={batt_round}");
+            let batt = crate::model_weight_pending::reduce_batt(
+                &proof, first, &mut terminal_session, index_masks,
+                &lin_pending_rows_live, &lin_pending_masks, batt_round,
+            )?;
+            println!("FULL_SIZE_BATT_HANDOFF claims={} next_round={}", lin_pending_rows_live.len(), batt.next_round);
+            let lin_first = crate::model_weight_pending::admit_lin_first(
+                &proof, first, &fp, &mut terminal_session, &mut terminal_book, batt,
+            )?;
+            let lin_shared = crate::shared_chain::verify_shared_context(&proof, &w, &sp, &ss)?;
+            let shared_chain = w.chains.iter().find(|c| c.label == 0x46524d03)
+                .ok_or("LIN: missing shared chain")?;
+            let second_chain = w.chains.iter().find(|c| c.label == 0x46524d04)
+                .ok_or("LIN: missing second chain")?;
+            let lin_second = crate::model_weight_pending::admit_lin_second(
+                &mut terminal_session, &mut terminal_book, &lin_first, &lin_shared,
+                first, shared_chain, second_chain,
+            )?;
+            crate::model_weight_pending::verify_lin_final_iopp(
+                &proof, &mut terminal_session, &mut terminal_book, &lin_first, &lin_second,
+                first, second_chain,
+            )?;
+            terminal_session.require_all_tested()?;
+            println!("LIN_REQUEST_RELATIONS_DISCHARGED=PASS");
+        } else if compare.contains_key("--reply") {
             let client_reply = reply_bytes.clone().ok_or_else(|| "missing reply bytes".to_string())?;
 
             let before = a1_fold.single.target;

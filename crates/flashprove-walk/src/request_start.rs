@@ -9636,9 +9636,9 @@ impl HeadLocSymbols {
             ..
         } = folded;
 
-        if seed_round != 7994
-            || loc_round != 7995
-            || draws.len() != 218
+        let reference = request.request.links.len() == 5;
+        if (reference && (seed_round != 7994 || loc_round != 7995 || draws.len() != 218))
+            || loc_round != seed_round + 1 || draws.is_empty()
             || symbols.len() != draws.len()
             || symbols.iter().any(|y| y.len() != 3)
             || !single.kept.is_empty()
@@ -9729,7 +9729,7 @@ impl HeadLocSymbols {
             ));
         }
 
-        if parts.length != 17038 || rest.len() != 131071 {
+        if reference && (parts.length != 17038 || rest.len() != 131071) {
             return Err(format!(
                 "IOPP LOC: reference rest geometry: length={} capacity={}",
                 parts.length,
@@ -9774,7 +9774,7 @@ impl HeadLocSymbols {
         let tree_count = book.trees() - first_tree;
 
         if ids.len() != 2
-            || first_tree != 16
+            || (reference && first_tree != 16)
             || tree_count != 1
         {
             return Err(
@@ -9877,7 +9877,7 @@ impl HeadLocSymbols {
         let carrying = ids[0];
         let fresh_mask = ids[1];
 
-        if carrying != 35 || fresh_mask != 36 {
+        if reference && (carrying != 35 || fresh_mask != 36) {
             return Err(
                 "IOPP LOC: unexpected oracle ids".into()
             );
@@ -9907,7 +9907,7 @@ impl HeadLocSymbols {
             mask_code,
         )?;
 
-        if group != 5 {
+        if group as usize != request.request.links.len() {
             return Err(
                 "IOPP LOC: destination group".into()
             );
@@ -9956,7 +9956,7 @@ impl HeadLocSymbols {
             .checked_group(group)?;
 
         if gr.members != [carrying]
-            || gr.rows.len() != 655
+            || gr.rows.len() != 1 + generator_count
             || gr.in_run
         {
             return Err(
@@ -10091,11 +10091,10 @@ impl IoppStart {
 
         // Only the initial IOPP BAT is a separate
         // transcript round. Later BATs belong to CS.
+        let reference = self.request.request.links.len() == 5;
         if self.stage_index != 0
-            || self.next_round != 7996
-            || self.group != 5
-            || self.carrying != 35
-            || self.fresh_mask != 36
+            || self.group as usize != self.request.request.links.len()
+            || (reference && (self.next_round != 7996 || self.carrying != 35 || self.fresh_mask != 36))
         {
             return Err(
                 "IOPP BAT: invalid initial state".into()
@@ -10134,7 +10133,7 @@ impl IoppStart {
             );
         }
 
-        if input.rows.len() != 656
+        if input.rows.len() < 3 || (reference && input.rows.len() != 656)
             || input.rows[0].kind != RowKind::Plain
             || input.rows[1].kind != RowKind::Sample
             || input.rows[2..].iter()
