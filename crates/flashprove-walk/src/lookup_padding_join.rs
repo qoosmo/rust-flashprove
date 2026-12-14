@@ -110,7 +110,11 @@ pub fn run(
 
             if let Some(group) = trace_group {
                 let index = segments.len();
-                println!("{group}_JOIN_RUST_SEG {index} {q} {} {}", seg.name, u8::from(seg.moe));
+                println!(
+                    "{group}_JOIN_RUST_SEG {index} {q} {} {}",
+                    seg.name,
+                    u8::from(seg.moe)
+                );
                 for (i, (&column, weight)) in seg.positions.iter().zip(&weights).enumerate() {
                     let [a, b, c] = weight.0.map(|limb| limb.value());
                     println!("{group}_JOIN_RUST_COL {index} {i} {column} {a} {b} {c}");

@@ -1,89 +1,48 @@
-use flashprove_iop::{
-    code::Codes,
-    req_bound::BoundRequest,
-    req_layout::ReqLayout,
-};
+use flashprove_iop::{code::Codes, req_bound::BoundRequest, req_layout::ReqLayout};
 
-use flashprove_transcript::first_query::{
-    parse_parameters,
-};
+use flashprove_transcript::first_query::parse_parameters;
 
 use flashprove_walk::{
-    native_req_plan::{
-        plan_transition,
-        later_send,
-        LocBudget,
-    },
     native_parameters::encode_parameters,
+    native_req_plan::{later_send, plan_transition, LocBudget},
 };
 
-use std::{env,fs};
+use std::{env, fs};
 
-fn run() -> Result<(),String> {
+fn run() -> Result<(), String> {
+    let args: Vec<String> = env::args().skip(1).collect();
 
-    let args:Vec<String> =
-        env::args().skip(1).collect();
-
-    if args.len()!=2 {
-
-        return Err(
-            "usage: req_transition_check FIRST_PARAMETERS OUTPUT"
-                .into()
-        );
-
+    if args.len() != 2 {
+        return Err("usage: req_transition_check FIRST_PARAMETERS OUTPUT".into());
     }
 
-    let raw=fs::read(&args[0])
-        .map_err(|e|e.to_string())?;
+    let raw = fs::read(&args[0]).map_err(|e| e.to_string())?;
 
-    let reference=parse_parameters(&raw)
-        .map_err(|e|e.to_string())?;
+    let reference = parse_parameters(&raw).map_err(|e| e.to_string())?;
 
-    let item=|name:&str|
-        ->Result<&[u8],String>
-    {
+    let item = |name: &str| -> Result<&[u8], String> {
+        let found: Vec<_> = reference.items.iter().filter(|i| i.name == name).collect();
 
-        let found:Vec<_>=reference.items
-            .iter()
-            .filter(|i|i.name==name)
-            .collect();
-
-        if found.len()!=1 {
-
-            return Err(format!(
-                "invalid item {name}"
-            ));
-
+        if found.len() != 1 {
+            return Err(format!("invalid item {name}"));
         }
 
         Ok(&found[0].value)
-
     };
 
-    let codes=Codes::parse(
-        item("codes")?
-    ).map_err(|e|e.to_string())?;
+    let codes = Codes::parse(item("codes")?).map_err(|e| e.to_string())?;
 
-    let request=BoundRequest::parse(
-        item("request's shape")?
-    ).map_err(|e|e.to_string())?;
+    let request = BoundRequest::parse(item("request's shape")?).map_err(|e| e.to_string())?;
 
-    request.validate_codes(&codes)
-        .map_err(|e|e.to_string())?;
+    request.validate_codes(&codes).map_err(|e| e.to_string())?;
 
-    let layout=ReqLayout::parse(
-        item("layout")?
-    )?;
+    let layout = ReqLayout::parse(item("layout")?)?;
 
-    layout.validate(
-        &request.request,
-        &codes,
-    )?;
+    layout.validate(&request.request, &codes)?;
 
-    let groups=request.groups()
-        .map_err(|e|e.to_string())?;
+    let groups = request.groups().map_err(|e| e.to_string())?;
 
-    let n=request.request.links.len();
+    let n = request.request.links.len();
 
     // Reference positions are used exclusively
     // to locate the differential windows.
@@ -91,103 +50,70 @@ fn run() -> Result<(),String> {
     // LOC positions/work are explicit numerical
     // inputs, not independently generated here.
 
-    let locations:Vec<usize> =
-        reference.rounds.iter()
-            .enumerate()
-            .filter_map(|(i,r)| {
+    let locations: Vec<usize> = reference
+        .rounds
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| if r.name == "LOC" { Some(i) } else { None })
+        .collect();
 
-                if r.name=="LOC" {
-                    Some(i)
-                } else {
-                    None
-                }
-
-            })
-            .collect();
-
-    if locations.len()<n {
-
-        return Err(
-            "missing REQ transition LOC inventory"
-                .into()
-        );
-
+    if locations.len() < n {
+        return Err("missing REQ transition LOC inventory".into());
     }
 
-    let mut hybrid=reference.clone();
+    let mut hybrid = reference.clone();
 
-    let mut transition_records=0_usize;
+    let mut transition_records = 0_usize;
 
-    let mut covered=
-        vec![false;reference.rounds.len()];
+    let mut covered = vec![false; reference.rounds.len()];
 
-    let mut boundaries=Vec::new();
+    let mut boundaries = Vec::new();
 
     for l in 1..=n {
+        let at = locations[l - 1];
 
-        let at=locations[l-1];
+        let loc = &reference.rounds[at];
 
-        let loc=&reference.rounds[at];
+        let budget = LocBudget {
+            positions: loc.positions,
 
-        let budget=LocBudget {
-
-            positions:loc.positions,
-
-            work:loc.work,
-
+            work: loc.work,
         };
 
-        let plan=plan_transition(
-            &codes,
-            &request,
-            l,
-            budget,
-        )?;
+        let plan = plan_transition(&codes, &request, l, budget)?;
 
-        let start=(at+1)
+        let start = (at + 1)
             .checked_sub(plan.rounds.len())
-            .ok_or(
-                "invalid transition boundary"
-            )?;
+            .ok_or("invalid transition boundary")?;
 
-        for (j,actual) in plan.rounds
-            .iter().enumerate()
-        {
+        for (j, actual) in plan.rounds.iter().enumerate() {
+            let index = start + j;
 
-            let index=start+j;
-
-            let expected=
-                &reference.rounds[index];
+            let expected = &reference.rounds[index];
 
             if covered[index] {
-
-                return Err(
-                    "overlapping transition records"
-                        .into()
-                );
-
+                return Err("overlapping transition records".into());
             }
 
             println!(
                 "TRANSITION_ROUND group={} round={} native={:?}",
-                l,index+1,actual,
+                l,
+                index + 1,
+                actual,
             );
 
-            if actual!=expected {
-
+            if actual != expected {
                 return Err(format!(
                     "transition group {l} round {} mismatch: native={actual:?} reference={expected:?}",
                     index+1,
                 ));
-
             }
 
-            hybrid.rounds[index]=actual.clone();
+            hybrid.rounds[index] = actual.clone();
 
-            covered[index]=true;
+            covered[index] = true;
 
-            transition_records+=1;
-
+            transition_records += 1;
         }
 
         println!(
@@ -205,19 +131,11 @@ fn run() -> Result<(),String> {
             plan.current_samples,
         );
 
-        if l==1 && plan.carried!=1529 {
-
-            return Err(
-                "first carried relation differential mismatch"
-                    .into()
-            );
-
+        if l == 1 && plan.carried != 1529 {
+            return Err("first carried relation differential mismatch".into());
         }
 
-        for (i,t) in plan.commitment.trees
-            .iter().enumerate()
-        {
-
+        for (i, t) in plan.commitment.trees.iter().enumerate() {
             println!(
                 "TRANSITION_TREE group={} local_tree={} log_n={} log_n_zk={} main_width={} mask_width={}",
                 l,
@@ -227,20 +145,14 @@ fn run() -> Result<(),String> {
                 t.main_width,
                 t.mask_width,
             );
-
         }
 
-        boundaries.push((start,at));
-
+        boundaries.push((start, at));
     }
 
-    println!(
-        "REQ_TRANSITION_ROUNDS_GENERATED={transition_records}"
-    );
+    println!("REQ_TRANSITION_ROUNDS_GENERATED={transition_records}");
 
-    println!(
-        "REQ_TRANSITION_DIFFERENTIAL={n}/{n}"
-    );
+    println!("REQ_TRANSITION_DIFFERENTIAL={n}/{n}");
 
     // Independently regenerate later SEND
     // rounds inside each segment.
@@ -250,102 +162,59 @@ fn run() -> Result<(),String> {
     // commitment names. The round records
     // themselves come from later_send().
 
-    let mut later=0_usize;
+    let mut later = 0_usize;
 
-    for (l,link) in request.request.links
-        .iter().enumerate()
-    {
+    for (l, link) in request.request.links.iter().enumerate() {
+        let start = if l == 0 { 2 } else { boundaries[l - 1].1 + 1 };
 
-        let start=if l==0 {
+        let end = boundaries[l].0;
 
-            2
-
-        } else {
-
-            boundaries[l-1].1+1
-
-        };
-
-        let end=boundaries[l].0;
-
-        if start>end {
-
-            return Err(
-                "invalid segment interval".into()
-            );
-
+        if start > end {
+            return Err("invalid segment interval".into());
         }
 
-        let candidates:Vec<usize>=
-            (start..end)
-                .filter(|&i| {
+        let candidates: Vec<usize> = (start..end)
+            .filter(|&i| reference.rounds[i].name == "SEND seed")
+            .collect();
 
-                    reference.rounds[i].name
-                        =="SEND seed"
-
-                })
-                .collect();
-
-        let moments=link.messages.iter()
-            .map(|m|m.moment)
+        let moments = link
+            .messages
+            .iter()
+            .map(|m| m.moment)
             .max()
             .ok_or("empty link")?;
 
-        if candidates.len()!=moments as usize {
-
+        if candidates.len() != moments as usize {
             return Err(format!(
                 "link {l}: expected {moments} later commitments, found {}",
                 candidates.len(),
             ));
-
         }
 
-        for (j,&at) in candidates.iter()
-            .enumerate()
-        {
+        for (j, &at) in candidates.iter().enumerate() {
+            let moment = (j + 1) as u32;
 
-            let moment=(j+1) as u32;
+            let plan = later_send(&codes, &request, l, moment)?;
 
-            let plan=later_send(
-                &codes,
-                &request,
-                l,
-                moment,
-            )?;
+            for (k, actual) in plan.rounds.iter().enumerate() {
+                let index = at + k;
 
-            for (k,actual) in plan.rounds
-                .iter().enumerate()
-            {
-
-                let index=at+k;
-
-                if index>=end
-                    ||covered[index]
-                {
-
-                    return Err(
-                        "later SEND overlaps another window"
-                            .into()
-                    );
-
+                if index >= end || covered[index] {
+                    return Err("later SEND overlaps another window".into());
                 }
 
-                let expected=
-                    &reference.rounds[index];
+                let expected = &reference.rounds[index];
 
-                if actual!=expected {
-
+                if actual != expected {
                     return Err(format!(
                         "link {l} moment {moment} round {} mismatch: native={actual:?} reference={expected:?}",
                         index+1,
                     ));
-
                 }
 
-                hybrid.rounds[index]=actual.clone();
+                hybrid.rounds[index] = actual.clone();
 
-                covered[index]=true;
-
+                covered[index] = true;
             }
 
             println!(
@@ -356,60 +225,49 @@ fn run() -> Result<(),String> {
                 at+2,
             );
 
-            later+=1;
-
+            later += 1;
         }
 
         println!(
             "REQ_SEGMENT_BOUNDARY link={} subproof_start={} transition_start={} k={} h={}",
             l,
-            start+1,
-            end+1,
+            start + 1,
+            end + 1,
             groups[l].k,
             groups[l].h,
         );
-
     }
 
-    println!(
-        "REQ_LATER_SEND_DIFFERENTIAL={later}/{later}"
-    );
+    println!("REQ_LATER_SEND_DIFFERENTIAL={later}/{later}");
 
-    println!(
-        "REQ_LATER_ROUNDS_GENERATED={}",
-        later*2,
-    );
+    println!("REQ_LATER_ROUNDS_GENERATED={}", later * 2,);
 
     if plan_transition(
         &codes,
         &request,
         0,
         LocBudget {
-            positions:218,
-            work:20,
+            positions: 218,
+            work: 20,
         },
-    ).is_ok() {
-
-        return Err(
-            "invalid initial transition accepted".into()
-        );
-
+    )
+    .is_ok()
+    {
+        return Err("invalid initial transition accepted".into());
     }
 
     if plan_transition(
         &codes,
         &request,
-        n+1,
+        n + 1,
         LocBudget {
-            positions:218,
-            work:20,
+            positions: 218,
+            work: 20,
         },
-    ).is_ok() {
-
-        return Err(
-            "nonexistent transition accepted".into()
-        );
-
+    )
+    .is_ok()
+    {
+        return Err("nonexistent transition accepted".into());
     }
 
     if plan_transition(
@@ -417,73 +275,47 @@ fn run() -> Result<(),String> {
         &request,
         1,
         LocBudget {
-            positions:0,
-            work:20,
+            positions: 0,
+            work: 20,
         },
-    ).is_ok() {
-
-        return Err(
-            "zero LOC budget accepted".into()
-        );
-
+    )
+    .is_ok()
+    {
+        return Err("zero LOC budget accepted".into());
     }
 
-    println!(
-        "TRANSITION_NEGATIVE_CONTROLS=3/3"
-    );
+    println!("TRANSITION_NEGATIVE_CONTROLS=3/3");
 
-    let output=encode_parameters(&hybrid)?;
+    let output = encode_parameters(&hybrid)?;
 
-    if output!=raw {
-
-        return Err(
-            "transition hybrid byte mismatch".into()
-        );
-
+    if output != raw {
+        return Err("transition hybrid byte mismatch".into());
     }
 
-    fs::write(&args[1],&output)
-        .map_err(|e|e.to_string())?;
+    fs::write(&args[1], &output).map_err(|e| e.to_string())?;
 
-    println!(
-        "REQ_TRANSITION_HYBRID_BYTE_EQUALITY=PASS"
-    );
+    println!("REQ_TRANSITION_HYBRID_BYTE_EQUALITY=PASS");
 
     println!(
         "NEW_NATIVE_ROUND_RECORDS={}",
-        covered.iter().filter(|v|**v).count(),
+        covered.iter().filter(|v| **v).count(),
     );
 
-    println!(
-        "TRANSITION_SEND_GEOMETRY=NATIVE"
-    );
+    println!("TRANSITION_SEND_GEOMETRY=NATIVE");
 
-    println!(
-        "LOC_QUERY_BUDGET=EXPLICIT_REFERENCE_INPUT"
-    );
+    println!("LOC_QUERY_BUDGET=EXPLICIT_REFERENCE_INPUT");
 
-    println!(
-        "TRANSCRIPT_PLACEMENT=DIFFERENTIAL_BOUNDARIES"
-    );
+    println!("TRANSCRIPT_PLACEMENT=DIFFERENTIAL_BOUNDARIES");
 
-    println!(
-        "PRODUCTION_SECURITY_AUTHORIZATION=NOT_ESTABLISHED"
-    );
+    println!("PRODUCTION_SECURITY_AUTHORIZATION=NOT_ESTABLISHED");
 
     Ok(())
-
 }
 
 fn main() {
-
-    if let Err(e)=run() {
-
-        eprintln!(
-            "REQ_TRANSITION_REJECT: {e}"
-        );
+    if let Err(e) = run() {
+        eprintln!("REQ_TRANSITION_REJECT: {e}");
 
         std::process::exit(1);
-
     }
-
 }

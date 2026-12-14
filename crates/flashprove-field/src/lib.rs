@@ -170,7 +170,11 @@ impl core::ops::Mul for Ext3 {
 impl core::ops::Sub for Ext3 {
     type Output = Self;
     fn sub(self, rhs: Self) -> Self {
-        Self([self.0[0] - rhs.0[0], self.0[1] - rhs.0[1], self.0[2] - rhs.0[2]])
+        Self([
+            self.0[0] - rhs.0[0],
+            self.0[1] - rhs.0[1],
+            self.0[2] - rhs.0[2],
+        ])
     }
 }
 impl core::ops::AddAssign for Ext3 {

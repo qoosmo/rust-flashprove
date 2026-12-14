@@ -427,7 +427,12 @@ pub fn reduce_planes(
     let counts = count_weights(log_rows)?;
 
     for weights in [&rows0, &rows1, &cols0, &cols1] {
-        if weights.iter().copied().fold(E::ZERO, |sum, weight| sum + weight) != E::ONE {
+        if weights
+            .iter()
+            .copied()
+            .fold(E::ZERO, |sum, weight| sum + weight)
+            != E::ONE
+        {
             return Err("PLANES: invalid equality weights".into());
         }
     }
@@ -518,7 +523,10 @@ pub fn reduce_planes(
         }
     }
 
-    println!("LKP_U3_CLAIMS_OK equations=3 array_terms={suffix} mask_slots={}", state.next_slot);
+    println!(
+        "LKP_U3_CLAIMS_OK equations=3 array_terms={suffix} mask_slots={}",
+        state.next_slot
+    );
 
     println!("LKP_U3_SCOPE=LOGICAL_RELATIONS_RECONSTRUCTED_PHYSICAL_BINDING_PENDING");
 
@@ -564,7 +572,10 @@ pub(crate) fn trace_feed_forward_forest(
         &products.table.rho,
         &planes.leaves.pending_leaf.point,
         &planes.leaves.bit_point,
-    ].into_iter().enumerate() {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         for (index, &value) in point.iter().enumerate() {
             emit("point", row, index as u64, value);
         }
@@ -572,8 +583,13 @@ pub(crate) fn trace_feed_forward_forest(
     for (row, form) in state.equations.iter().enumerate() {
         affine(row, form);
     }
-    for (offset, form) in [&planes.claims.leaves, &planes.claims.bits, &planes.claims.count]
-        .into_iter().enumerate()
+    for (offset, form) in [
+        &planes.claims.leaves,
+        &planes.claims.bits,
+        &planes.claims.count,
+    ]
+    .into_iter()
+    .enumerate()
     {
         let row = state.equations.len() + offset;
         affine(row, &form.hidden);
@@ -591,10 +607,13 @@ pub fn run(
     kl: &[u8],
     request: &[u8],
     statement: &[u8],
-) -> Result<(
-    flashprove_iop::req_equation::ReqEquation,
-    crate::model_weight_pending::PendingWeight,
-), String> {
+) -> Result<
+    (
+        flashprove_iop::req_equation::ReqEquation,
+        crate::model_weight_pending::PendingWeight,
+    ),
+    String,
+> {
     if state.next_slot != 187
         || state.at != 97
         || state.equations.len() != 31
@@ -606,8 +625,7 @@ pub fn run(
     let (forest, placed) = crate::lookup_public::reconstruct_placed(policy)?;
     let model_plan = flashprove_iop::model_plan::ModelPlan::reference(policy, 0)?;
 
-    let ProductReduction { key, table } =
-        reduce_products(proof, chain, &mut state, &forest)?;
+    let ProductReduction { key, table } = reduce_products(proof, chain, &mut state, &forest)?;
 
     let theta = draw_point(chain, 2, "LKP shift", 1)?[0];
 
@@ -707,7 +725,15 @@ pub fn run(
 
     println!("MODEL_JOIN_SCOPE=ALL_LINES_RECONSTRUCTED_TOKEN_AND_STACK_PENDING");
 
-    let tokens = crate::model_token::run(proof, chain, &mut state, &key.rho, forest.dt as usize, policy, 0)?;
+    let tokens = crate::model_token::run(
+        proof,
+        chain,
+        &mut state,
+        &key.rho,
+        forest.dt as usize,
+        policy,
+        0,
+    )?;
 
     // JF also subtracts the starting claim
     // of TSC(zt).
@@ -725,7 +751,15 @@ pub fn run(
 
     println!("MODEL_TOKEN_SCOPE=PSC_RECONSTRUCTION_NORM_BINDINGS_AND_STACK_PENDING");
 
-    let mut stack = crate::model_stack::run_policy(proof, chain, &mut state, &partial_join, &tokens.kt,policy,0)?;
+    let mut stack = crate::model_stack::run_policy(
+        proof,
+        chain,
+        &mut state,
+        &partial_join,
+        &tokens.kt,
+        policy,
+        0,
+    )?;
 
     println!(
         "MODEL_STACK_STATE_READY weight_claims={} virtual_values={} array_terms={}",
@@ -734,7 +768,8 @@ pub fn run(
         stack.pending.entries.len()
     );
 
-    let scales = flashprove_iop::model_access::LayerScales::parse_for_layers(kl,stack.geometry.layers)?;
+    let scales =
+        flashprove_iop::model_access::LayerScales::parse_for_layers(kl, stack.geometry.layers)?;
 
     let panels = crate::model_panels::run(&placed, &join, &scales, &tokens, &mut stack)?;
 
@@ -858,10 +893,15 @@ pub fn run(
         weight_factors.gamma.len()
     );
 
-    let embedding_unit = weight_factors.layout.unit(12, stack.geometry.layers as u32)?;
+    let embedding_unit = weight_factors
+        .layout
+        .unit(12, stack.geometry.layers as u32)?;
     let vocabulary = weight_factors.layout.units[embedding_unit].groups[0].r;
     let request_tokens = crate::model_embedding::RequestTokens::decode_for_context(
-        request, vocabulary, tokens.tt.point.len() as u32)?;
+        request,
+        vocabulary,
+        tokens.tt.point.len() as u32,
+    )?;
 
     request_tokens.bind_statement(request, statement, vocabulary)?;
 
@@ -892,9 +932,15 @@ pub fn run(
         1_u64 << lin_pending.psi().len()
     );
 
-    let smallness =
-        crate::model_smallness::run(proof, chain, &mut state, &model_plan, policy,
-            usize::try_from(model_plan.table("b-bits-0")?.len).map_err(|_| "SMALLNESS: plane width overflow")?)?;
+    let smallness = crate::model_smallness::run(
+        proof,
+        chain,
+        &mut state,
+        &model_plan,
+        policy,
+        usize::try_from(model_plan.table("b-bits-0")?.len)
+            .map_err(|_| "SMALLNESS: plane width overflow")?,
+    )?;
 
     println!(
         "MODEL_SMALLNESS_NATIVE_READY matrices={} trits={} next_round={} first_slot={}",
@@ -936,7 +982,9 @@ pub fn run(
         &smallness,
         &smallness_claims,
         crate::model_smallness_reads::Points {
-            tree_key: key.rho.get(..forest.dt as usize)
+            tree_key: key
+                .rho
+                .get(..forest.dt as usize)
                 .ok_or("MODEL_READS: forest point shape")?,
             tokens: &tokens,
             gated: &gated,
@@ -989,7 +1037,9 @@ pub fn run(
     let physical_masks = state.slots.materialize(&segment_batch.row.hidden)?;
 
     let u3_size = usize::try_from(model_plan.total).map_err(|_| "MODEL PHYSICAL: U3 size")?;
-    let u3_capacity = u3_size.checked_next_power_of_two().ok_or("MODEL PHYSICAL: U3 capacity")?;
+    let u3_capacity = u3_size
+        .checked_next_power_of_two()
+        .ok_or("MODEL PHYSICAL: U3 capacity")?;
     let mut physical = crate::model_physical_req::partial_equation(
         &segment_batch.row,
         &physical_masks,
@@ -1051,7 +1101,10 @@ pub fn run(
         return Err("MODEL PHYSICAL: smallness ZZ term count".into());
     }
 
-    println!("MODEL_PHYSICAL_ZZ_SMALLNESS_OK ties=9 reads={} terms=2",functional_reads.rows.len());
+    println!(
+        "MODEL_PHYSICAL_ZZ_SMALLNESS_OK ties=9 reads={} terms=2",
+        functional_reads.rows.len()
+    );
 
     crate::model_physical_req::append_symbol_ties_plan(
         &mut physical,
@@ -1065,7 +1118,15 @@ pub fn run(
         return Err("MODEL PHYSICAL: symbol term count".into());
     }
 
-    println!("MODEL_PHYSICAL_SYMBOLS_OK pk=7 px=2 packed_rows={}",smallness.plan.matrices.iter().map(|m|m.rows.div_ceil(3)).sum::<usize>());
+    println!(
+        "MODEL_PHYSICAL_SYMBOLS_OK pk=7 px=2 packed_rows={}",
+        smallness
+            .plan
+            .matrices
+            .iter()
+            .map(|m| m.rows.div_ceil(3))
+            .sum::<usize>()
+    );
 
     if u3_size == 167328 {
         crate::model_physical_req::export_physical(&physical)?;
@@ -1095,7 +1156,7 @@ pub fn run(
 
     println!("LKP_FINAL_SCOPE=G0_EQUATION_CONSTRUCTED_ADMISSION_PENDING");
 
-    Ok((physical,lin_pending))
+    Ok((physical, lin_pending))
 }
 
 #[cfg(test)]

@@ -154,10 +154,10 @@ pub fn reconstruct(policy: &[u8], token: u32, vocabulary: u32) -> Result<PublicH
 
     // The first implementation deliberately supports
     // the validated H821 reference policy only.
-    let full = match (get("lt")?,get("d")?,get("V")?) {
-        (6,512,512)=>false,
-        (10,5120,202048)=>true,
-        _=>return Err("H: unsupported model geometry".into()),
+    let full = match (get("lt")?, get("d")?, get("V")?) {
+        (6, 512, 512) => false,
+        (10, 5120, 202048) => true,
+        _ => return Err("H: unsupported model geometry".into()),
     };
     for (key, expected) in [
         ("lt", if full { 10 } else { 6 }),
@@ -183,8 +183,10 @@ pub fn reconstruct(policy: &[u8], token: u32, vocabulary: u32) -> Result<PublicH
         }
     }
 
-    let nmin_h=words.get("nminH").copied().unwrap_or(get("nmin")?);
-    if nmin_h != (if full {27} else {20}) {return Err("H: unsupported nminH override".into());}
+    let nmin_h = words.get("nminH").copied().unwrap_or(get("nmin")?);
+    if nmin_h != (if full { 27 } else { 20 }) {
+        return Err("H: unsupported nminH override".into());
+    }
 
     let lt = get("lt")? as u32;
     let tokens = 1_u64 << lt;
@@ -195,7 +197,10 @@ pub fn reconstruct(policy: &[u8], token: u32, vocabulary: u32) -> Result<PublicH
         return Err("H: invalid client-bound token".into());
     }
 
-    let s2 = 1_u64 << get("la")?.checked_sub(u64::from(lt)).ok_or("H: feature block")?;
+    let s2 = 1_u64
+        << get("la")?
+            .checked_sub(u64::from(lt))
+            .ok_or("H: feature block")?;
 
     let jv = v.div_ceil(s2) * s2;
     let jva = 1_u64 << (64 - (jv - 1).leading_zeros() - 1);
@@ -339,22 +344,21 @@ pub fn reconstruct(policy: &[u8], token: u32, vocabulary: u32) -> Result<PublicH
         );
 
         if !full {
-        for seg in &placed_segments {
-            for (index, position) in seg.positions.iter().enumerate() {
+            for seg in &placed_segments {
+                for (index, position) in seg.positions.iter().enumerate() {
+                    println!(
+                        "H_PUBLIC_SEGMENT call={} name={} index={} position={}",
+                        name, seg.name, index, position,
+                    );
+                }
+            }
+
+            for (index, value) in values.iter().enumerate() {
                 println!(
-                    "H_PUBLIC_SEGMENT call={} name={} index={} position={}",
-                    name, seg.name, index, position,
+                    "H_PUBLIC_TABLE call={} index={} value={}",
+                    name, index, value,
                 );
             }
-        }
-
-        for (index, value) in values.iter().enumerate() {
-            println!(
-                "H_PUBLIC_TABLE call={} index={} value={}",
-                name, index, value,
-            );
-        }
-
         }
 
         calls.push(PlacedCall {
@@ -403,15 +407,18 @@ pub fn reconstruct(policy: &[u8], token: u32, vocabulary: u32) -> Result<PublicH
 
     forest.validate_padding()?;
 
-    if u64::from(forest.dt)<get("la")? {return Err("H: forest depth".into());}
+    if u64::from(forest.dt) < get("la")? {
+        return Err("H: forest depth".into());
+    }
     let kb = forest.plane_columns(get("lmbH")? as u32)?;
 
-    if !full && (forest.dt != 20
-        || forest.nt != 6
-        || forest.rk != 3
-        || forest.key_variables() != 23
-        || forest.table_variables() != 19
-        || kb != 1536)
+    if !full
+        && (forest.dt != 20
+            || forest.nt != 6
+            || forest.rk != 3
+            || forest.key_variables() != 23
+            || forest.table_variables() != 19
+            || kb != 1536)
     {
         return Err("H: unexpected forest geometry".into());
     }
@@ -508,7 +515,12 @@ pub fn reduce(
     println!("H_LOOKUP_PADDING={padding:?}");
 
     let roots = crate::lookup_tie::reconstruct_root_ties(
-        proof, chain, at + 2, capacity, root_count as usize, padding,
+        proof,
+        chain,
+        at + 2,
+        capacity,
+        root_count as usize,
+        padding,
     )?;
     let mut state = LookupState {
         slots: roots.slots,
@@ -520,7 +532,9 @@ pub fn reduce(
     };
     println!(
         "H_ROOT_TIES roots={root_count} equations={} slots={} next_round={}",
-        state.equations.len(), state.next_slot, state.at + 1,
+        state.equations.len(),
+        state.next_slot,
+        state.at + 1,
     );
 
     let products = reduce_products(proof, chain, &mut state, &public.forest)?;
@@ -528,8 +542,14 @@ pub fn reduce(
         let forest = &public.forest;
         println!(
             "HEAD_FOREST_GEOMETRY {} {} {} {} {} {} {} {}",
-            state.at + 1, public.calls.len(), forest.dt, forest.rk, forest.nt,
-            d, state.next_slot, state.equations.len(),
+            state.at + 1,
+            public.calls.len(),
+            forest.dt,
+            forest.rk,
+            forest.nt,
+            d,
+            state.next_slot,
+            state.equations.len(),
         );
         let emit = |kind: &str, row, index, value: E| {
             let [a, b, c] = value.0.map(Fp::value);
@@ -538,7 +558,10 @@ pub fn reduce(
         emit("theta", 0, 0, theta);
         emit("alpha", 0, 0, alpha);
         emit("padding", 0, 0, padding);
-        for (row, point) in [&products.key.rho, &products.table.rho].into_iter().enumerate() {
+        for (row, point) in [&products.key.rho, &products.table.rho]
+            .into_iter()
+            .enumerate()
+        {
             for (index, &value) in point.iter().enumerate() {
                 emit("point", row, index, value);
             }
@@ -550,9 +573,8 @@ pub fn reduce(
             }
         }
     }
-    let leaves = crate::lookup_leaves::run_generic(
-        proof, chain, &mut state, &products.table, d as usize,
-    )?;
+    let leaves =
+        crate::lookup_leaves::run_generic(proof, chain, &mut state, &products.table, d as usize)?;
     let key = products.key;
     let table = products.table;
 
@@ -688,7 +710,11 @@ impl HeadLookup {
         self.bind_live_planes(11264, 13)
     }
 
-    pub(crate) fn bind_live_planes(self, total: u64, log_rows: usize) -> Result<HeadPlanes, String> {
+    pub(crate) fn bind_live_planes(
+        self,
+        total: u64,
+        log_rows: usize,
+    ) -> Result<HeadPlanes, String> {
         use flashprove_iop::lookup_planes::{count_weights, real_key_count, PlaneWeights};
         use flashprove_iop::lookup_tables::eq_table;
 
@@ -700,8 +726,11 @@ impl HeadLookup {
         let ck = f.ck as usize;
         let n = self.public.calls.len();
         let column_count = self.public.geometry.kb;
-        if n == 0 || n > 1 << ck || p0.len() != kt + ck + 5
-            || p1.len() != p0.len() || self.public.tables.len() != n
+        if n == 0
+            || n > 1 << ck
+            || p0.len() != kt + ck + 5
+            || p1.len() != p0.len()
+            || self.public.tables.len() != n
             || self.key.rho.len() != f.key_variables() as usize
         {
             return Err("H PLANES: invalid geometry".into());
@@ -832,7 +861,10 @@ impl HeadLookup {
 
         for (q, call) in self.public.calls.iter().enumerate() {
             let iota = f.iota[q] as usize;
-            let prefix = zy.len().checked_sub(iota).ok_or("H POINTS: invalid split")?;
+            let prefix = zy
+                .len()
+                .checked_sub(iota)
+                .ok_or("H POINTS: invalid split")?;
             let outer = eq_index(&zy[..prefix], f.first[q] >> iota);
             let mut z = zy[prefix..].to_vec();
             z.extend_from_slice(zx);
@@ -892,7 +924,10 @@ impl HeadLookup {
             offsets.tb0, offsets.tb1, offsets.tp, total,
         );
 
-        println!("H_PLANE_WEIGHTS rows={} columns={column_count} real_keys={real}", rows0.len());
+        println!(
+            "H_PLANE_WEIGHTS rows={} columns={column_count} real_keys={real}",
+            rows0.len()
+        );
 
         println!("H_PLANE_PARTITION=PASS");
         println!("H_PLANE_CLAIMS_NATIVE=PASS");
@@ -909,7 +944,10 @@ impl HeadLookup {
                     emit("slot", row, u64::from(index), value);
                 }
             };
-            for (row, point) in [&self.key.rho, &self.table.rho, p0, p1].into_iter().enumerate() {
+            for (row, point) in [&self.key.rho, &self.table.rho, p0, p1]
+                .into_iter()
+                .enumerate()
+            {
                 for (index, &value) in point.iter().enumerate() {
                     emit("point", row, index as u64, value);
                 }
@@ -1005,10 +1043,7 @@ fn head_token_psc(
     use flashprove_iop::hidden::{reduce_mask_only, Affine};
     use flashprove_iop::psc::{self, Weight};
 
-    if point.is_empty()
-        || !matches!(shown, 2 | 4)
-        || (shown == 4) != products.is_some()
-    {
+    if point.is_empty() || !matches!(shown, 2 | 4) || (shown == 4) != products.is_some() {
         return Err("H TOKEN: invalid geometry".into());
     }
 
@@ -1093,11 +1128,19 @@ impl HeadPlanes {
         let channel_bits = geometry.channels.next_power_of_two().ilog2() as usize;
         let norm_bits = token_bits + channel_bits;
         let token_point = |segment: &str| -> Result<Vec<E>, String> {
-            let (index, call) = self.lookup.public.calls.iter().enumerate()
+            let (index, call) = self
+                .lookup
+                .public
+                .calls
+                .iter()
+                .enumerate()
                 .find(|(_, call)| call.segments.iter().any(|part| part.name == segment))
                 .ok_or_else(|| format!("H NORM: missing {segment} call"))?;
             let column_bits = call.used.len().ilog2() as usize;
-            let z = self.call_points.get(index).ok_or("H NORM: missing call point")?;
+            let z = self
+                .call_points
+                .get(index)
+                .ok_or("H NORM: missing call point")?;
             if z.len() != token_bits + column_bits {
                 return Err("H NORM: invalid call point width".into());
             }
@@ -1259,20 +1302,35 @@ impl HeadPlanes {
         println!("H_LOGIT_PSC_NATIVE=PASS");
 
         if std::env::var_os("FP_MIG01_HEAD_NORM_TRACE").is_some() {
-            println!("HEAD_NORM_RUST_GEOMETRY {} {}", state.at + 1, state.next_slot);
+            println!(
+                "HEAD_NORM_RUST_GEOMETRY {} {}",
+                state.at + 1,
+                state.next_slot
+            );
             let emit = |kind: &str, row, index, value: E| {
                 let [a, b, c] = value.0.map(Fp::value);
                 println!("HEAD_NORM_RUST {kind} {row} {index} {a} {b} {c}");
             };
             for (row, values) in [
-                &pv, &convolution_weights, &product_weights, &norm.point, &ledger.point,
-                &reciprocal.point, &logits.point,
-            ].into_iter().enumerate() {
+                &pv,
+                &convolution_weights,
+                &product_weights,
+                &norm.point,
+                &ledger.point,
+                &reciprocal.point,
+                &logits.point,
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 for (index, &value) in values.iter().enumerate() {
                     emit("point", row, index, value);
                 }
             }
-            for (row, reduction) in [&norm, &ledger, &reciprocal, &logits].into_iter().enumerate() {
+            for (row, reduction) in [&norm, &ledger, &reciprocal, &logits]
+                .into_iter()
+                .enumerate()
+            {
                 emit("constant", row, 0, reduction.row.constant);
                 for (&index, &value) in &reduction.row.slots {
                     emit("slot", row, index as usize, value);
@@ -1316,7 +1374,9 @@ pub struct HeadSmallness {
 impl HeadSmallness {
     fn unique_table(&self, name: &str) -> Result<&HeadTable, String> {
         let mut matches = self.tables.iter().filter(|table| table.name == name);
-        let table = matches.next().ok_or_else(|| format!("H TABLE: missing {name}"))?;
+        let table = matches
+            .next()
+            .ok_or_else(|| format!("H TABLE: missing {name}"))?;
         if matches.next().is_some() {
             return Err(format!("H TABLE: expected one table for {name}"));
         }
@@ -1325,7 +1385,9 @@ impl HeadSmallness {
     }
 }
 
-pub(crate) fn head_allocation(plan: &flashprove_iop::smallness::Plan) -> Result<Vec<HeadTable>, String> {
+pub(crate) fn head_allocation(
+    plan: &flashprove_iop::smallness::Plan,
+) -> Result<Vec<HeadTable>, String> {
     head_allocation_for(plan, 1, 256, 64, 11264)
 }
 
@@ -1427,31 +1489,51 @@ impl HeadNormalization {
         use flashprove_iop::model_plan::ModelPlan;
         use flashprove_iop::smallness::{Matrix, Plan};
 
-        let model_group = (head_link / 2).checked_sub(1).ok_or("H SMALL: missing border owner")?;
+        let model_group = (head_link / 2)
+            .checked_sub(1)
+            .ok_or("H SMALL: missing border owner")?;
         let model = ModelPlan::reference(policy, model_group)?;
         model.validate_coverage()?;
         let g = &self.planes.lookup.public.geometry;
         let parts = policy_number(policy, "NHf")? as usize;
-        let bits_rows = 1_u64.checked_shl(policy_number(policy, "lmbH")? as u32)
+        let bits_rows = 1_u64
+            .checked_shl(policy_number(policy, "lmbH")? as u32)
             .ok_or("H SMALL: invalid multiplicity height")?;
-        let feature_run = 1_usize.checked_shl(policy_number(policy, "la")? as u32)
+        let feature_run = 1_usize
+            .checked_shl(policy_number(policy, "la")? as u32)
             .ok_or("H SMALL: invalid feature run")?;
         let tau = policy_number(policy, "tau")? as usize;
-        let geometry = (0..parts).map(|part| (format!("hf{part}"), g.m, g.k)).chain([
-            ("hd".into(), g.md, g.kd),
-            ("hr".into(), g.mr, g.kr),
-            ("bH".into(), bits_rows, g.kb),
-            ("xbL".into(), model.border.rows, model.border.columns),
-        ]);
-        let (names, matrices): (Vec<_>, Vec<_>) = geometry.map(|(name, rows, columns)| {
-            (name, Matrix { rows: rows as usize, columns: columns as usize })
-        }).unzip();
+        let geometry = (0..parts)
+            .map(|part| (format!("hf{part}"), g.m, g.k))
+            .chain([
+                ("hd".into(), g.md, g.kd),
+                ("hr".into(), g.mr, g.kr),
+                ("bH".into(), bits_rows, g.kb),
+                ("xbL".into(), model.border.rows, model.border.columns),
+            ]);
+        let (names, matrices): (Vec<_>, Vec<_>) = geometry
+            .map(|(name, rows, columns)| {
+                (
+                    name,
+                    Matrix {
+                        rows: rows as usize,
+                        columns: columns as usize,
+                    },
+                )
+            })
+            .unzip();
         let plan = Plan::new(matrices, tau)?;
         let offsets = &self.planes.offsets;
         let tables = head_allocation_for(
-            &plan, parts, feature_run, g.tokens as usize, offsets.total as usize,
+            &plan,
+            parts,
+            feature_run,
+            g.tokens as usize,
+            offsets.total as usize,
         )?;
-        if tables[tables.len() - 3..].iter().map(|t| t.first as u64)
+        if tables[tables.len() - 3..]
+            .iter()
+            .map(|t| t.first as u64)
             .ne([offsets.tb0, offsets.tb1, offsets.tp])
         {
             return Err("H ALLOC: plane offsets disagree".into());
@@ -1461,8 +1543,11 @@ impl HeadNormalization {
         let (at, slot, equations) = (state.at, state.next_slot, state.equations.len());
         let trit_count = plan.trit_count()?;
         let smallness = crate::model_smallness::receive(proof, chain, state, plan, names)?;
-        if state.at != at + 5 || state.next_slot != slot || smallness.first_slot != slot
-            || state.equations.len() != equations || smallness.trits.len() != trit_count
+        if state.at != at + 5
+            || state.next_slot != slot
+            || smallness.first_slot != slot
+            || state.equations.len() != equations
+            || smallness.trits.len() != trit_count
         {
             return Err("H SMALL: invalid reception accounting".into());
         }
@@ -1470,7 +1555,11 @@ impl HeadNormalization {
             let plan = &smallness.plan;
             println!(
                 "H_SMALLNESS_TRACE_PLAN {} {} {} {} {}",
-                plan.matrices.len(), plan.matrix_rows, plan.matrix_columns, plan.tau, trit_count,
+                plan.matrices.len(),
+                plan.matrix_rows,
+                plan.matrix_columns,
+                plan.tau,
+                trit_count,
             );
             for (i, (name, matrix)) in smallness.names.iter().zip(&plan.matrices).enumerate() {
                 println!(
@@ -1479,11 +1568,18 @@ impl HeadNormalization {
                 );
             }
             for (i, chunk) in smallness.trits.chunks(4096).enumerate() {
-                let digits: String = chunk.iter().map(|&t| char::from(b'0' + (t + 1) as u8)).collect();
+                let digits: String = chunk
+                    .iter()
+                    .map(|&t| char::from(b'0' + (t + 1) as u8))
+                    .collect();
                 println!("H_SMALLNESS_TRACE_TRITS {} {digits}", i * 4096);
             }
         }
-        Ok(HeadSmallness { norm: self, tables, smallness })
+        Ok(HeadSmallness {
+            norm: self,
+            tables,
+            smallness,
+        })
     }
 
     pub fn receive_smallness(
@@ -1686,7 +1782,10 @@ impl HeadSmallness {
             .get(state.at)
             .ok_or("H DIGITS: missing final batch")?;
 
-        if next.name != "BAT-sigma" || next.message_bytes != 0 || next.round != (state.at + 1) as u64 {
+        if next.name != "BAT-sigma"
+            || next.message_bytes != 0
+            || next.round != (state.at + 1) as u64
+        {
             return Err(format!(
                 "H DIGITS: expected final BAT-sigma, got {} {} bytes={}",
                 next.round, next.name, next.message_bytes,
@@ -1778,7 +1877,10 @@ impl HeadDigits {
 
             let row = state.slots.materialize(&binding.affine)?;
             if exact_trace {
-                println!("H_BINDING_ROW {equation} {count} {}", limbs(binding.affine.constant));
+                println!(
+                    "H_BINDING_ROW {equation} {count} {}",
+                    limbs(binding.affine.constant)
+                );
                 for (&slot, &value) in &binding.affine.slots {
                     if value != E::ZERO {
                         println!("H_BINDING_SLOT {equation} {slot} {}", limbs(value));
@@ -1794,7 +1896,10 @@ impl HeadDigits {
 
                 match t.array {
                     "ZZ" => {
-                        if t.rows.len() != plan.tau || t.columns.len() != plan.matrix_rows || end > plan.zz_columns() {
+                        if t.rows.len() != plan.tau
+                            || t.columns.len() != plan.matrix_rows
+                            || end > plan.zz_columns()
+                        {
                             return Err("H BIND: ZZ geometry".into());
                         }
                     }
@@ -1822,7 +1927,10 @@ impl HeadDigits {
                 if exact_trace {
                     println!(
                         "H_BINDING_TERM {equation} {} {} {} {}",
-                        t.array, t.first_column, t.rows.len(), t.columns.len(),
+                        t.array,
+                        t.first_column,
+                        t.rows.len(),
+                        t.columns.len(),
                     );
                     for &value in &t.rows {
                         println!("H_BINDING_R {}", limbs(value));
@@ -1856,7 +1964,10 @@ impl HeadDigits {
             return Err("H BIND: multiplicity count".into());
         }
 
-        println!("H_DIGIT_COUNT real={real} padding={}", 2 * geometry.padding_per_call);
+        println!(
+            "H_DIGIT_COUNT real={real} padding={}",
+            2 * geometry.padding_per_call
+        );
 
         println!("H_DIGIT_BINDINGS_CONSTRUCTED equations=4 terms=5 logical_cells={cells}");
 
@@ -1888,16 +1999,26 @@ impl HeadDigitBindings {
         let norm = &small.norm;
         let planes = &norm.planes;
         let token_bits = planes.lookup.public.geometry.tokens.ilog2() as usize;
-        let table = small.tables.first().ok_or("H FUNCTIONAL: missing feature table")?;
+        let table = small
+            .tables
+            .first()
+            .ok_or("H FUNCTIONAL: missing feature table")?;
         let feature_bits = table.run.ilog2() as usize;
         let token_suffix = |p: &[E]| -> Result<Vec<E>, String> {
-            let first = p.len().checked_sub(token_bits).ok_or("H FUNCTIONAL: token width")?;
+            let first = p
+                .len()
+                .checked_sub(token_bits)
+                .ok_or("H FUNCTIONAL: token width")?;
             Ok(p[first..].to_vec())
         };
         let key = &planes.lookup.key.rho[..planes.lookup.public.forest.dt as usize];
-        let first = key.len().checked_sub(feature_bits).ok_or("H FUNCTIONAL: feature width")?;
+        let first = key
+            .len()
+            .checked_sub(feature_bits)
+            .ok_or("H FUNCTIONAL: feature width")?;
         let zl = &key[first..];
-        if feature_bits <= token_bits || planes.call_points.iter().any(|p| !p.ends_with(zl))
+        if feature_bits <= token_bits
+            || planes.call_points.iter().any(|p| !p.ends_with(zl))
             || norm.ledger.point.len() != token_bits
             || norm.reciprocal.point.len() != token_bits
             || norm.pv.len() != token_bits
@@ -1906,7 +2027,11 @@ impl HeadDigitBindings {
             return Err("H FUNCTIONAL: point geometry".into());
         }
         let zt = token_suffix(zl)?;
-        let first = norm.norm.point.len().checked_sub(feature_bits)
+        let first = norm
+            .norm
+            .point
+            .len()
+            .checked_sub(feature_bits)
             .ok_or("H FUNCTIONAL: normalization width")?;
         let zv = &norm.norm.point[first..];
         let yn = long_point(&zl[..feature_bits - token_bits], &norm.reciprocal.point)?;
@@ -2018,7 +2143,12 @@ impl HeadCoverage {
         Self::parse_for(request, token, vocabulary, 64)
     }
 
-    fn parse_for(request: &[u8], token: u32, vocabulary: u32, positions: usize) -> Result<Self, String> {
+    fn parse_for(
+        request: &[u8],
+        token: u32,
+        vocabulary: u32,
+        positions: usize,
+    ) -> Result<Self, String> {
         if request.len() != 4 * (positions + 2) || vocabulary == 0 || token >= vocabulary {
             return Err("H COVER: statement geometry".into());
         }
@@ -2048,7 +2178,11 @@ impl HeadCoverage {
             on[t] = true;
             cost[t] = t + 1 < positions;
 
-            win[t] = if t + 1 < positions { tokens[t + 1] } else { token };
+            win[t] = if t + 1 < positions {
+                tokens[t + 1]
+            } else {
+                token
+            };
         }
 
         let count = cost.iter().filter(|&&x| x).count();
@@ -2089,12 +2223,19 @@ impl HeadFunctionalWeights {
             planes.lookup.public.geometry.vocabulary as u32,
             positions,
         )?;
-        let logit_call = planes.lookup.public.calls.iter()
+        let logit_call = planes
+            .lookup
+            .public
+            .calls
+            .iter()
             .position(|call| call.segments.iter().any(|part| part.name == "HD0"))
             .ok_or("H COVER: missing HD0 call")?;
         let point = &planes.call_points[logit_call];
         let token_bits = positions.ilog2() as usize;
-        let first = point.len().checked_sub(token_bits).ok_or("H COVER: token width")?;
+        let first = point
+            .len()
+            .checked_sub(token_bits)
+            .ok_or("H COVER: token width")?;
         let mut phi_c = eq_table(&point[first..])?;
         let mut rho_c = vec![E::ZERO; positions];
         for t in 0..positions {
@@ -2111,8 +2252,12 @@ impl HeadFunctionalWeights {
             return Err("H COVER: cost count".into());
         }
 
-        let run = small.tables.iter().find(|table| table.name == "hf@phiZ")
-            .ok_or("H COVER: missing cost feature table")?.run;
+        let run = small
+            .tables
+            .iter()
+            .find(|table| table.name == "hf@phiZ")
+            .ok_or("H COVER: missing cost feature table")?
+            .run;
         if run % positions != 0 {
             return Err("H COVER: feature run".into());
         }
@@ -2186,13 +2331,19 @@ impl HeadFunctionalWeights {
             for t in 0..positions {
                 println!(
                     "H_FUNCTIONAL_TRACE_COST {t} {} {} {} {}",
-                    coverage.tokens[t], u8::from(coverage.on[t]), u8::from(coverage.cost[t]),
+                    coverage.tokens[t],
+                    u8::from(coverage.on[t]),
+                    u8::from(coverage.cost[t]),
                     coverage.win[t],
                 );
             }
             println!("H_FUNCTIONAL_TRACE_ERC {}", limbs(erc));
             let at = state.at - self.bindings.digits.forest.geometry.rounds() - 5;
-            println!("H_FUNCTIONAL_TRACE_HANDOFF {} {}", at + 1, small.smallness.first_slot);
+            println!(
+                "H_FUNCTIONAL_TRACE_HANDOFF {} {}",
+                at + 1,
+                small.smallness.first_slot
+            );
         }
 
         println!(
@@ -2285,7 +2436,10 @@ fn head_nf_block_weights(
         return Err("H END: NF width".into());
     }
 
-    let point = planes.call_points.get(index).ok_or("H END: missing NF point")?;
+    let point = planes
+        .call_points
+        .get(index)
+        .ok_or("H END: missing NF point")?;
     let low_bits = feature_block.ilog2() + geometry.tokens.ilog2();
     let high = point
         .len()
@@ -2296,7 +2450,10 @@ fn head_nf_block_weights(
 
     for block in segment.positions.chunks_exact(feature_block) {
         if block[0] % feature_block != 0
-            || block.iter().enumerate().any(|(i, &index)| index != block[0] + i)
+            || block
+                .iter()
+                .enumerate()
+                .any(|(i, &index)| index != block[0] + i)
         {
             return Err("H END: NF alignment".into());
         }
@@ -2378,7 +2535,11 @@ impl HeadCoveredWeights {
 
         let hi = eq_table(&norm.norm.point[..high_bits])?;
         let channel_weights = hi.get(..channels).ok_or("H END: square weight width")?;
-        let stream = head_stream_form(square_table, channel_weights, &norm.convolution_weights[..5])?;
+        let stream = head_stream_form(
+            square_table,
+            channel_weights,
+            &norm.convolution_weights[..5],
+        )?;
 
         let mut square = U3Equation::new(Affine::slot(norm.norm.end_first));
 
@@ -2718,7 +2879,9 @@ impl HeadEndpointBindings {
 
             if m.coefficients.keys().any(|&j| j >= state.next_slot)
                 || a.entries.keys().any(|&j| {
-                    !first_columns.iter().any(|&first| (first..first + 99).contains(&j))
+                    !first_columns
+                        .iter()
+                        .any(|&first| (first..first + 99).contains(&j))
                 })
             {
                 return Err(format!("H LEDGER: invalid support {name}"));
@@ -2832,20 +2995,28 @@ impl HeadLedgerBindings {
         }
         let tables = &covered.functional.bindings.digits.small.tables;
         let find = |name: &str| {
-            tables.iter().find(|table| table.name == name)
+            tables
+                .iter()
+                .find(|table| table.name == name)
                 .ok_or_else(|| format!("H POLICY: missing {name}"))
         };
         let phi_c = find("hr@phiC")?;
         let rho_c = find("hr@rhoC")?;
         let feature = find("hf@phiZ")?;
         let block = feature.run as u64 / g.tokens;
-        if block == 0 || feature.run as u64 % g.tokens != 0 || g.jv % block != 0
-            || phi_c.length < 120 || rho_c.length < 120
+        if block == 0
+            || feature.run as u64 % g.tokens != 0
+            || g.jv % block != 0
+            || phi_c.length < 120
+            || rho_c.length < 120
         {
             return Err("H POLICY: invalid table geometry".into());
         }
-        let feature_end = tables.iter().filter(|table| table.name == "hf@phiZ")
-            .map(|table| (table.first + table.length) as u64).max()
+        let feature_end = tables
+            .iter()
+            .filter(|table| table.name == "hf@phiZ")
+            .map(|table| (table.first + table.length) as u64)
+            .max()
             .ok_or("H POLICY: missing feature span")?;
         let (clip, theta, cap, f) = head_policy_words(policy)?;
 
@@ -2937,7 +3108,10 @@ impl HeadLedgerBindings {
             clip, theta, cap, f, count,
         );
 
-        println!("H_POLICY_INVENTORY equations=4 coefficients={}", expected.iter().sum::<usize>());
+        println!(
+            "H_POLICY_INVENTORY equations=4 coefficients={}",
+            expected.iter().sum::<usize>()
+        );
         trace_head_equations("policy", &equations);
 
         println!("H_POLICY_EQUATIONS_NATIVE=PASS");
@@ -2959,7 +3133,11 @@ pub struct HeadJoin {
 
 /// Exact segment projection on complete
 /// four-feature blocks, upstream ewh().
-fn head_block_projection(columns: &[E], positions: &[usize], block: usize) -> Result<Vec<E>, String> {
+fn head_block_projection(
+    columns: &[E],
+    positions: &[usize],
+    block: usize,
+) -> Result<Vec<E>, String> {
     if positions.len() % block != 0 {
         return Err("H LINE: block width".into());
     }
@@ -3031,12 +3209,17 @@ impl HeadPolicyBindings {
         let geometry = &l.public.geometry;
         let tables = &c.functional.bindings.digits.small.tables;
         let find = |name: &str| {
-            tables.iter().find(|table| table.name == name)
+            tables
+                .iter()
+                .find(|table| table.name == name)
                 .ok_or_else(|| format!("H LINE: missing {name}"))
         };
         let feature = find("hf@Z")?;
-        let hf_end = tables.iter().filter(|table| table.name == "hf@Z")
-            .map(|table| (table.first + table.length) as u64).max()
+        let hf_end = tables
+            .iter()
+            .filter(|table| table.name == "hf@Z")
+            .map(|table| (table.first + table.length) as u64)
+            .max()
             .ok_or("H LINE: missing feature span")?;
         let hf_span = feature.first as u64..hf_end;
         let phi_c = find("hr@phiC")?.first as u64;
@@ -3123,8 +3306,13 @@ impl HeadPolicyBindings {
         for (q, call) in l.public.calls.iter().enumerate() {
             let point = &p.call_points[q];
 
-            let columns = point.len().checked_sub(token_bits).ok_or("H LINE: token width")?;
-            let high_columns = columns.checked_sub(block_bits).ok_or("H LINE: column width")?;
+            let columns = point
+                .len()
+                .checked_sub(token_bits)
+                .ok_or("H LINE: token width")?;
+            let high_columns = columns
+                .checked_sub(block_bits)
+                .ok_or("H LINE: column width")?;
             let ec = eq_table(&point[..columns])?;
             let eh = eq_table(&point[..high_columns])?;
             let et = eq_table(&point[columns..])?;
@@ -3161,7 +3349,11 @@ impl HeadPolicyBindings {
                 }
 
                 let w = sum_weights(&ew);
-                let v0 = if sn == "HE1" { geometry.jva as usize } else { 0 };
+                let v0 = if sn == "HE1" {
+                    geometry.jva as usize
+                } else {
+                    0
+                };
                 let active = if matches!(sn, "HD0" | "HD1" | "HD2" | "HE0" | "HE1") {
                     sum_weights(&ew[..ew.len().min(vocab.saturating_sub(v0))])
                 } else {
@@ -3235,7 +3427,10 @@ impl HeadPolicyBindings {
 
                         let mut a = head_constant(E::ZERO - place - o2 * wr * pw(sh) - o1 * wr);
 
-                        a.add_scaled(&head_slot(norm.logits.claim_first), head_base(d.next_power_of_two()));
+                        a.add_scaled(
+                            &head_slot(norm.logits.claim_first),
+                            head_base(d.next_power_of_two()),
+                        );
 
                         a.add_scaled(&head_gap(phi_c, 0, c.erc)?, active);
 
@@ -3366,7 +3561,8 @@ impl HeadPolicyBindings {
         }
 
         for y in l.public.forest.nt..(1 << l.public.forest.rk) {
-            join.hidden.constant += eq_index(&l.key.rho[l.public.forest.dt as usize..], y) * (l.alpha - E::from_base(l.public.calls[0].spec.padding_key));
+            join.hidden.constant += eq_index(&l.key.rho[l.public.forest.dt as usize..], y)
+                * (l.alpha - E::from_base(l.public.calls[0].spec.padding_key));
         }
 
         join.hidden.add_scaled(&l.key.claim, E::ZERO - E::ONE);
@@ -3458,7 +3654,12 @@ fn head_vocabulary_factor(ew: &[E], eh: &[E], coverage: &HeadCoverage) -> Result
     Ok(av)
 }
 
-fn head_activation_form(point: &[E], slot: u32, first: u64, channels: u64) -> Result<U3Equation, String> {
+fn head_activation_form(
+    point: &[E],
+    slot: u32,
+    first: u64,
+    channels: u64,
+) -> Result<U3Equation, String> {
     use flashprove_iop::lookup_tables::eq_table;
 
     if channels == 0 || point.len() != channels.next_power_of_two().ilog2() as usize {
@@ -3493,8 +3694,12 @@ impl HeadJoin {
         let covered = &mut self.policy.ledger.endpoints.covered;
 
         let small = &mut covered.functional.bindings.digits.small;
-        let activation_start = small.tables.iter().find(|table| table.name == "hd@r_H")
-            .ok_or("H WEIGHT: missing activation table")?.first as u64;
+        let activation_start = small
+            .tables
+            .iter()
+            .find(|table| table.name == "hd@r_H")
+            .ok_or("H WEIGHT: missing activation table")?
+            .first as u64;
         let norm = &mut small.norm;
         let planes = &norm.planes;
         let geometry = &planes.lookup.public.geometry;
@@ -3502,7 +3707,8 @@ impl HeadJoin {
         let channels = geometry.channels;
         let vocabulary = geometry.vocabulary as usize;
         if norm.logits.point.len() != token_bits + channels.next_power_of_two().ilog2() as usize
-            || self.lines.len() != 9 || self.keys.len() != 6
+            || self.lines.len() != 9
+            || self.keys.len() != 6
         {
             return Err("H WEIGHT: invalid entry".into());
         }
@@ -3535,12 +3741,20 @@ impl HeadJoin {
         let active = ew.get(..vocabulary).ok_or("H WEIGHT: vocabulary span")?;
         let av = head_vocabulary_factor(active, &eh, &covered.coverage)?;
 
-        let activation = head_activation_form(channel_point, norm.logits.end_first, activation_start, channels)?;
+        let activation = head_activation_form(
+            channel_point,
+            norm.logits.end_first,
+            activation_start,
+            channels,
+        )?;
 
         let lay = crate::model_weight_factors::policy_layout(policy)?;
 
         let layers = crate::native_model_smallness::policy_number(policy, "L")?;
-        let ui = lay.unit(13, u32::try_from(layers).map_err(|_| "H WEIGHT: layer count overflow")?)?;
+        let ui = lay.unit(
+            13,
+            u32::try_from(layers).map_err(|_| "H WEIGHT: layer count overflow")?,
+        )?;
 
         if ui + 1 != lay.units.len() {
             return Err("H WEIGHT: layout geometry".into());
@@ -3559,10 +3773,15 @@ impl HeadJoin {
         }
 
         let group = &unit.groups[1];
-        let split = channel_point.len().checked_sub(group.z)
+        let split = channel_point
+            .len()
+            .checked_sub(group.z)
             .ok_or("H WEIGHT: invalid channel split")?;
         let hv = eq_table(&channel_point[..split])?;
-        let hv = hv.get(..group.odd).ok_or("H WEIGHT: invalid odd channel count")?.to_vec();
+        let hv = hv
+            .get(..group.odd)
+            .ok_or("H WEIGHT: invalid odd channel count")?
+            .to_vec();
 
         let claim = Claim {
             unit: ui,
@@ -3581,12 +3800,19 @@ impl HeadJoin {
 
         let activation_masks = activation.materialize_masks(&state.slots)?;
 
-        if activation.entries.len() as u64 != 2 * channels || activation_masks.coefficients.len() != 1 {
+        if activation.entries.len() as u64 != 2 * channels
+            || activation_masks.coefficients.len() != 1
+        {
             return Err("H LOGIT: activation tie geometry".into());
         }
 
-        let merge =
-            crate::model_weight_merge::run_head(proof, chain, state, norm.logits.end_first + 1, lay.lk)?;
+        let merge = crate::model_weight_merge::run_head(
+            proof,
+            chain,
+            state,
+            norm.logits.end_first + 1,
+            lay.lk,
+        )?;
 
         let reduced = claim.reduce(&lay, &merge.rm, E::ONE)?;
 
@@ -3635,12 +3861,13 @@ impl HeadJoin {
             for (j, &value) in pending.psi().iter().enumerate() {
                 println!("H_WEIGHT_PSI index={} value={:?}", j, value,);
             }
-
         }
 
         println!(
             "H_ACTIVATION_BINDING entries={} masks=1 slot={} constant={:?}",
-            activation.entries.len(), norm.logits.end_first, activation_masks.constant,
+            activation.entries.len(),
+            norm.logits.end_first,
+            activation_masks.constant,
         );
 
         println!(
@@ -3761,9 +3988,15 @@ impl HeadWeightBindings {
         let state = &norm.planes.lookup.state;
 
         let digit_start = bound.digits.forest.first_equation;
-        let main_count = digit_start.checked_sub(4).ok_or("H SETTLE: normalization inventory")?;
+        let main_count = digit_start
+            .checked_sub(4)
+            .ok_or("H SETTLE: normalization inventory")?;
         let digit_count = bound.digits.forest.geometry.equations();
-        let read_count = small.tables.iter().map(|table| table.segments).sum::<usize>();
+        let read_count = small
+            .tables
+            .iter()
+            .map(|table| table.segments)
+            .sum::<usize>();
         let u3_size = norm.planes.offsets.total as usize;
         if state.next_slot != self.merge.outgoing_slot + 1
             || state.equations.len() != digit_start + digit_count
@@ -3776,7 +4009,10 @@ impl HeadWeightBindings {
         }
 
         let claims = HeadClaimPlan::from_geometry(
-            main_count, digit_count, small.smallness.plan.matrices.len(), read_count,
+            main_count,
+            digit_count,
+            small.smallness.plan.matrices.len(),
+            read_count,
         );
 
         let mut ordinary = Vec::new();
@@ -3938,7 +4174,9 @@ impl HeadWeightBindings {
         for (i, a) in ordinary.iter().enumerate() {
             let m = a.materialize_masks(&state.slots)?;
 
-            if m.coefficients.contains_key(&self.merge.outgoing_slot) || a.entries.keys().any(|&j| j >= u3_size as u64) {
+            if m.coefficients.contains_key(&self.merge.outgoing_slot)
+                || a.entries.keys().any(|&j| j >= u3_size as u64)
+            {
                 return Err("H SETTLE: ordinary support".into());
             }
 
@@ -3970,7 +4208,12 @@ impl HeadWeightBindings {
         );
 
         if std::env::var_os("FP_MIG01_HEAD_READ_TRACE").is_some() {
-            println!("H_READ_PLAN {} {} {}", state.at + 1, state.next_slot, claims.total);
+            println!(
+                "H_READ_PLAN {} {} {}",
+                state.at + 1,
+                state.next_slot,
+                claims.total
+            );
             let [a, b, c] = chi.0.map(Fp::value);
             println!("H_READ_CHI {a} {b} {c}");
             crate::model_smallness_reads::trace_reads("H", &small.smallness, &ties, &reads);
@@ -4103,7 +4346,9 @@ impl HeadSettlement {
             self.weight.merge.outgoing_slot,
         )?;
 
-        if masks.coefficients.len() != outgoing as usize || masks.coefficients.contains_key(&outgoing) {
+        if masks.coefficients.len() != outgoing as usize
+            || masks.coefficients.contains_key(&outgoing)
+        {
             return Err("H BATCH: mask inventory".into());
         }
 
@@ -4134,18 +4379,29 @@ impl HeadSettlement {
                 let [a, b, c] = value.0.map(Fp::value);
                 println!("H_BATCH_VALUE {kind} {index} {a} {b} {c}");
             };
-            println!("H_BATCH_INVENTORY {} {}", self.claims.total, state.next_slot);
+            println!(
+                "H_BATCH_INVENTORY {} {}",
+                self.claims.total, state.next_slot
+            );
             emit("chi", 0, self.chi);
             emit("raw", 0, batch.row.hidden.constant);
             emit("shift", 0, masks.constant - batch.row.hidden.constant);
             emit("constant", 0, masks.constant);
             emit("target", 0, target);
             for j in 0..state.next_slot {
-                emit("mask", j as u64, masks.coefficients.get(&j).copied().unwrap_or(E::ZERO));
+                emit(
+                    "mask",
+                    j as u64,
+                    masks.coefficients.get(&j).copied().unwrap_or(E::ZERO),
+                );
             }
             println!("H_BATCH_U3_LENGTH {u3_size}");
             for j in 0..u3_size {
-                emit("u3", j, batch.row.entries.get(&j).copied().unwrap_or(E::ZERO));
+                emit(
+                    "u3",
+                    j,
+                    batch.row.entries.get(&j).copied().unwrap_or(E::ZERO),
+                );
             }
         }
 
@@ -4154,7 +4410,10 @@ impl HeadSettlement {
 
         println!(
             "H_BATCH_SUMMARY claims={} slots={} masks={} u3_nonzero={} u3_domain={u3_size}",
-            self.claims.total, state.next_slot, masks.coefficients.len(), batch.row.entries.len(),
+            self.claims.total,
+            state.next_slot,
+            masks.coefficients.len(),
+            batch.row.entries.len(),
         );
 
         println!("H_FREE_SLOT={outgoing}");
@@ -4268,8 +4527,9 @@ mod tests {
 
         let relocated = head_gap(60288, 5, head_base(3)).unwrap();
         assert_eq!(relocated.hidden.constant, a.hidden.constant);
-        assert!(a.entries.iter().zip(&relocated.entries)
-            .all(|((&index, &value), (&at, &actual))| at == index - 6400 + 60288 && value == actual));
+        assert!(a.entries.iter().zip(&relocated.entries).all(
+            |((&index, &value), (&at, &actual))| at == index - 6400 + 60288 && value == actual
+        ));
         assert!(head_gap(6400, 6, E::ONE).is_err());
     }
 

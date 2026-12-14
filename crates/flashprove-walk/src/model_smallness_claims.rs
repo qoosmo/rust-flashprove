@@ -35,50 +35,45 @@ pub struct ClaimPlan {
     pub total: usize,
 }
 
-
 /// Pure functional-read count from native evaluation
 /// table geometry. No proof or transcript is required.
-pub fn functional_read_count(
-    model: &ModelPlan,
-) -> Result<usize, String> {
-        let mut reads = 0_usize;
+pub fn functional_read_count(model: &ModelPlan) -> Result<usize, String> {
+    let mut reads = 0_usize;
 
-        // Each table's length divided by the
-        // physical matrix width gives the total
-        // number of its row-segment reads.
-        //
-        // For af this includes every part.
-        for name in &model.order {
-            let table = model.table(name)?;
+    // Each table's length divided by the
+    // physical matrix width gives the total
+    // number of its row-segment reads.
+    //
+    // For af this includes every part.
+    for name in &model.order {
+        let table = model.table(name)?;
 
-            let k = if name.starts_with("af@") {
-                model.matrices[0].columns
-            } else if name.starts_with("ad@") {
-                model.matrices[1].columns
-            } else if name.starts_with("ar@") {
-                model.matrices[2].columns
-            } else if name.starts_with("qa@") {
-                model.matrices[3].columns
-            } else if name.starts_with("xbI@") || name.starts_with("xbO@") {
-                model.border.columns
-            } else if name == "b-bits-0" || name == "b-bits-1" || name == "b-pin" {
-                table.len // one full-row functional for each plane
-            } else {
-                return Err(format!("SMALLNESS_CLAIMS: unknown table {name}"));
-            };
+        let k = if name.starts_with("af@") {
+            model.matrices[0].columns
+        } else if name.starts_with("ad@") {
+            model.matrices[1].columns
+        } else if name.starts_with("ar@") {
+            model.matrices[2].columns
+        } else if name.starts_with("qa@") {
+            model.matrices[3].columns
+        } else if name.starts_with("xbI@") || name.starts_with("xbO@") {
+            model.border.columns
+        } else if name == "b-bits-0" || name == "b-bits-1" || name == "b-pin" {
+            table.len // one full-row functional for each plane
+        } else {
+            return Err(format!("SMALLNESS_CLAIMS: unknown table {name}"));
+        };
 
-            if k == 0 || table.len % k != 0 {
-                return Err(format!("SMALLNESS_CLAIMS: read shape {name}"));
-            }
-
-            let n = (table.len / k) as usize;
-
-            reads = reads.checked_add(n)
-                .ok_or("SMALLNESS_CLAIMS: read overflow")?;
-
-
+        if k == 0 || table.len % k != 0 {
+            return Err(format!("SMALLNESS_CLAIMS: read shape {name}"));
         }
 
+        let n = (table.len / k) as usize;
+
+        reads = reads
+            .checked_add(n)
+            .ok_or("SMALLNESS_CLAIMS: read overflow")?;
+    }
 
     Ok(reads)
 }
@@ -89,10 +84,24 @@ impl ClaimPlan {
         small: &SmallnessState,
         forest: &DigitForest,
     ) -> Result<Self, String> {
-        Self::with_ordinary(model, small, forest, if model.table("xbI@Z_E").is_ok() {282} else {281})
+        Self::with_ordinary(
+            model,
+            small,
+            forest,
+            if model.table("xbI@Z_E").is_ok() {
+                282
+            } else {
+                281
+            },
+        )
     }
 
-    fn with_ordinary(model: &ModelPlan, small: &SmallnessState, forest: &DigitForest, ordinary: usize) -> Result<Self,String> {
+    fn with_ordinary(
+        model: &ModelPlan,
+        small: &SmallnessState,
+        forest: &DigitForest,
+        ordinary: usize,
+    ) -> Result<Self, String> {
         let has_embedding = model.table("xbI@Z_E").is_ok();
 
         let reads = functional_read_count(model)?;
@@ -320,19 +329,32 @@ pub fn run_group(
     forest: &DigitForest,
     model_group: usize,
 ) -> Result<SmallnessClaims, String> {
-
-    let expected_slots = forest.first_slot.checked_add(forest.geometry.slots() as u32).ok_or("SMALLNESS_CLAIMS: slot overflow")?;
+    let expected_slots = forest
+        .first_slot
+        .checked_add(forest.geometry.slots() as u32)
+        .ok_or("SMALLNESS_CLAIMS: slot overflow")?;
     let expected_equations = forest.first_equation + forest.geometry.equations();
-    if state.next_slot != expected_slots || state.equations.len() != expected_equations
-        || model.table("xbI@Z_E").is_ok() != (model_group == 0) || forest.first_equation < 2 {
+    if state.next_slot != expected_slots
+        || state.equations.len() != expected_equations
+        || model.table("xbI@Z_E").is_ok() != (model_group == 0)
+        || forest.first_equation < 2
+    {
         return Err("SMALLNESS_CLAIMS: segment geometry".into());
     }
     let start_at = state.at;
     // Two norm/token PSC rows are already included in first_equation.
     // Expert inventory is the selector tensor width.
     let ne = model.tensor("sel")?.tensor.width as usize;
-    let ordinary = forest.first_equation + 3 + 21*8 + 8 + 2*(1+ne)
-        + 6 + 2 + 3 + usize::from(model_group == 0) + 4;
+    let ordinary = forest.first_equation
+        + 3
+        + 21 * 8
+        + 8
+        + 2 * (1 + ne)
+        + 6
+        + 2
+        + 3
+        + usize::from(model_group == 0)
+        + 4;
     let plan = ClaimPlan::with_ordinary(model, small, forest, ordinary)?;
 
     let chi = draw_point(chain, state.at, "BAT-sigma", 1)?[0];
@@ -421,7 +443,13 @@ pub fn run_group(
 
     if digit_cells != small.plan.matrix_rows
         || symbol_columns != small.plan.matrix_columns
-        || packed_rows != small.plan.matrices.iter().map(|m| m.rows.div_ceil(3)).sum::<usize>()
+        || packed_rows
+            != small
+                .plan
+                .matrices
+                .iter()
+                .map(|m| m.rows.div_ceil(3))
+                .sum::<usize>()
         || bindings.len() != 4
         || array_terms != 5
     {
@@ -441,7 +469,9 @@ pub fn run_group(
         "MODEL_SMALLNESS_CLAIMS_SCOPE=TIES_PREBATCHED_BINDINGS_UNBATCHED_ORACLE_PLACEMENT_PENDING"
     );
 
-    if state.at != start_at + 1 || state.next_slot != expected_slots || state.equations.len() != expected_equations
+    if state.at != start_at + 1
+        || state.next_slot != expected_slots
+        || state.equations.len() != expected_equations
     {
         return Err("SMALLNESS_CLAIMS: cursor accounting".into());
     }

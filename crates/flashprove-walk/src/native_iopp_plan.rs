@@ -9,9 +9,7 @@
 //! and authorized. This module does not establish
 //! a soundness bound.
 
-use flashprove_transcript::first_query::{
-    Item, Parameters, Round,
-};
+use flashprove_transcript::first_query::{Item, Parameters, Round};
 
 use crate::native_parameters::encode_parameters;
 
@@ -110,9 +108,7 @@ impl Planner {
         &self.rounds
     }
 
-    pub fn bat(&mut self, rows: u64)
-        -> Result<(), String>
-    {
+    pub fn bat(&mut self, rows: u64) -> Result<(), String> {
         if rows == 0 {
             return Err("BAT requires rows".into());
         }
@@ -127,13 +123,7 @@ impl Planner {
         Ok(())
     }
 
-    pub fn fold(
-        &mut self,
-        k: u32,
-        h: u32,
-        fresh_mask_roots: u64,
-    ) -> Result<(), String> {
-
+    pub fn fold(&mut self, k: u32, h: u32, fresh_mask_roots: u64) -> Result<(), String> {
         if k == 0 || k > 32 || h > k {
             return Err("invalid FOLD geometry".into());
         }
@@ -146,40 +136,26 @@ impl Planner {
 
         epsilon.roots = fresh_mask_roots;
 
-        epsilon.message_bytes = add(
-            E_BYTES,
-            mul(ROOT_BYTES, fresh_mask_roots)?,
-        )?;
+        epsilon.message_bytes = add(E_BYTES, mul(ROOT_BYTES, fresh_mask_roots)?)?;
 
         epsilon.draw_e = 1;
 
         self.rounds.push(epsilon);
 
         for _ in 0..k {
-
             let mut r = blank("FOLD round");
 
             r.message_bytes = 2 * E_BYTES;
             r.draw_e = 1;
 
             self.rounds.push(r);
-
         }
 
         Ok(())
     }
 
-    pub fn send_seed(
-        &mut self,
-        roots: u64,
-        cube_bits: u32,
-        samples: u64,
-    ) -> Result<(), String> {
-
-        if roots == 0
-            || cube_bits > 63
-            || samples == 0
-        {
+    pub fn send_seed(&mut self, roots: u64, cube_bits: u32, samples: u64) -> Result<(), String> {
+        if roots == 0 || cube_bits > 63 || samples == 0 {
             return Err("invalid SEND geometry".into());
         }
 
@@ -187,15 +163,9 @@ impl Planner {
 
         r.roots = roots;
 
-        r.message_bytes = mul(
-            ROOT_BYTES,
-            roots,
-        )?;
+        r.message_bytes = mul(ROOT_BYTES, roots)?;
 
-        r.draw_e = mul(
-            samples,
-            u64::from(cube_bits) + 1,
-        )?;
+        r.draw_e = mul(samples, u64::from(cube_bits) + 1)?;
 
         r.nonzero = samples;
 
@@ -204,11 +174,7 @@ impl Planner {
         Ok(())
     }
 
-    pub fn send_answer(
-        &mut self,
-        answers: u64,
-    ) -> Result<(), String> {
-
+    pub fn send_answer(&mut self, answers: u64) -> Result<(), String> {
         if answers == 0 {
             return Err("missing SEND answers".into());
         }
@@ -217,10 +183,7 @@ impl Planner {
 
         r.answers = answers;
 
-        r.message_bytes = mul(
-            E_BYTES,
-            answers,
-        )?;
+        r.message_bytes = mul(E_BYTES, answers)?;
 
         self.rounds.push(r);
 
@@ -236,13 +199,7 @@ impl Planner {
         log_n: u32,
         work: u64,
     ) -> Result<(), String> {
-
-        if answers == 0
-            || symbols == 0
-            || positions == 0
-            || log_n == 0
-            || log_n >= 64
-            || work > 64
+        if answers == 0 || symbols == 0 || positions == 0 || log_n == 0 || log_n >= 64 || work > 64
         {
             return Err("invalid CS geometry".into());
         }
@@ -251,34 +208,21 @@ impl Planner {
 
         r.answers = answers;
 
-        r.message_bytes = mul(
-            E_BYTES,
-            answers,
-        )?;
+        r.message_bytes = mul(E_BYTES, answers)?;
 
         r.draw_e = 1;
         r.positions = positions;
         r.log_n = u64::from(log_n);
         r.work = work;
 
-        r.rows = add(
-            add(
-                mul(symbols, positions)?,
-                answers,
-            )?,
-            carried_rows,
-        )?;
+        r.rows = add(add(mul(symbols, positions)?, answers)?, carried_rows)?;
 
         self.rounds.push(r);
 
         Ok(())
     }
 
-    pub fn base(
-        &mut self,
-        b: &BaseStage,
-    ) -> Result<(), String> {
-
+    pub fn base(&mut self, b: &BaseStage) -> Result<(), String> {
         if b.main_ell == 0
             || b.mask_ell == 0
             || b.positions == 0
@@ -292,12 +236,8 @@ impl Planner {
 
         let domain = 1_u64 << b.log_n;
 
-        if add(b.main_ell,b.main_tail)? > domain
-            || add(b.mask_ell,b.mask_tail)? > domain
-        {
-            return Err(
-                "BASE code exceeds domain".into()
-            );
+        if add(b.main_ell, b.main_tail)? > domain || add(b.mask_ell, b.mask_tail)? > domain {
+            return Err("BASE code exceeds domain".into());
         }
 
         let mut lambda = blank("BASE lambda");
@@ -306,27 +246,15 @@ impl Planner {
 
         lambda.roots = b.fresh_mask_roots;
 
-        lambda.message_bytes = add(
-            E_BYTES,
-            mul(
-                ROOT_BYTES,
-                b.fresh_mask_roots,
-            )?,
-        )?;
+        lambda.message_bytes = add(E_BYTES, mul(ROOT_BYTES, b.fresh_mask_roots)?)?;
 
         self.rounds.push(lambda);
 
-        let elements = add(
-            add(b.main_ell,b.mask_ell)?,
-            add(b.main_tail,b.mask_tail)?,
-        )?;
+        let elements = add(add(b.main_ell, b.mask_ell)?, add(b.main_tail, b.mask_tail)?)?;
 
         let mut r = blank("BASE");
 
-        r.message_bytes = mul(
-            E_BYTES,
-            elements,
-        )?;
+        r.message_bytes = mul(E_BYTES, elements)?;
 
         r.positions = b.positions;
         r.log_n = u64::from(b.log_n);
@@ -337,17 +265,9 @@ impl Planner {
         Ok(())
     }
 
-    pub fn iopp(
-        &mut self,
-        spec: &IoppPlanSpec,
-    ) -> Result<(), String> {
-
-        if spec.folds.is_empty()
-            || spec.samples == 0
-        {
-            return Err(
-                "invalid IOPP specification".into()
-            );
+    pub fn iopp(&mut self, spec: &IoppPlanSpec) -> Result<(), String> {
+        if spec.folds.is_empty() || spec.samples == 0 {
+            return Err("invalid IOPP specification".into());
         }
 
         // Build transactionally: an invalid stage
@@ -358,18 +278,9 @@ impl Planner {
         next.bat(spec.initial_rows)?;
 
         for f in &spec.folds {
+            next.fold(f.k, f.h, f.fresh_mask_roots)?;
 
-            next.fold(
-                f.k,
-                f.h,
-                f.fresh_mask_roots,
-            )?;
-
-            next.send_seed(
-                f.switch_roots,
-                f.next_cube_bits,
-                spec.samples,
-            )?;
+            next.send_seed(f.switch_roots, f.next_cube_bits, spec.samples)?;
 
             next.cs(
                 f.switch_answers,
@@ -379,7 +290,6 @@ impl Planner {
                 f.log_n,
                 f.work,
             )?;
-
         }
 
         next.base(&spec.base)?;
@@ -402,7 +312,6 @@ pub fn second_parameters(
     configuration: [u8; 32],
     spec: &IoppPlanSpec,
 ) -> Result<Parameters, String> {
-
     let mut planner = Planner::new();
 
     planner.iopp(spec)?;
@@ -416,12 +325,10 @@ pub fn second_parameters(
         samples: spec.samples,
         saved: 1,
         rounds: planner.into_rounds(),
-        items: vec![
-            Item {
-                name: "configuration".into(),
-                value: configuration.to_vec(),
-            }
-        ],
+        items: vec![Item {
+            name: "configuration".into(),
+            value: configuration.to_vec(),
+        }],
     })
 }
 
@@ -429,13 +336,7 @@ pub fn second_parameter_bytes(
     configuration: [u8; 32],
     spec: &IoppPlanSpec,
 ) -> Result<Vec<u8>, String> {
-
-    encode_parameters(
-        &second_parameters(
-            configuration,
-            spec,
-        )?
-    )
+    encode_parameters(&second_parameters(configuration, spec)?)
 }
 
 #[cfg(test)]
@@ -443,25 +344,22 @@ mod tests {
     use super::*;
 
     fn small() -> IoppPlanSpec {
-
         IoppPlanSpec {
             initial_rows: 5,
             samples: 1,
-            folds: vec![
-                FoldStage {
-                    k: 3,
-                    h: 0,
-                    fresh_mask_roots: 0,
-                    next_cube_bits: 15,
-                    switch_roots: 1,
-                    switch_answers: 1,
-                    switched_symbols: 3,
-                    carried_rows: 1,
-                    positions: 59,
-                    log_n: 18,
-                    work: 20,
-                }
-            ],
+            folds: vec![FoldStage {
+                k: 3,
+                h: 0,
+                fresh_mask_roots: 0,
+                next_cube_bits: 15,
+                switch_roots: 1,
+                switch_answers: 1,
+                switched_symbols: 3,
+                carried_rows: 1,
+                positions: 59,
+                log_n: 18,
+                work: 20,
+            }],
             base: BaseStage {
                 fresh_mask_roots: 0,
                 main_ell: 128,
@@ -473,111 +371,72 @@ mod tests {
                 work: 20,
             },
         }
-
     }
 
     #[test]
     fn fold_generates_k_plus_one_rounds() {
-
         let mut p = Planner::new();
 
-        p.fold(4,3,0).unwrap();
+        p.fold(4, 3, 0).unwrap();
 
-        assert_eq!(p.rounds().len(),5);
+        assert_eq!(p.rounds().len(), 5);
 
-        assert_eq!(
-            p.rounds()[0].message_bytes,
-            24
-        );
+        assert_eq!(p.rounds()[0].message_bytes, 24);
 
-        assert!(p.rounds()[1..].iter()
-            .all(|r|r.message_bytes==48));
-
+        assert!(p.rounds()[1..].iter().all(|r| r.message_bytes == 48));
     }
 
     #[test]
     fn separate_mask_root_changes_epsilon() {
-
         let mut p = Planner::new();
 
-        p.fold(2,0,1).unwrap();
+        p.fold(2, 0, 1).unwrap();
 
-        assert_eq!(
-            p.rounds()[0].message_bytes,
-            56,
-        );
+        assert_eq!(p.rounds()[0].message_bytes, 56,);
 
-        assert_eq!(
-            p.rounds()[0].roots,
-            1,
-        );
-
+        assert_eq!(p.rounds()[0].roots, 1,);
     }
 
     #[test]
     fn seed_geometry_is_derived() {
-
         let mut p = Planner::new();
 
-        p.send_seed(2,16,1).unwrap();
+        p.send_seed(2, 16, 1).unwrap();
 
-        assert_eq!(
-            p.rounds()[0].message_bytes,
-            64
-        );
+        assert_eq!(p.rounds()[0].message_bytes, 64);
 
-        assert_eq!(
-            p.rounds()[0].draw_e,
-            17
-        );
-
+        assert_eq!(p.rounds()[0].draw_e, 17);
     }
 
     #[test]
     fn cs_rows_follow_geometry() {
-
         let mut p = Planner::new();
 
-        p.cs(1,3,1,59,18,20).unwrap();
+        p.cs(1, 3, 1, 59, 18, 20).unwrap();
 
-        assert_eq!(
-            p.rounds()[0].rows,
-            179
-        );
-
+        assert_eq!(p.rounds()[0].rows, 179);
     }
 
     #[test]
     fn cs_rows_change_with_positions() {
-
         let mut p = Planner::new();
 
-        p.cs(1,3,1,60,18,20).unwrap();
+        p.cs(1, 3, 1, 60, 18, 20).unwrap();
 
-        assert_eq!(
-            p.rounds()[0].rows,
-            182
-        );
-
+        assert_eq!(p.rounds()[0].rows, 182);
     }
 
     #[test]
     fn base_payload_is_derived() {
-
         let mut p = Planner::new();
 
         p.base(&small().base).unwrap();
 
-        assert_eq!(
-            p.rounds()[1].message_bytes,
-            126384,
-        );
-
+        assert_eq!(p.rounds()[1].message_bytes, 126384,);
     }
 
     #[test]
     fn invalid_fold_rejected_transactionally() {
-
         let mut s = small();
 
         s.folds[0].h = 4;
@@ -587,12 +446,10 @@ mod tests {
         assert!(p.iopp(&s).is_err());
 
         assert!(p.rounds().is_empty());
-
     }
 
     #[test]
     fn invalid_base_domain_rejected() {
-
         let mut s = small();
 
         s.base.log_n = 7;
@@ -602,44 +459,23 @@ mod tests {
         assert!(p.iopp(&s).is_err());
 
         assert!(p.rounds().is_empty());
-
     }
 
     #[test]
     fn checked_cs_arithmetic() {
-
         let mut p = Planner::new();
 
-        assert!(
-            p.cs(
-                1,
-                u64::MAX,
-                1,
-                2,
-                18,
-                20,
-            ).is_err()
-        );
+        assert!(p.cs(1, u64::MAX, 1, 2, 18, 20,).is_err());
 
         assert!(p.rounds().is_empty());
-
     }
 
     #[test]
     fn iopp_generation_is_serializable() {
+        let encoded = second_parameter_bytes([7; 32], &small()).unwrap();
 
-        let encoded =
-            second_parameter_bytes(
-                [7;32],
-                &small(),
-            ).unwrap();
+        let parsed = flashprove_transcript::first_query::parse_parameters(&encoded).unwrap();
 
-        let parsed =
-            flashprove_transcript::first_query
-                ::parse_parameters(&encoded)
-                .unwrap();
-
-        assert_eq!(parsed.rounds.len(),9);
-
+        assert_eq!(parsed.rounds.len(), 9);
     }
 }

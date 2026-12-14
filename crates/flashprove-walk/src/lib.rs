@@ -144,7 +144,7 @@ pub enum RootSource {
     /// Stored table with a separate slice
     /// of the original transcript draws.
     TableSlice {
-        root: [u8;32],
+        root: [u8; 32],
         first: usize,
         count: usize,
     },
@@ -640,16 +640,16 @@ pub fn walk_chain(
             };
             let (root, tree_run, stored, salt) = match s.root {
                 RootSource::TableSlice {
-                    root,first:_,count:_
+                    root,
+                    first: _,
+                    count: _,
                 } => {
-                    let salt=s.salt.ok_or_else(|| {
-                        WalkError::Schedule(
-                            "LINK: missing stored salt".into()
-                        )
-                    })?;
+                    let salt = s
+                        .salt
+                        .ok_or_else(|| WalkError::Schedule("LINK: missing stored salt".into()))?;
 
-                    (root,run,true,salt)
-                },
+                    (root, run, true, salt)
+                }
 
                 RootSource::Table => (
                     inputs.table_root.ok_or(WalkError::NoRoot {
@@ -702,16 +702,13 @@ pub fn walk_chain(
                 )));
             }
 
-let own = match s.root {
-    RootSource::TableSlice {
-        first,count,..
-    } => {
-        list.part(first,count)
-            .and_then(|p|p.for_tree(s.log_n))
-            .map_err(err)?
-    }
-    _ => list.for_tree(s.log_n).map_err(err)?,
-};
+            let own = match s.root {
+                RootSource::TableSlice { first, count, .. } => list
+                    .part(first, count)
+                    .and_then(|p| p.for_tree(s.log_n))
+                    .map_err(err)?,
+                _ => list.for_tree(s.log_n).map_err(err)?,
+            };
 
             let need = opening_bytes(&shape, &own).map_err(err)?;
             let (opened, used) =
@@ -941,28 +938,18 @@ pub fn walk_proof(proof: &[u8], i: &ProofInputs<'_>) -> Result<ProofWalk, WalkEr
         }
     }
     let native_shared_statement =
-        crate::native_statement::derive_shared(
-            &table_item,
-            &broot,
-        ).map_err(WalkError::Linkage)?;
+        crate::native_statement::derive_shared(&table_item, &broot).map_err(WalkError::Linkage)?;
 
-    if !i.shared.statement.is_empty()
-        && native_shared_statement.as_slice()
-            != i.shared.statement
-    {
+    if !i.shared.statement.is_empty() && native_shared_statement.as_slice() != i.shared.statement {
         return Err(WalkError::Linkage(
-            "shared statement differs from native derivation".into()
+            "shared statement differs from native derivation".into(),
         ));
     }
 
     if i.shared.statement.is_empty() {
-        println!(
-            "NATIVE_SHARED_STATEMENT_INTERNAL_ONLY=PASS"
-        );
+        println!("NATIVE_SHARED_STATEMENT_INTERNAL_ONLY=PASS");
     } else {
-        println!(
-            "NATIVE_SHARED_STATEMENT_BYTE_EQUALITY=PASS"
-        );
+        println!("NATIVE_SHARED_STATEMENT_BYTE_EQUALITY=PASS");
     }
 
     let s3 = parse_items(&native_shared_statement)?;
@@ -1011,28 +998,18 @@ pub fn walk_proof(proof: &[u8], i: &ProofInputs<'_>) -> Result<ProofWalk, WalkEr
         ));
     }
     let native_second_statement =
-        crate::native_statement::derive_second(
-            &seal1,
-            &seal3,
-        ).map_err(WalkError::Linkage)?;
+        crate::native_statement::derive_second(&seal1, &seal3).map_err(WalkError::Linkage)?;
 
-    if !i.second.statement.is_empty()
-        && native_second_statement.as_slice()
-            != i.second.statement
-    {
+    if !i.second.statement.is_empty() && native_second_statement.as_slice() != i.second.statement {
         return Err(WalkError::Linkage(
-            "second statement differs from native derivation".into()
+            "second statement differs from native derivation".into(),
         ));
     }
 
     if i.second.statement.is_empty() {
-        println!(
-            "NATIVE_SECOND_STATEMENT_INTERNAL_ONLY=PASS"
-        );
+        println!("NATIVE_SECOND_STATEMENT_INTERNAL_ONLY=PASS");
     } else {
-        println!(
-            "NATIVE_SECOND_STATEMENT_BYTE_EQUALITY=PASS"
-        );
+        println!("NATIVE_SECOND_STATEMENT_BYTE_EQUALITY=PASS");
     }
 
     let s4 = parse_items(&native_second_statement)?;
@@ -1404,38 +1381,37 @@ pub mod native_wf_model;
 #[cfg(test)]
 mod d9_key_replay_diagnostic {
     use super::*;
-    use std::fs;
     use std::env;
+    use std::fs;
 
-    const ONCE:u64=0x46524d02;
-    const SHARED:u64=0x4c494e01;
-    const SECOND:u64=0x4c494e02;
+    const ONCE: u64 = 0x46524d02;
+    const SHARED: u64 = 0x4c494e01;
+    const SECOND: u64 = 0x4c494e02;
 
-    fn read(name:&str)->Vec<u8> {
+    fn read(name: &str) -> Vec<u8> {
         fs::read(env::var(name).unwrap()).unwrap()
     }
 
-    fn hex(x:&[u8])->String {
-        x.iter().map(|v|format!("{v:02x}")).collect()
+    fn hex(x: &[u8]) -> String {
+        x.iter().map(|v| format!("{v:02x}")).collect()
     }
 
-    fn report(w:&ChainWalk) {
+    fn report(w: &ChainWalk) {
         println!(
             "KEY_CHAIN label={:x} start={} end={} bytes={} rounds={} roots={} openings={}",
-            w.label,w.start,w.end,w.end-w.start,
-            w.rounds.len(),w.roots.len(),w.openings.len()
+            w.label,
+            w.start,
+            w.end,
+            w.end - w.start,
+            w.rounds.len(),
+            w.roots.len(),
+            w.openings.len()
         );
 
-        println!(
-            "KEY_RUN label={:x} digest={}",
-            w.label,hex(&w.run)
-        );
+        println!("KEY_RUN label={:x} digest={}", w.label, hex(&w.run));
 
-        if let Some(seal)=w.seal {
-            println!(
-                "KEY_SEAL label={:x} digest={}",
-                w.label,hex(&seal)
-            );
+        if let Some(seal) = w.seal {
+            println!("KEY_SEAL label={:x} digest={}", w.label, hex(&seal));
         }
 
         for o in &w.openings {
@@ -1447,44 +1423,37 @@ mod d9_key_replay_diagnostic {
         }
     }
 
-
-use crate::native_key_verify::verify_key_in_memory;
+    use crate::native_key_verify::verify_key_in_memory;
 
     #[test]
     #[ignore]
 
     fn replay_actual_key() {
-        let proof=read("FP_KEY_ANCHOR");
-        let policy=read("FP_KEY_POLICY");
-        let layout=read("FP_KEY_LAYOUT");
-        let scales=read("FP_KEY_SCALES");
+        let proof = read("FP_KEY_ANCHOR");
+        let policy = read("FP_KEY_POLICY");
+        let layout = read("FP_KEY_LAYOUT");
+        let scales = read("FP_KEY_SCALES");
 
-        let start=std::time::Instant::now();
+        let start = std::time::Instant::now();
 
-        let parameters=
-            crate::native_key_inputs::derive(
-                &policy,&layout,&scales
-            ).expect("native KEY parameters");
+        let parameters = crate::native_key_inputs::derive(&policy, &layout, &scales)
+            .expect("native KEY parameters");
 
-        let schedule=
-            crate::native_key_schedule::derive(
-                &policy,&parameters
-            ).expect("native KEY opening schedule");
+        let schedule = crate::native_key_schedule::derive(&policy, &parameters)
+            .expect("native KEY opening schedule");
 
-        let p1=parameters.once;
-        let p2=parameters.shared;
-        let p3=parameters.second;
+        let p1 = parameters.once;
+        let p2 = parameters.shared;
+        let p3 = parameters.second;
 
         println!(
             "KEY_NATIVE_INPUT_DERIVATION_MS={}",
             start.elapsed().as_millis()
         );
 
-        assert_eq!(schedule.len(),19);
+        assert_eq!(schedule.len(), 19);
 
-        println!(
-            "KEY_NATIVE_INPUTS_DERIVED=PASS"
-        );
+        println!("KEY_NATIVE_INPUTS_DERIVED=PASS");
 
         for name in [
             "FP_KEY_ONCE",
@@ -1493,33 +1462,21 @@ use crate::native_key_verify::verify_key_in_memory;
             "FP_KEY_SCHEDULE",
             "FP_KEY_REFERENCE_NOTES",
         ] {
-            assert!(
-                env::var_os(name).is_none(),
-                "external dependency: {name}"
-            );
+            assert!(env::var_os(name).is_none(), "external dependency: {name}");
         }
 
-        println!(
-            "KEY_EXTERNAL_PROTOCOL_INPUTS_ABSENT=PASS"
-        );
+        println!("KEY_EXTERNAL_PROTOCOL_INPUTS_ABSENT=PASS");
 
-        let id_hex=
-            "79a5a2bc7a469b40df73dedf40abeb740\
+        let id_hex = "79a5a2bc7a469b40df73dedf40abeb740\
              671e8ae8077738bd3743897aeb22183";
 
-        let mut expected=[0_u8;32];
+        let mut expected = [0_u8; 32];
 
         for j in 0..32 {
-            expected[j]=u8::from_str_radix(
-                &id_hex[2*j..2*j+2],16
-            ).unwrap();
+            expected[j] = u8::from_str_radix(&id_hex[2 * j..2 * j + 2], 16).unwrap();
         }
 
-        assert!(
-            env::var_os(
-                "FP_KEY_REFERENCE_NOTES"
-            ).is_none()
-        );
+        assert!(env::var_os("FP_KEY_REFERENCE_NOTES").is_none());
 
         verify_key_in_memory(
             proof.clone(),
@@ -1531,49 +1488,28 @@ use crate::native_key_verify::verify_key_in_memory;
             p3.clone(),
             schedule.clone(),
             expected,
-        ).expect(
-            "reference-independent KEY verification"
-        );
+        )
+        .expect("reference-independent KEY verification");
 
-        println!(
-            "KEY_IN_MEMORY_AUTHENTICATION=PASS"
-        );
+        println!("KEY_IN_MEMORY_AUTHENTICATION=PASS");
 
-        let mut wrong=expected;
-        wrong[0]^=1;
+        let mut wrong = expected;
+        wrong[0] ^= 1;
 
-        let rejected=verify_key_in_memory(
-            proof,
-            policy,
-            layout,
-            scales,
-            p1,
-            p2,
-            p3,
-            schedule,
-            wrong,
-        );
+        let rejected =
+            verify_key_in_memory(proof, policy, layout, scales, p1, p2, p3, schedule, wrong);
 
         assert_eq!(
             rejected.unwrap_err(),
             "KEY: published model identity mismatch"
         );
 
-        println!(
-            "KEY_WRONG_MODEL_IDENTITY_REJECTED=PASS"
-        );
+        println!("KEY_WRONG_MODEL_IDENTITY_REJECTED=PASS");
 
-        println!(
-            "KEY_REFERENCE_FILE_INDEPENDENCE=PASS"
-        );
+        println!("KEY_REFERENCE_FILE_INDEPENDENCE=PASS");
 
-        println!(
-            "KEY_AUTONOMOUS_DIAGNOSTIC=PASS"
-        );
+        println!("KEY_AUTONOMOUS_DIAGNOSTIC=PASS");
     }
-
-
-
 }
 
 pub mod native_key_inputs;

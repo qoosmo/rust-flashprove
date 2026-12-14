@@ -1,8 +1,8 @@
 //! Public research verifier entry point. No proof-derived authorization.
-use std::fmt;
 pub use flashprove_walk::native_global_verify::{
     AuthorizedInference, GlobalError, GlobalInputs, TrustedAuthorization,
 };
+use std::fmt;
 
 #[derive(Debug)]
 pub enum PublicVerificationError {
@@ -31,9 +31,14 @@ pub fn require_exact_h821_profile(policy: &[u8]) -> Result<(), PublicVerificatio
         return Err(UnsupportedProfile("protocol version"));
     }
     let sh = n("sh")?;
-    let exact = 1_u32.checked_shl(sh).ok_or_else(|| InvalidPolicy("sh overflow".into()))?;
-    if n("sT")?.checked_add(4) != Some(sh) || n("C")? != exact
-        || n("theta")? != exact || n("cap")? != 0 {
+    let exact = 1_u32
+        .checked_shl(sh)
+        .ok_or_else(|| InvalidPolicy("sh overflow".into()))?;
+    if n("sT")?.checked_add(4) != Some(sh)
+        || n("C")? != exact
+        || n("theta")? != exact
+        || n("cap")? != 0
+    {
         return Err(UnsupportedProfile("non-exact acceptance policy"));
     }
     supported_context(policy).map(|_| ())
@@ -49,7 +54,9 @@ fn policy_field<'a>(policy: &'a [u8], key: &str) -> Result<&'a str, PublicVerifi
     for line in text.lines() {
         let mut parts = line.split('#').next().unwrap_or("").split_whitespace();
         if parts.next() == Some(key) {
-            let value = parts.next().ok_or_else(|| InvalidPolicy(format!("missing {key}")))?;
+            let value = parts
+                .next()
+                .ok_or_else(|| InvalidPolicy(format!("missing {key}")))?;
             if parts.next().is_some() || found.replace(value).is_some() {
                 return Err(InvalidPolicy(format!("ambiguous {key}")));
             }
@@ -59,7 +66,9 @@ fn policy_field<'a>(policy: &'a [u8], key: &str) -> Result<&'a str, PublicVerifi
 }
 
 fn policy_number(policy: &[u8], key: &str) -> Result<u32, PublicVerificationError> {
-    policy_field(policy, key)?.parse().map_err(|_| PublicVerificationError::InvalidPolicy(format!("invalid {key}")))
+    policy_field(policy, key)?
+        .parse()
+        .map_err(|_| PublicVerificationError::InvalidPolicy(format!("invalid {key}")))
 }
 
 fn supported_context(policy: &[u8]) -> Result<u32, PublicVerificationError> {
@@ -69,12 +78,20 @@ fn supported_context(policy: &[u8]) -> Result<u32, PublicVerificationError> {
     let expected = match log_context {
         6 => [8, 2, 512, 4, 2, 128, 1024, 512, 4, 512, 1],
         10 => [48, 2, 5120, 40, 8, 128, 16384, 8192, 128, 202048, 1],
-        _ => return Err(UnsupportedProfile("model geometry outside validated H821 fixture shapes")),
+        _ => {
+            return Err(UnsupportedProfile(
+                "model geometry outside validated H821 fixture shapes",
+            ))
+        }
     };
-    let keys = ["L", "ll", "d", "H", "G", "dh", "f", "fe", "NE", "V", "toksrc"];
+    let keys = [
+        "L", "ll", "d", "H", "G", "dh", "f", "fe", "NE", "V", "toksrc",
+    ];
     for (key, expected) in keys.into_iter().zip(expected) {
         if policy_number(policy, key)? != expected {
-            return Err(UnsupportedProfile("model geometry outside validated H821 fixture shapes"));
+            return Err(UnsupportedProfile(
+                "model geometry outside validated H821 fixture shapes",
+            ));
         }
     }
     Ok(1_u32 << log_context)
@@ -82,7 +99,9 @@ fn supported_context(policy: &[u8]) -> Result<u32, PublicVerificationError> {
 
 /// Accept only after the existing KEY -> LINK -> REQ verifier succeeds.
 /// This API deliberately does not issue clipped-gap or production verdicts.
-pub fn verify_authorized(input: GlobalInputs<'_>) -> Result<AuthorizedInference, PublicVerificationError> {
+pub fn verify_authorized(
+    input: GlobalInputs<'_>,
+) -> Result<AuthorizedInference, PublicVerificationError> {
     require_exact_h821_profile(input.policy)?;
     flashprove_walk::native_global_verify::verify(input).map_err(PublicVerificationError::Global)
 }
@@ -92,16 +111,29 @@ mod tests {
     use super::*;
     const P: &str = "version H821\nlt 6\nL 8\nll 2\nd 512\nH 4\nG 2\ndh 128\nf 1024\nfe 512\nNE 4\nV 512\ntoksrc 1\nC 256\ntheta 256\ncap 0\nsh 8\nsT 4\n";
     #[test]
-    fn exact_profile() { assert!(require_exact_h821_profile(P.as_bytes()).is_ok()); }
+    fn exact_profile() {
+        assert!(require_exact_h821_profile(P.as_bytes()).is_ok());
+    }
     #[test]
     fn clipped_cannot_be_exact() {
-        for (a,b) in [("cap 0", "cap 1"), ("C 256", "C 257"), ("theta 256", "theta 255"), ("sT 4", "sT 3")] {
-            assert!(matches!(require_exact_h821_profile(P.replace(a,b).as_bytes()), Err(PublicVerificationError::UnsupportedProfile(_))));
+        for (a, b) in [
+            ("cap 0", "cap 1"),
+            ("C 256", "C 257"),
+            ("theta 256", "theta 255"),
+            ("sT 4", "sT 3"),
+        ] {
+            assert!(matches!(
+                require_exact_h821_profile(P.replace(a, b).as_bytes()),
+                Err(PublicVerificationError::UnsupportedProfile(_))
+            ));
         }
     }
     #[test]
     fn larger_geometry_is_not_a_verdict() {
-        assert!(matches!(require_exact_h821_profile(P.replace("lt 6", "lt 10").as_bytes()), Err(PublicVerificationError::UnsupportedProfile(_))));
+        assert!(matches!(
+            require_exact_h821_profile(P.replace("lt 6", "lt 10").as_bytes()),
+            Err(PublicVerificationError::UnsupportedProfile(_))
+        ));
     }
     #[test]
     fn full_size_geometry_is_admitted_as_a_unit() {
@@ -116,8 +148,15 @@ mod tests {
 
     #[test]
     fn malformed_policy_is_not_admitted() {
-        for p in [format!("{P}cap 0\n"), P.replace("sh 8", "sh 32"), P.replace("theta 256\n", "")] {
-            assert!(matches!(require_exact_h821_profile(p.as_bytes()), Err(PublicVerificationError::InvalidPolicy(_))));
+        for p in [
+            format!("{P}cap 0\n"),
+            P.replace("sh 8", "sh 32"),
+            P.replace("theta 256\n", ""),
+        ] {
+            assert!(matches!(
+                require_exact_h821_profile(p.as_bytes()),
+                Err(PublicVerificationError::InvalidPolicy(_))
+            ));
         }
     }
 }
@@ -141,21 +180,41 @@ impl ClippedGapPolicy {
             return Err(InvalidPolicy("expected clipped-gap policy name".into()));
         }
         let mut next = || -> Result<u32, PublicVerificationError> {
-            let s = words.next().ok_or_else(|| InvalidPolicy("missing named policy number".into()))?;
-            if s.is_empty() || s.len() > 10 || !s.bytes().all(|b| b.is_ascii_digit())
-                || (s.len() > 1 && s.starts_with('0')) {
+            let s = words
+                .next()
+                .ok_or_else(|| InvalidPolicy("missing named policy number".into()))?;
+            if s.is_empty()
+                || s.len() > 10
+                || !s.bytes().all(|b| b.is_ascii_digit())
+                || (s.len() > 1 && s.starts_with('0'))
+            {
                 return Err(InvalidPolicy("invalid named policy number".into()));
             }
-            s.parse().map_err(|_| InvalidPolicy("named policy number overflow".into()))
+            s.parse()
+                .map_err(|_| InvalidPolicy("named policy number overflow".into()))
         };
-        let p = Self { clip: next()?, theta: next()?, cap: next()?, scale: next()?, digit_shift: next()? };
-        if words.next().is_some() { return Err(InvalidPolicy("extra named policy number".into())); }
+        let p = Self {
+            clip: next()?,
+            theta: next()?,
+            cap: next()?,
+            scale: next()?,
+            digit_shift: next()?,
+        };
+        if words.next().is_some() {
+            return Err(InvalidPolicy("extra named policy number".into()));
+        }
         Ok(p)
     }
 
     fn from_policy(policy: &[u8]) -> Result<Self, PublicVerificationError> {
         let n = |key: &str| policy_number(policy, key);
-        Ok(Self { clip: n("C")?, theta: n("theta")?, cap: n("cap")?, scale: n("s")?, digit_shift: n("sh")? })
+        Ok(Self {
+            clip: n("C")?,
+            theta: n("theta")?,
+            cap: n("cap")?,
+            scale: n("s")?,
+            digit_shift: n("sh")?,
+        })
     }
 
     fn check(&self, count: u32, context: u32) -> Result<(), PublicVerificationError> {
@@ -164,8 +223,12 @@ impl ClippedGapPolicy {
             return Err(UnsupportedProfile("clipped-gap digit/scale geometry"));
         }
         let least = 1u32 << self.digit_shift;
-        if self.clip < least || self.theta < least || self.theta > self.clip
-            || self.cap > context || self.cap >= (1 << 16) {
+        if self.clip < least
+            || self.theta < least
+            || self.theta > self.clip
+            || self.cap > context
+            || self.cap >= (1 << 16)
+        {
             return Err(InvalidPolicy("clipped-gap bounds".into()));
         }
         if self.clip == least && self.theta == least && self.cap == 0 {
@@ -177,7 +240,9 @@ impl ClippedGapPolicy {
             return Err(UnsupportedProfile("clipped-gap next-token-only request"));
         }
         if self.theta == self.clip && count <= self.cap {
-            return Err(InvalidPolicy("named policy permits every covered token".into()));
+            return Err(InvalidPolicy(
+                "named policy permits every covered token".into(),
+            ));
         }
         Ok(())
     }
@@ -185,14 +250,21 @@ impl ClippedGapPolicy {
     fn above_clip(&self, count: u32) -> u32 {
         let least = 1u32 << self.digit_shift;
         let k = self.cap.min(count);
-        if self.clip <= least { return k; }
-        let room = u128::from(count) * u128::from(self.theta - least) / u128::from(self.clip - least);
+        if self.clip <= least {
+            return k;
+        }
+        let room =
+            u128::from(count) * u128::from(self.theta - least) / u128::from(self.clip - least);
         room.min(u128::from(k)) as u32
     }
 }
 impl fmt::Display for ClippedGapPolicy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f,"clipped-gap C={} theta={} cap={} s={} sh={}", self.clip,self.theta,self.cap,self.scale,self.digit_shift)
+        write!(
+            f,
+            "clipped-gap C={} theta={} cap={} s={} sh={}",
+            self.clip, self.theta, self.cap, self.scale, self.digit_shift
+        )
     }
 }
 
@@ -208,24 +280,38 @@ pub struct AuthorizedClippedInference {
     has_next_token: bool,
 }
 impl AuthorizedClippedInference {
-    pub fn policy(&self) -> ClippedGapPolicy { self.policy }
-    pub fn first_covered_token(&self) -> u32 { self.first }
-    pub fn last_covered_token(&self) -> u32 { self.last }
-    pub fn above_clip_bound(&self) -> u32 { self.above_clip }
-    pub fn next_token(&self) -> Option<u32> { self.has_next_token.then(|| self.verified.token()) }
-    pub fn copy(&self) -> u32 { self.verified.copy() }
+    pub fn policy(&self) -> ClippedGapPolicy {
+        self.policy
+    }
+    pub fn first_covered_token(&self) -> u32 {
+        self.first
+    }
+    pub fn last_covered_token(&self) -> u32 {
+        self.last
+    }
+    pub fn above_clip_bound(&self) -> u32 {
+        self.above_clip
+    }
+    pub fn next_token(&self) -> Option<u32> {
+        self.has_next_token.then(|| self.verified.token())
+    }
+    pub fn copy(&self) -> u32 {
+        self.verified.copy()
+    }
 }
 
-pub fn verify_authorized_clipped(input: GlobalInputs<'_>, expected: ClippedGapPolicy)
-    -> Result<AuthorizedClippedInference, PublicVerificationError>
-{
+pub fn verify_authorized_clipped(
+    input: GlobalInputs<'_>,
+    expected: ClippedGapPolicy,
+) -> Result<AuthorizedClippedInference, PublicVerificationError> {
     use PublicVerificationError::{InvalidPolicy, UnsupportedProfile};
     if policy_field(input.policy, "version")? != "H821" {
         return Err(UnsupportedProfile("protocol version"));
     }
     let context = supported_context(input.policy)?;
     if policy_number(input.policy, "sT")?.checked_add(4) != Some(expected.digit_shift)
-        || policy_number(input.policy, "F")? != 24 {
+        || policy_number(input.policy, "F")? != 24
+    {
         return Err(UnsupportedProfile("not the supported step-table policy"));
     }
     if ClippedGapPolicy::from_policy(input.policy)? != expected {
@@ -233,20 +319,32 @@ pub fn verify_authorized_clipped(input: GlobalInputs<'_>, expected: ClippedGapPo
     }
     let request = flashprove_format::Request::parse(input.request, context as usize)
         .map_err(|e| InvalidPolicy(e.to_string()))?;
-    request.validate_window().map_err(|e| InvalidPolicy(e.to_string()))?;
-    if request.tokens.len() != context as usize { return Err(UnsupportedProfile("request context")); }
-    let token = flashprove_format::parse_next_token(input.reply).map_err(|e| InvalidPolicy(e.to_string()))?;
-    request.validate_next_token(token).map_err(|e| InvalidPolicy(e.to_string()))?;
+    request
+        .validate_window()
+        .map_err(|e| InvalidPolicy(e.to_string()))?;
+    if request.tokens.len() != context as usize {
+        return Err(UnsupportedProfile("request context"));
+    }
+    let token = flashprove_format::parse_next_token(input.reply)
+        .map_err(|e| InvalidPolicy(e.to_string()))?;
+    request
+        .validate_next_token(token)
+        .map_err(|e| InvalidPolicy(e.to_string()))?;
     let last = request.e.min(context - 1);
     let count = last.saturating_sub(request.r);
     expected.check(count, context)?;
     let has_next_token = request.e == context;
     // The same cryptographic acceptance path, including the existing
     // HeadCoverage and HeadLedgerBindings::bind_policy equations.
-    let verified = flashprove_walk::native_global_verify::verify(input).map_err(PublicVerificationError::Global)?;
+    let verified = flashprove_walk::native_global_verify::verify(input)
+        .map_err(PublicVerificationError::Global)?;
     Ok(AuthorizedClippedInference {
-        verified, policy: expected, first: request.r + 1, last,
-        above_clip: expected.above_clip(count), has_next_token,
+        verified,
+        policy: expected,
+        first: request.r + 1,
+        last,
+        above_clip: expected.above_clip(count),
+        has_next_token,
     })
 }
 
@@ -258,25 +356,44 @@ mod clipped_policy_tests {
         let p = ClippedGapPolicy::parse("clipped-gap,9244130,323343,1,16,8").unwrap();
         assert!(p.check(32, 64).is_ok());
         assert_eq!(p.above_clip(32), 1);
-        assert_eq!(p.to_string(), "clipped-gap C=9244130 theta=323343 cap=1 s=16 sh=8");
+        assert_eq!(
+            p.to_string(),
+            "clipped-gap C=9244130 theta=323343 cap=1 s=16 sh=8"
+        );
     }
     #[test]
     fn empty_and_exact_policies_refused() {
-        for s in ["clipped-gap,255,255,0,16,8", "clipped-gap,300,255,0,16,8", "clipped-gap,256,257,0,16,8", "clipped-gap,256,256,0,16,8", "clipped-gap,256,256,3,16,8"] {
+        for s in [
+            "clipped-gap,255,255,0,16,8",
+            "clipped-gap,300,255,0,16,8",
+            "clipped-gap,256,257,0,16,8",
+            "clipped-gap,256,256,0,16,8",
+            "clipped-gap,256,256,3,16,8",
+        ] {
             assert!(ClippedGapPolicy::parse(s).unwrap().check(3, 64).is_err());
         }
-        assert!(ClippedGapPolicy::parse("clipped-gap,256,256,3,16,8").unwrap().check(4, 64).is_ok());
+        assert!(ClippedGapPolicy::parse("clipped-gap,256,256,3,16,8")
+            .unwrap()
+            .check(4, 64)
+            .is_ok());
     }
     #[test]
     fn upstream_above_clip_examples() {
         let p = ClippedGapPolicy::parse("clipped-gap,100000,40000,64,16,8").unwrap();
-        assert_eq!(p.above_clip(32),12);
-        assert_eq!(p.above_clip(3),1);
-        assert_eq!(p.above_clip(2),0);
+        assert_eq!(p.above_clip(32), 12);
+        assert_eq!(p.above_clip(3), 1);
+        assert_eq!(p.above_clip(2), 0);
     }
     #[test]
     fn policy_syntax_fail_closed() {
-        for s in ["exact-match,256,256,0,16,8", "clipped-gap,01,256,0,16,8", "clipped-gap,256,256,0,16", "clipped-gap,256,256,0,16,8,0", "clipped-gap,256,256,0,16, 8", "clipped-gap,4294967296,256,0,16,8"] {
+        for s in [
+            "exact-match,256,256,0,16,8",
+            "clipped-gap,01,256,0,16,8",
+            "clipped-gap,256,256,0,16",
+            "clipped-gap,256,256,0,16,8,0",
+            "clipped-gap,256,256,0,16, 8",
+            "clipped-gap,4294967296,256,0,16,8",
+        ] {
             assert!(ClippedGapPolicy::parse(s).is_err());
         }
     }

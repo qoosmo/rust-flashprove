@@ -62,10 +62,10 @@ pub fn reconstruct_placed(policy: &[u8]) -> Result<(Forest, Vec<PlacedCall>), St
 
     // Restrict this first port to the exact reference
     // model family. General policy validation is separate.
-    let full = match (get("lt")?,get("L")?,get("d")?) {
-        (6,8,512)=>false,
-        (10,48,5120)=>true,
-        _=>return Err("LOOKUP PUBLIC: unsupported model geometry".into()),
+    let full = match (get("lt")?, get("L")?, get("d")?) {
+        (6, 8, 512) => false,
+        (10, 48, 5120) => true,
+        _ => return Err("LOOKUP PUBLIC: unsupported model geometry".into()),
     };
     for (key, expected) in [
         ("lt", if full { 10 } else { 6 }),
@@ -315,11 +315,12 @@ pub fn reconstruct_placed(policy: &[u8]) -> Result<(Forest, Vec<PlacedCall>), St
         );
     }
 
-    if !full && (forest.dt != 20
-        || forest.nt != 9
-        || forest.rk != 4
-        || forest.table_variables() != 19
-        || forest.plane_columns(13)? != 2048)
+    if !full
+        && (forest.dt != 20
+            || forest.nt != 9
+            || forest.rk != 4
+            || forest.table_variables() != 19
+            || forest.plane_columns(13)? != 2048)
     {
         return Err("LOOKUP PUBLIC: reference geometry mismatch".into());
     }

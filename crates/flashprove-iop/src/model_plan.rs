@@ -86,10 +86,10 @@ impl ModelPlan {
             }
         }
 
-        let full = match (number(&p,"lt")?,number(&p,"L")?,number(&p,"d")?) {
-            (6,8,512)=>false,
-            (10,48,5120)=>true,
-            _=>return Err("PLAN: unsupported model geometry".into()),
+        let full = match (number(&p, "lt")?, number(&p, "L")?, number(&p, "d")?) {
+            (6, 8, 512) => false,
+            (10, 48, 5120) => true,
+            _ => return Err("PLAN: unsupported model geometry".into()),
         };
         for (k, v) in [
             ("lt", if full { 10 } else { 6 }),
@@ -122,7 +122,9 @@ impl ModelPlan {
 
         let tokens = 1_u64 << number(&p, "lt")?;
         let lam = 1_u64 << number(&p, "ll")?;
-        if group as u64 >= number(&p,"L")?/lam { return Err("PLAN: invalid group".into()); }
+        if group as u64 >= number(&p, "L")? / lam {
+            return Err("PLAN: invalid group".into());
+        }
         let lamm = lam / 2;
         let s2 = 1_u64 << (number(&p, "la")? - number(&p, "lt")?);
 

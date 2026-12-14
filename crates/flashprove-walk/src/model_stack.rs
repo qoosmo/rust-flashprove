@@ -35,38 +35,93 @@ pub struct StackGeometry {
 }
 impl StackGeometry {
     pub(crate) fn small() -> Self {
-        Self { bits: STACK_BITS, d:512, dq:512, f:1024, fe:512, ne:4, layers:8, cells:27674 }
+        Self {
+            bits: STACK_BITS,
+            d: 512,
+            dq: 512,
+            f: 1024,
+            fe: 512,
+            ne: 4,
+            layers: 8,
+            cells: 27674,
+        }
     }
-    pub fn from_policy(policy:&[u8], group:usize)->Result<Self,String> {
+    pub fn from_policy(policy: &[u8], group: usize) -> Result<Self, String> {
         use crate::native_model_callbacks::CallbackConfiguration;
-        use crate::native_model_own::{layer_spec_from_policy,layer_inner_inventory};
-        let cfg=CallbackConfiguration::from_policy(policy)?;
-        let spec=layer_spec_from_policy(policy,group,cfg.ledger)?;
-        if spec.ll!=2 || !spec.routed || !spec.with_terms || spec.never_sent!=3 || spec.weight_claims!=32 {
+        use crate::native_model_own::{layer_inner_inventory, layer_spec_from_policy};
+        let cfg = CallbackConfiguration::from_policy(policy)?;
+        let spec = layer_spec_from_policy(policy, group, cfg.ledger)?;
+        if spec.ll != 2
+            || !spec.routed
+            || !spec.with_terms
+            || spec.never_sent != 3
+            || spec.weight_claims != 32
+        {
             return Err("STACK: unsupported routed group geometry".into());
         }
-        let text=std::str::from_utf8(policy).map_err(|e|e.to_string())?;
-        let mut numbers=std::collections::BTreeMap::new();
+        let text = std::str::from_utf8(policy).map_err(|e| e.to_string())?;
+        let mut numbers = std::collections::BTreeMap::new();
         for line in text.lines() {
-            let words:Vec<_>=line.split('#').next().unwrap_or("").split_whitespace().collect();
-            if words.len()==2 {if let Ok(v)=words[1].parse::<usize>() {
-                if numbers.insert(words[0],v).is_some(){return Err("STACK: duplicate policy number".into());}
-            }}
+            let words: Vec<_> = line
+                .split('#')
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .collect();
+            if words.len() == 2 {
+                if let Ok(v) = words[1].parse::<usize>() {
+                    if numbers.insert(words[0], v).is_some() {
+                        return Err("STACK: duplicate policy number".into());
+                    }
+                }
+            }
         }
-        let n=|k:&str|numbers.get(k).copied().ok_or_else(||format!("STACK: missing {k}"));
-        let d=n("d")?;let f=n("f")?;let fe=n("fe")?;let ne=n("NE")?;
-        let dq=n("H")?.checked_mul(n("dh")?).ok_or("STACK: query width overflow")?;
-        let layers=n("L")?;
-        if [d,dq,f,fe,ne].iter().any(|&v|v==0 || v>1<<20) || fe>f || group>=layers/4 || layers%4!=0 {
+        let n = |k: &str| {
+            numbers
+                .get(k)
+                .copied()
+                .ok_or_else(|| format!("STACK: missing {k}"))
+        };
+        let d = n("d")?;
+        let f = n("f")?;
+        let fe = n("fe")?;
+        let ne = n("NE")?;
+        let dq = n("H")?
+            .checked_mul(n("dh")?)
+            .ok_or("STACK: query width overflow")?;
+        let layers = n("L")?;
+        if [d, dq, f, fe, ne].iter().any(|&v| v == 0 || v > 1 << 20)
+            || fe > f
+            || group >= layers / 4
+            || layers % 4 != 0
+        {
             return Err("STACK: invalid policy dimensions".into());
         }
-        let cells=usize::try_from(layer_inner_inventory(4,2,d as u64,dq as u64,f as u64,fe as u64,ne as u64)?)
-            .map_err(|_|"STACK: cells overflow")?;
-        let bits=spec.lams as usize;
-        if bits==0 || bits>32 || cells.checked_next_power_of_two().ok_or("STACK: domain overflow")?.trailing_zeros() as usize!=bits {
+        let cells = usize::try_from(layer_inner_inventory(
+            4, 2, d as u64, dq as u64, f as u64, fe as u64, ne as u64,
+        )?)
+        .map_err(|_| "STACK: cells overflow")?;
+        let bits = spec.lams as usize;
+        if bits == 0
+            || bits > 32
+            || cells
+                .checked_next_power_of_two()
+                .ok_or("STACK: domain overflow")?
+                .trailing_zeros() as usize
+                != bits
+        {
             return Err("STACK: invalid sumcheck domain".into());
         }
-        Ok(Self{bits,d,dq,f,fe,ne,layers,cells})
+        Ok(Self {
+            bits,
+            d,
+            dq,
+            f,
+            fe,
+            ne,
+            layers,
+            cells,
+        })
     }
 }
 
@@ -130,24 +185,40 @@ pub fn run_at(
     if state.next_slot != 1832 || state.equations.len() != 77 {
         return Err("STACK: initial state mismatch".into());
     }
-    run_with_geometry(proof,chain,state,jf,kt,StackGeometry::small())
+    run_with_geometry(proof, chain, state, jf, kt, StackGeometry::small())
 }
 
 /// Dynamic entry used by the first layer audit. The cursor is established by
 /// the preceding checked token reduction; no fixture round number is an input.
 pub fn run_policy(
-    proof:&[u8],chain:&ChainWalk,state:&mut LookupState,jf:&U3Equation,kt:&Affine,
-    policy:&[u8],group:usize,
-)->Result<StackState,String>{
-    run_with_geometry(proof,chain,state,jf,kt,StackGeometry::from_policy(policy,group)?)
+    proof: &[u8],
+    chain: &ChainWalk,
+    state: &mut LookupState,
+    jf: &U3Equation,
+    kt: &Affine,
+    policy: &[u8],
+    group: usize,
+) -> Result<StackState, String> {
+    run_with_geometry(
+        proof,
+        chain,
+        state,
+        jf,
+        kt,
+        StackGeometry::from_policy(policy, group)?,
+    )
 }
 
 fn run_with_geometry(
-    proof:&[u8],chain:&ChainWalk,state:&mut LookupState,jf:&U3Equation,kt:&Affine,
-    geometry:StackGeometry,
-)->Result<StackState,String>{
-    let bits=geometry.bits;
-    let hp=2*bits+3;
+    proof: &[u8],
+    chain: &ChainWalk,
+    state: &mut LookupState,
+    jf: &U3Equation,
+    kt: &Affine,
+    geometry: StackGeometry,
+) -> Result<StackState, String> {
+    let bits = geometry.bits;
+    let hp = 2 * bits + 3;
     let start_at = state.at;
     let start_slot = state.next_slot;
     let start_equations = state.equations.len();
@@ -275,12 +346,16 @@ fn run_with_geometry(
     // IMPORTANT: do not append pending to the
     // completed equations. S0 is unresolved.
     if std::env::var_os("FP_MIG01_STACK_TRACE").is_some() {
-        trace_value("target",0,target);
-        trace_value("epsilon",0,epsilon);
-        trace_value("batching",0,batching);
-        trace_value("running",0,reduction.row_target);
-        for (j,&v) in reduction.point.iter().rev().enumerate(){trace_value("point",j as u64,v);}
-        for (j,&v) in reduction.ends.iter().enumerate(){trace_value("end",j as u64,v);}
+        trace_value("target", 0, target);
+        trace_value("epsilon", 0, epsilon);
+        trace_value("batching", 0, batching);
+        trace_value("running", 0, reduction.row_target);
+        for (j, &v) in reduction.point.iter().rev().enumerate() {
+            trace_value("point", j as u64, v);
+        }
+        for (j, &v) in reduction.ends.iter().enumerate() {
+            trace_value("end", j as u64, v);
+        }
     }
     Ok(StackState {
         geometry,
@@ -302,13 +377,26 @@ fn run_with_geometry(
 }
 
 /// Diagnostic outputs are canonical field limbs, not proof inputs.
-pub(crate) fn trace_value(label:&str,index:u64,v:E){
-    let bytes=v.to_le_bytes();
-    let word=|j:usize|u64::from_le_bytes(bytes[8*j..8*j+8].try_into().unwrap());
-    println!("STACK_ORACLE {label} {index} {} {} {}",word(0),word(1),word(2));
+pub(crate) fn trace_value(label: &str, index: u64, v: E) {
+    let bytes = v.to_le_bytes();
+    let word = |j: usize| u64::from_le_bytes(bytes[8 * j..8 * j + 8].try_into().unwrap());
+    println!(
+        "STACK_ORACLE {label} {index} {} {} {}",
+        word(0),
+        word(1),
+        word(2)
+    );
 }
-pub(crate) fn trace_form(label:&str,form:&U3Equation){
-    trace_value(&format!("{label}_constant"),0,form.hidden.constant);
-    for (&i,&v) in &form.entries {if v!=E::ZERO {trace_value(&format!("{label}_array"),i,v);}}
-    for (&i,&v) in &form.hidden.slots {if v!=E::ZERO {trace_value(&format!("{label}_slot"),u64::from(i),v);}}
+pub(crate) fn trace_form(label: &str, form: &U3Equation) {
+    trace_value(&format!("{label}_constant"), 0, form.hidden.constant);
+    for (&i, &v) in &form.entries {
+        if v != E::ZERO {
+            trace_value(&format!("{label}_array"), i, v);
+        }
+    }
+    for (&i, &v) in &form.hidden.slots {
+        if v != E::ZERO {
+            trace_value(&format!("{label}_slot"), u64::from(i), v);
+        }
+    }
 }

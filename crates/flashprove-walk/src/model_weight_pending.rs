@@ -350,8 +350,6 @@ mod tests {
     }
 }
 
-
-
 /// Native reduction of all request pending weight claims.
 ///
 /// The output remains a linear claim to be authenticated
@@ -373,12 +371,7 @@ pub fn reduce_batt(
     original: &[flashprove_iop::psc_relations::MaskId],
     round: usize,
 ) -> Result<BattPending, String> {
-    use flashprove_iop::psc_relations::{
-        BattClaim,
-        BattInput,
-        MaskTerm,
-        eq_eval,
-    };
+    use flashprove_iop::psc_relations::{eq_eval, BattClaim, BattInput, MaskTerm};
 
     use crate::psc_channel::PscChannel;
 
@@ -395,15 +388,12 @@ pub fn reduce_batt(
     }
 
     for p in pending {
-        if p.matrix_rows() != rows
-            || p.psi().len() != k
-            || p.beta() == E::ZERO
-        {
+        if p.matrix_rows() != rows || p.psi().len() != k || p.beta() == E::ZERO {
             return Err("LIN BATT: invalid claim geometry".into());
         }
     }
 
-    let fresh_count = 1 + 2*k;
+    let fresh_count = 1 + 2 * k;
 
     let capacity = session.left(index_masks)?;
 
@@ -413,11 +403,7 @@ pub fn reduce_batt(
 
     let mut inputs = Vec::with_capacity(expected);
 
-    for (j,(p,id)) in pending
-        .iter()
-        .zip(original.iter())
-        .enumerate()
-    {
+    for (j, (p, id)) in pending.iter().zip(original.iter()).enumerate() {
         if id.oracle != index_masks {
             return Err("LIN BATT: foreign mask".into());
         }
@@ -443,39 +429,37 @@ pub fn reduce_batt(
         );
     }
 
-    let rec = chain.rounds.get(round-1)
+    let rec = chain
+        .rounds
+        .get(round - 1)
         .ok_or("LIN BATT: missing batching round")?;
 
-    if rec.round != round as u64
-        || rec.name != "BAT-sigma"
-        || rec.message_bytes != 0
-    {
+    if rec.round != round as u64 || rec.name != "BAT-sigma" || rec.message_bytes != 0 {
         return Err("LIN BATT: unexpected batching round".into());
     }
 
-    let mut draw = chain.draw(round as u64)
+    let mut draw = chain
+        .draw(round as u64)
         .ok_or("LIN BATT: missing batching challenge")?;
 
-    let x = draw.extension()
+    let x = draw
+        .extension()
         .map_err(|_| "LIN BATT: invalid challenge")?;
 
-    let claim = BattClaim::new(inputs,x)?;
+    let claim = BattClaim::new(inputs, x)?;
 
     if claim.fresh_mask_count() != fresh_count {
         return Err("LIN BATT: hiding count".into());
     }
 
-    let fresh = session.take_masks(
-        index_masks,
-        fresh_count,
-    )?;
+    let fresh = session.take_masks(index_masks, fresh_count)?;
 
     // Independent input-target reconstruction.
     let mut power = E::ONE;
     let mut expected_target = E::ZERO;
 
     for p in pending {
-        expected_target += power*p.target();
+        expected_target += power * p.target();
         power *= x;
     }
 
@@ -483,30 +467,26 @@ pub fn reduce_batt(
         return Err("LIN BATT: input target mismatch".into());
     }
 
-    let epsilon_round = round+1;
+    let epsilon_round = round + 1;
 
-    let epsilon_record = chain.rounds
-        .get(epsilon_round-1)
+    let epsilon_record = chain
+        .rounds
+        .get(epsilon_round - 1)
         .ok_or("LIN BATT: missing epsilon round")?;
 
-    if epsilon_record.name != "PSC epsilon"
-        || epsilon_record.message_bytes != 24
-    {
+    if epsilon_record.name != "PSC epsilon" || epsilon_record.message_bytes != 24 {
         return Err("LIN BATT: epsilon geometry".into());
     }
 
-    let mut epsilon_draw = chain.draw(
-        epsilon_round as u64
-    ).ok_or("LIN BATT: missing epsilon")?;
+    let mut epsilon_draw = chain
+        .draw(epsilon_round as u64)
+        .ok_or("LIN BATT: missing epsilon")?;
 
-    let epsilon = epsilon_draw.extension()
+    let epsilon = epsilon_draw
+        .extension()
         .map_err(|_| "LIN BATT: invalid epsilon")?;
 
-    let mut channel = PscChannel::new(
-        proof,
-        chain,
-        round,
-    )?;
+    let mut channel = PscChannel::new(proof, chain, round)?;
 
     let reduction = claim.reduce(&mut channel)?;
 
@@ -519,34 +499,28 @@ pub fn reduce_batt(
         return Err("LIN BATT: output geometry".into());
     }
 
-    let next_round = channel.next_index()+1;
+    let next_round = channel.next_index() + 1;
 
-    if next_round != round+k+2 {
+    if next_round != round + k + 2 {
         return Err("LIN BATT: transcript cursor".into());
     }
 
     // Independently reconstruct the kept coefficients.
     let mut chi = E::ONE;
-    let mut weights = vec![E::ZERO;rows];
+    let mut weights = vec![E::ZERO; rows];
 
-    for (j,p) in pending.iter().enumerate() {
-        let a = epsilon*chi*eq_eval(
-            p.psi(),
-            &reduction.point,
-        )?;
+    for (j, p) in pending.iter().enumerate() {
+        let a = epsilon * chi * eq_eval(p.psi(), &reduction.point)?;
 
         if a != reduction.kept_coefficients[j] {
             return Err("LIN BATT: kept coefficient mismatch".into());
         }
 
-        for (y,&v) in p.values().iter().enumerate() {
-            weights[p.first()+y] += a*v;
+        for (y, &v) in p.values().iter().enumerate() {
+            weights[p.first() + y] += a * v;
         }
 
-        println!(
-            "LIN_BATT_WEIGHT_SCALE claim={} value={:?}",
-            j,a,
-        );
+        println!("LIN_BATT_WEIGHT_SCALE claim={} value={:?}", j, a,);
 
         chi *= x;
     }
@@ -556,9 +530,8 @@ pub fn reduce_batt(
     for y in 0..rows {
         let mut v = E::ZERO;
 
-        for (j,p) in pending.iter().enumerate() {
-            v += reduction.kept_coefficients[j]
-                *p.row_coefficient(y);
+        for (j, p) in pending.iter().enumerate() {
+            v += reduction.kept_coefficients[j] * p.row_coefficient(y);
         }
 
         if v != weights[y] {
@@ -571,113 +544,83 @@ pub fn reduce_batt(
     for term in &claim.masks {
         masks.push(MaskTerm {
             id: term.id,
-            coeff: term.coeff
-                *reduction.old_mask_factor,
+            coeff: term.coeff * reduction.old_mask_factor,
         });
     }
 
-    for (&id,&coeff) in fresh.iter()
-        .zip(reduction.fresh_hp.iter())
-    {
-        masks.push(MaskTerm { id,coeff });
+    for (&id, &coeff) in fresh.iter().zip(reduction.fresh_hp.iter()) {
+        masks.push(MaskTerm { id, coeff });
     }
 
-    if masks.len() != expected+fresh_count {
+    if masks.len() != expected + fresh_count {
         return Err("LIN BATT: mask inventory".into());
     }
 
-    let mut seen =
-        std::collections::BTreeSet::new();
+    let mut seen = std::collections::BTreeSet::new();
 
     for m in &masks {
-        if m.id.oracle != index_masks
-            || !seen.insert((m.id.oracle,m.id.index))
-        {
+        if m.id.oracle != index_masks || !seen.insert((m.id.oracle, m.id.index)) {
             return Err("LIN BATT: mask provenance".into());
         }
 
         println!(
             "LIN_BATT_OUTPUT_MASK oracle={} index={} coeff={:?}",
-            m.id.oracle,
-            m.id.index,
-            m.coeff,
+            m.id.oracle, m.id.index, m.coeff,
         );
     }
 
-    if session.left(index_masks)?
-        != capacity - fresh_count as u32
-    {
+    if session.left(index_masks)? != capacity - fresh_count as u32 {
         return Err("LIN BATT: live ledger mismatch".into());
     }
 
-    println!("LIN_BATT_X={:?}",x);
-    println!("LIN_BATT_EPSILON={:?}",epsilon);
-    println!("LIN_BATT_INPUT_TARGET={:?}",claim.target);
-    println!("LIN_BATT_TARGET={:?}",reduction.row_target);
+    println!("LIN_BATT_X={:?}", x);
+    println!("LIN_BATT_EPSILON={:?}", epsilon);
+    println!("LIN_BATT_INPUT_TARGET={:?}", claim.target);
+    println!("LIN_BATT_TARGET={:?}", reduction.row_target);
 
-    for (j,&v) in reduction.point.iter().enumerate() {
-        println!(
-            "LIN_BATT_GAMMA index={} value={:?}",
-            j,v,
-        );
+    for (j, &v) in reduction.point.iter().enumerate() {
+        println!("LIN_BATT_GAMMA index={} value={:?}", j, v,);
     }
 
-    println!(
-        "LIN_BATT_ROW_COEFFICIENTS={}/{}",
-        rows,rows,
-    );
+    println!("LIN_BATT_ROW_COEFFICIENTS={}/{}", rows, rows,);
 
     println!(
         "LIN_BATT_ROW_NONZERO={}",
-        weights.iter().filter(|&&v|v!=E::ZERO).count(),
+        weights.iter().filter(|&&v| v != E::ZERO).count(),
     );
 
     println!(
         "LIN_BATT_LIVE_MASKS={}/{}",
         masks.len(),
-        expected+fresh_count,
+        expected + fresh_count,
     );
 
-    println!(
-        "LIN_BATT_MASKS_LEFT={}",
-        session.left(index_masks)?,
-    );
+    println!("LIN_BATT_MASKS_LEFT={}", session.left(index_masks)?,);
 
-    println!(
-        "LIN_BATT_NEXT_ROUND={}",
-        next_round,
-    );
+    println!("LIN_BATT_NEXT_ROUND={}", next_round,);
 
     println!("LIN_BATT_KEPT_COEFFICIENTS=PASS");
     println!("LIN_BATT_ROW_RECONSTRUCTION=PASS");
     println!("LIN_BATT_LIVE_REDUCTION=PASS");
-
 
     // RUSTFLASH_BATT_DENSE_WEIGHTS
     if std::env::var_os("RUSTFLASH_BATT_DENSE").is_some() {
         let dense = &weights;
 
         if dense.len() != 59392 {
-            return Err(
-                "BATT diagnostic: unexpected logical row count".into()
-            );
+            return Err("BATT diagnostic: unexpected logical row count".into());
         }
 
         let mut nonzero = 0_usize;
 
         for y in 0..65536_usize {
-            let v = dense.get(y)
-                .copied()
-                .unwrap_or(E::ZERO);
+            let v = dense.get(y).copied().unwrap_or(E::ZERO);
 
             if v != E::ZERO {
                 nonzero += 1;
             }
 
-            println!(
-                "RUST_BATT_DENSE row={} value={:?}",
-                y,v,
-            );
+            println!("RUST_BATT_DENSE row={} value={:?}", y, v,);
         }
 
         println!(
@@ -687,7 +630,7 @@ pub fn reduce_batt(
         );
     }
 
-Ok(BattPending {
+    Ok(BattPending {
         point: reduction.point,
         weights,
         masks,
@@ -695,8 +638,6 @@ Ok(BattPending {
         next_round,
     })
 }
-
-
 
 /// State preserved across the shared LIN chain.
 ///
@@ -718,85 +659,51 @@ pub fn admit_lin_first(
     session: &mut flashprove_iop::psc_session::PscSession,
     book: &mut flashprove_iop::book::TreeBook,
     claim: BattPending,
-) -> Result<LinFirstLive,String> {
+) -> Result<LinFirstLive, String> {
     use flashprove_iop::book::OracleNotice;
 
-    use flashprove_iop::relation::{
-        Part,
-        Row,
-        RowKind,
-        VectorLay,
-    };
+    use flashprove_iop::relation::{Part, Row, RowKind, VectorLay};
 
-    use flashprove_iop::shapes::{
-        LinShape,
-        OracleShape,
-    };
+    use flashprove_iop::shapes::{LinShape, OracleShape};
 
-    use flashprove_iop::{
-        send,
-        tensor::Tensor,
-    };
+    use flashprove_iop::{send, tensor::Tensor};
 
-    use flashprove_transcript::{
-        first_query::parse_parameters,
-        RoundKind,
-    };
+    use flashprove_transcript::{first_query::parse_parameters, RoundKind};
 
     // The LIN shape comes from the bound first query.
-    let parsed =
-        parse_parameters(parameters)
-            .map_err(|e|e.to_string())?;
+    let parsed = parse_parameters(parameters).map_err(|e| e.to_string())?;
 
-    let mut items = parsed.items.iter()
-        .filter(|i|
-            i.name == "the test on the table"
-        );
+    let mut items = parsed
+        .items
+        .iter()
+        .filter(|i| i.name == "the test on the table");
 
-    let item = items.next()
-        .ok_or("LIN FIRST: missing shape")?;
+    let item = items.next().ok_or("LIN FIRST: missing shape")?;
 
     if items.next().is_some() {
-        return Err(
-            "LIN FIRST: duplicate shape".into()
-        );
+        return Err("LIN FIRST: duplicate shape".into());
     }
 
-    let shape =
-        LinShape::parse(&item.value)
-            .map_err(|e|e.to_string())?;
+    let shape = LinShape::parse(&item.value).map_err(|e| e.to_string())?;
 
-    if let Some(fault) =
-        shape.fault_with(session.statement().codes())
-    {
-        return Err(format!(
-            "LIN FIRST: invalid shape: {fault}"
-        ));
+    if let Some(fault) = shape.fault_with(session.statement().codes()) {
+        return Err(format!("LIN FIRST: invalid shape: {fault}"));
     }
 
     if claim.point.len() != shape.k_col() as usize
         || claim.weights.len() != shape.matrix_rows as usize
     {
-        return Err(
-            "LIN FIRST: invalid BATT geometry".into()
-        );
+        return Err("LIN FIRST: invalid BATT geometry".into());
     }
 
-    let w_code = shape.w.code
-        .ok_or("LIN FIRST: W has no main code")?;
+    let w_code = shape.w.code.ok_or("LIN FIRST: W has no main code")?;
 
-    let lay = VectorLay::of(
-        session.statement().codes(),
-        &shape.w,
-        shape.w_rows_high,
-    );
+    let lay = VectorLay::of(session.statement().codes(), &shape.w, shape.w_rows_high);
 
     let columns = 1_u64 << shape.k_col();
 
     if columns > (1_u64 << lay.bits()) {
-        return Err(
-            "LIN FIRST: W does not fit".into()
-        );
+        return Err("LIN FIRST: W does not fit".into());
     }
 
     println!(
@@ -811,7 +718,6 @@ pub fn admit_lin_first(
         shape.masks_ahead,
     );
 
-
     // LIN admission must preserve all incoming
     // mask ledgers, regardless of oracle numbering.
 
@@ -820,19 +726,14 @@ pub fn admit_lin_first(
         let mut ledgers = std::collections::BTreeMap::new();
 
         for m in &claim.masks {
-            if !seen.insert((m.id.oracle,m.id.index)) {
-                return Err(
-                    "LIN FIRST: duplicate incoming mask".into()
-                );
+            if !seen.insert((m.id.oracle, m.id.index)) {
+                return Err("LIN FIRST: duplicate incoming mask".into());
             }
 
             let oracle = m.id.oracle;
 
             if !ledgers.contains_key(&oracle) {
-                ledgers.insert(
-                    oracle,
-                    session.left(oracle)?
-                );
+                ledgers.insert(oracle, session.left(oracle)?);
             }
         }
 
@@ -840,12 +741,10 @@ pub fn admit_lin_first(
     };
 
     // Reproduce lin_message_w(S).
-    let mut notices = vec![
-        OracleNotice {
-            shape: shape.w,
-            leaf_class: shape.w_leaf_class,
-        },
-    ];
+    let mut notices = vec![OracleNotice {
+        shape: shape.w,
+        leaf_class: shape.w_leaf_class,
+    }];
 
     if shape.own_split_needed() {
         notices.push(OracleNotice {
@@ -855,7 +754,9 @@ pub fn admit_lin_first(
     }
 
     if shape.masks_ahead {
-        let stage = shape.test_own.first()
+        let stage = shape
+            .test_own
+            .first()
             .ok_or("LIN FIRST: missing own test")?;
 
         notices.push(OracleNotice {
@@ -873,137 +774,88 @@ pub fn admit_lin_first(
 
     let round = claim.next_round;
 
-    let read_round = |
-        r:usize,
-        name:&str,
-        kind:RoundKind,
-    | -> Result<&[u8],String> {
-        let rec = chain.rounds.get(r-1)
-            .ok_or("LIN FIRST: missing round")?;
+    let read_round = |r: usize, name: &str, kind: RoundKind| -> Result<&[u8], String> {
+        let rec = chain.rounds.get(r - 1).ok_or("LIN FIRST: missing round")?;
 
-        if rec.round != r as u64
-            || rec.name != name
-            || rec.kind != kind
-        {
-            return Err(format!(
-                "LIN FIRST: unexpected round {r}"
-            ));
+        if rec.round != r as u64 || rec.name != name || rec.kind != kind {
+            return Err(format!("LIN FIRST: unexpected round {r}"));
         }
 
-        let end = rec.message_offset
+        let end = rec
+            .message_offset
             .checked_add(rec.message_bytes)
             .ok_or("LIN FIRST: message overflow")?;
 
-        proof.get(rec.message_offset..end)
-            .ok_or_else(||
-                "LIN FIRST: truncated message".into()
-            )
+        proof
+            .get(rec.message_offset..end)
+            .ok_or_else(|| "LIN FIRST: truncated message".into())
     };
 
-    let seed_bytes = read_round(
-        round,
-        "SEND seed",
-        RoundKind::Seed,
-    )?;
+    let seed_bytes = read_round(round, "SEND seed", RoundKind::Seed)?;
 
-    let answer_bytes = read_round(
-        round+1,
-        "SEND answer",
-        RoundKind::Empty,
-    )?;
+    let answer_bytes = read_round(round + 1, "SEND answer", RoundKind::Empty)?;
 
-    let shapes:Vec<_> = notices.iter()
-        .map(|n|n.shape)
-        .collect();
+    let shapes: Vec<_> = notices.iter().map(|n| n.shape).collect();
 
-    let expected_answers:usize = shapes.iter()
-        .map(|s|s.answers as usize)
-        .sum();
+    let expected_answers: usize = shapes.iter().map(|s| s.answers as usize).sum();
 
-    if answer_bytes.len() != 24*expected_answers {
-        return Err(
-            "LIN FIRST: answer count".into()
-        );
+    if answer_bytes.len() != 24 * expected_answers {
+        return Err("LIN FIRST: answer count".into());
     }
 
     let answers = answer_bytes
         .chunks_exact(24)
-        .map(|b|E::from_le_bytes(b)
-            .map_err(|_|"LIN FIRST: noncanonical answer")
-        )
-        .collect::<Result<Vec<_>,_>>()?;
+        .map(|b| E::from_le_bytes(b).map_err(|_| "LIN FIRST: noncanonical answer"))
+        .collect::<Result<Vec<_>, _>>()?;
 
-    let (bits,count) = send::seed_shape(
-        session.statement().codes(),
-        &shapes,
-    );
+    let (bits, count) = send::seed_shape(session.statement().codes(), &shapes);
 
-    let mut draw = chain.draw(round as u64)
+    let mut draw = chain
+        .draw(round as u64)
         .ok_or("LIN FIRST: missing seed draw")?;
 
     let mut seeds = Vec::new();
 
     for _ in 0..count {
         let z = (0..bits)
-            .map(|_|draw.extension()
-                .map_err(|e|e.to_string())
-            )
-            .collect::<Result<Vec<_>,_>>()?;
+            .map(|_| draw.extension().map_err(|e| e.to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
 
-        let beta = draw.extension_nonzero()
-            .map_err(|e|e.to_string())?;
+        let beta = draw.extension_nonzero().map_err(|e| e.to_string())?;
 
-        seeds.push(send::SampleSeed {
-            z,
-            beta,
-        });
+        seeds.push(send::SampleSeed { z, beta });
     }
 
     // Register W and any riding messages through
     // the existing live statement and TreeBook.
     let first_tree = book.trees();
 
-    let ids = session.enter_send(
-        book,
-        &notices,
-    )?;
+    let ids = session.enter_send(book, &notices)?;
 
-    let new_trees = book.trees()-first_tree;
+    let new_trees = book.trees() - first_tree;
 
-    if seed_bytes.len() != 32*new_trees {
-        return Err(
-            "LIN FIRST: commitment count".into()
-        );
+    if seed_bytes.len() != 32 * new_trees {
+        return Err("LIN FIRST: commitment count".into());
     }
 
-    for (j,root) in seed_bytes
-        .chunks_exact(32)
-        .enumerate()
-    {
-        let recorded = chain.roots
-            .get(first_tree+j)
+    for (j, root) in seed_bytes.chunks_exact(32).enumerate() {
+        let recorded = chain
+            .roots
+            .get(first_tree + j)
             .ok_or("LIN FIRST: missing root")?;
 
         if root != recorded.as_slice() {
-            return Err(
-                "LIN FIRST: root mismatch".into()
-            );
+            return Err("LIN FIRST: root mismatch".into());
         }
 
         println!(
             "LIN_FIRST_ROOT tree={} root={}",
-            first_tree+j,
-            root.iter()
-                .map(|b|format!("{b:02x}"))
-                .collect::<String>(),
+            first_tree + j,
+            root.iter().map(|b| format!("{b:02x}")).collect::<String>(),
         );
     }
 
-    session.admit_send(
-        &ids,
-        &seeds,
-        &answers,
-    )?;
+    session.admit_send(&ids, &seeds, &answers)?;
 
     let w = ids[0];
 
@@ -1020,55 +872,37 @@ pub fn admit_lin_first(
     };
 
     // Reproduce lin_first_rows(S).
-    let group = session.new_group(
-        "LIN: a request's own rows",
-        w_code,
-        shape.own_mask_code,
-    )?;
+    let group = session.new_group("LIN: a request's own rows", w_code, shape.own_mask_code)?;
 
-    let mut input_oracles =
-        std::collections::BTreeSet::new();
+    let mut input_oracles = std::collections::BTreeSet::new();
 
     for m in &claim.masks {
         input_oracles.insert(m.id.oracle);
     }
 
     for &o in &input_oracles {
-        session.join(group,o,false)?;
+        session.join(group, o, false)?;
     }
 
-    session.join(group,w,false)?;
+    session.join(group, w, false)?;
 
     if let Some(o) = split {
-        session.join(group,o,false)?;
+        session.join(group, o, false)?;
     }
 
     // Reproduce lin_eval_row(S).
-    let mut row = Row::new(
-        "LIN: the claim on W",
-        RowKind::Plain,
-    );
+    let mut row = Row::new("LIN: the claim on W", RowKind::Plain);
 
     row.target = claim.target;
 
     for m in &claim.masks {
-        row.add_unit(
-            m.id.oracle,
-            Part::Mask,
-            u64::from(m.id.index),
-            m.coeff,
-        );
+        row.add_unit(m.id.oracle, Part::Mask, u64::from(m.id.index), m.coeff);
     }
 
     row.add(
         w,
         Part::Main,
-        lay.on_table(
-            Tensor::eq(
-                &claim.point,
-                E::ONE,
-            )
-        ),
+        lay.on_table(Tensor::eq(&claim.point, E::ONE)),
     );
 
     // Independent coefficient reconstruction.
@@ -1078,30 +912,21 @@ pub fn admit_lin_first(
         let logical = lay.entry_at(physical);
 
         let expected = if logical < columns {
-            claim.point.iter()
-                .enumerate()
-                .fold(E::ONE,|a,(j,&z)| {
-                    a * if (logical>>j)&1 == 1 {
-                        z
-                    } else {
-                        E::ONE-z
-                    }
-                })
+            claim.point.iter().enumerate().fold(E::ONE, |a, (j, &z)| {
+                a * if (logical >> j) & 1 == 1 {
+                    z
+                } else {
+                    E::ONE - z
+                }
+            })
         } else {
             E::ZERO
         };
 
-        let actual =
-            row.coefficient(
-                w,
-                Part::Main,
-                physical,
-            );
+        let actual = row.coefficient(w, Part::Main, physical);
 
         if actual != expected {
-            return Err(format!(
-                "LIN FIRST: W coefficient mismatch at {physical}"
-            ));
+            return Err(format!("LIN FIRST: W coefficient mismatch at {physical}"));
         }
     }
 
@@ -1111,29 +936,20 @@ pub fn admit_lin_first(
     let st = session.statement();
 
     for &o in &input_oracles {
-        let bits =
-            st.table_bits(o,Part::Mask);
+        let bits = st.table_bits(o, Part::Mask);
 
-        for j in 0..(1_u64<<bits) {
-            let expected = claim.masks.iter()
-                .filter(|m|
-                    m.id.oracle == o
-                    && u64::from(m.id.index)==j
-                )
-                .fold(E::ZERO,|a,m|
-                    a+m.coeff
-                );
+        for j in 0..(1_u64 << bits) {
+            let expected = claim
+                .masks
+                .iter()
+                .filter(|m| m.id.oracle == o && u64::from(m.id.index) == j)
+                .fold(E::ZERO, |a, m| a + m.coeff);
 
-            if row.coefficient(o,Part::Mask,j)
-                != expected
-            {
-                return Err(
-                    "LIN FIRST: mask coefficient mismatch".into()
-                );
+            if row.coefficient(o, Part::Mask, j) != expected {
+                return Err("LIN FIRST: mask coefficient mismatch".into());
             }
         }
     }
-
 
     // RUSTFLASH_LIN_LIVE_PHYSICAL: Eval
     if std::env::var_os("RUSTFLASH_LIN_PHYSICAL").is_some() {
@@ -1144,39 +960,32 @@ pub fn admit_lin_first(
                 logical,
                 physical,
                 w,
-                row.coefficient(w,Part::Main,physical),
+                row.coefficient(w, Part::Main, physical),
             );
         }
 
         for &o in &input_oracles {
-            let bits = session.statement().table_bits(o,Part::Mask);
+            let bits = session.statement().table_bits(o, Part::Mask);
 
             for index in 0..(1_u64 << bits) {
                 println!(
                     "RUST_LIN_EVAL_MASK oracle={} index={} value={:?}",
                     o,
                     index,
-                    row.coefficient(o,Part::Mask,index),
+                    row.coefficient(o, Part::Mask, index),
                 );
             }
         }
 
-        println!(
-            "RUST_LIN_EVAL_TARGET={:?}",
-            row.target,
-        );
+        println!("RUST_LIN_EVAL_TARGET={:?}", row.target,);
     }
 
     println!(
         "LIN_EVAL_W1={:?}",
-        row.coefficient(
-            w,
-            Part::Main,
-            lay.index(1),
-        ),
+        row.coefficient(w, Part::Main, lay.index(1),),
     );
 
-    println!("LIN_EVAL_TARGET={:?}",row.target);
+    println!("LIN_EVAL_TARGET={:?}", row.target);
 
     println!(
         "LIN_EVAL_PHYSICAL_W_COEFFICIENTS={}/{}",
@@ -1184,16 +993,15 @@ pub fn admit_lin_first(
         1_u64 << lay.bits(),
     );
 
-    println!(
-        "LIN_EVAL_MASK_TERMS={}",
-        row.units.len(),
-    );
+    println!("LIN_EVAL_MASK_TERMS={}", row.units.len(),);
 
     // A changed mask coefficient must change
     // the admitted physical linear functional.
     let mut corrupt = row.clone();
 
-    let first = corrupt.units.first_mut()
+    let first = corrupt
+        .units
+        .first_mut()
         .ok_or("LIN FIRST: no mask terms")?;
 
     first.coeff += E::ONE;
@@ -1201,93 +1009,55 @@ pub fn admit_lin_first(
     let oracle = first.oracle;
     let index = first.index;
 
-    if corrupt.coefficient(
-        oracle,
-        Part::Mask,
-        index,
-    ) == row.coefficient(
-        oracle,
-        Part::Mask,
-        index,
-    ) {
-        return Err(
-            "LIN FIRST: ineffective mutation".into()
-        );
+    if corrupt.coefficient(oracle, Part::Mask, index) == row.coefficient(oracle, Part::Mask, index)
+    {
+        return Err("LIN FIRST: ineffective mutation".into());
     }
 
     println!("LIN_EVAL_MASK_MUTATION_DETECTED=PASS");
 
-    session.add_row(group,row)?;
+    session.add_row(group, row)?;
 
     let st = session.statement();
 
     let g = st.checked_group(group)?;
 
-    if g.in_run
-        || g.rows.len()!=1
-        || !g.members.contains(&w)
-    {
-        return Err(
-            "LIN FIRST: group admission".into()
-        );
+    if g.in_run || g.rows.len() != 1 || !g.members.contains(&w) {
+        return Err("LIN FIRST: group admission".into());
     }
 
     for &o in &input_oracles {
-        if !g.members.contains(&o)
-            || !st.checked_oracle(o)?
-                .groups.contains(&group)
-        {
-            return Err(
-                "LIN FIRST: index-mask membership".into()
-            );
+        if !g.members.contains(&o) || !st.checked_oracle(o)?.groups.contains(&group) {
+            return Err("LIN FIRST: index-mask membership".into());
         }
     }
 
     if !st.checked_oracle(w)?.sampled {
-        return Err(
-            "LIN FIRST: W not sampled".into()
-        );
+        return Err("LIN FIRST: W not sampled".into());
     }
 
-    for (&oracle,&remaining) in &ledger_before {
+    for (&oracle, &remaining) in &ledger_before {
         if session.left(oracle)? != remaining {
-            return Err(
-                "LIN FIRST: unexpected mask consumption".into()
-            );
+            return Err("LIN FIRST: unexpected mask consumption".into());
         }
     }
 
     println!("LIN_FIRST_INCOMING_LEDGERS_PRESERVED=PASS");
 
-    let seal = read_round(
-        round+2,
-        "SEAL",
-        RoundKind::Seal,
-    )?;
+    let seal = read_round(round + 2, "SEAL", RoundKind::Seal)?;
 
-    if !seal.is_empty()
-        || chain.seal.is_none()
-        || round+2 != chain.rounds.len()
-    {
-        return Err(
-            "LIN FIRST: invalid seal boundary".into()
-        );
+    if !seal.is_empty() || chain.seal.is_none() || round + 2 != chain.rounds.len() {
+        return Err("LIN FIRST: invalid seal boundary".into());
     }
 
     println!(
         "LIN_FIRST_GROUP group={} w={} split={:?} fresh_mask={:?} members={:?}",
-        group,
-        w,
-        split,
-        fresh_mask,
-        g.members,
+        group, w, split, fresh_mask, g.members,
     );
 
     println!(
         "LIN_FIRST_W_LAYOUT row_bits={} place_bits={} rows_high={}",
-        lay.row_bits,
-        lay.place_bits,
-        lay.rows_high,
+        lay.row_bits, lay.place_bits, lay.rows_high,
     );
 
     println!(
@@ -1313,18 +1083,16 @@ pub fn admit_lin_first(
     })
 }
 
-
-
 /// Provenance of the adopted commitment.
 /// The local book number is not the Merkle
 /// tree number used in the originating chain.
-#[derive(Debug,Clone,Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct LinTreeOrigin {
     pub local_tree: u32,
     pub chain: u64,
     pub tree: u32,
-    pub root: [u8;32],
-    pub run: [u8;32],
+    pub root: [u8; 32],
+    pub run: [u8; 32],
 }
 
 pub struct LinSecondLive {
@@ -1342,110 +1110,72 @@ pub fn admit_lin_second(
     first_chain: &crate::ChainWalk,
     shared_chain: &crate::ChainWalk,
     second_chain: &crate::ChainWalk,
-) -> Result<LinSecondLive,String> {
+) -> Result<LinSecondLive, String> {
     use flashprove_iop::book::OracleNotice;
 
-    use flashprove_iop::relation::{
-        Part,
-        Row,
-        RowKind,
-        VectorLay,
-    };
+    use flashprove_iop::relation::{Part, Row, RowKind, VectorLay};
 
     use flashprove_iop::tensor::Tensor;
 
-    let labels=(
-        first_chain.label,
-        shared_chain.label,
-        second_chain.label,
-    );
+    let labels = (first_chain.label, shared_chain.label, second_chain.label);
 
-    let request_labels=(
-        0x46524d01,
-        0x46524d03,
-        0x46524d04,
-    );
+    let request_labels = (0x46524d01, 0x46524d03, 0x46524d04);
 
-    let key_labels=(
-        0x46524d02,
-        0x4c494e01,
-        0x4c494e02,
-    );
+    let key_labels = (0x46524d02, 0x4c494e01, 0x4c494e02);
 
-    if labels != request_labels
-        && labels != key_labels
-    {
-        return Err(
-            "LIN SECOND: incorrect chain labels".into()
-        );
+    if labels != request_labels && labels != key_labels {
+        return Err("LIN SECOND: incorrect chain labels".into());
     }
 
-    if first.shape.to_bytes()
-        != shared.shape.to_bytes()
+    if first.shape.to_bytes() != shared.shape.to_bytes()
         || first.shape.own_split_needed()
         || first.split.is_some()
     {
-        return Err(
-            "LIN SECOND: unsupported or mismatched shape".into()
-        );
+        return Err("LIN SECOND: unsupported or mismatched shape".into());
     }
 
-    if first_chain.configuration
-        != shared_chain.configuration
-        || first_chain.configuration
-        != second_chain.configuration
+    if first_chain.configuration != shared_chain.configuration
+        || first_chain.configuration != second_chain.configuration
     {
-        return Err(
-            "LIN SECOND: configuration mismatch".into()
-        );
+        return Err("LIN SECOND: configuration mismatch".into());
     }
 
-    if first_chain.seal.is_none()
-        || shared_chain.seal != Some(shared.seal)
-    {
-        return Err(
-            "LIN SECOND: seal mismatch".into()
-        );
+    if first_chain.seal.is_none() || shared_chain.seal != Some(shared.seal) {
+        return Err("LIN SECOND: seal mismatch".into());
     }
 
     shared.statement.require_all_tested()?;
 
     let theirs = shared.omega;
 
-    let source =
-        shared.statement.checked_oracle(theirs)?;
+    let source = shared.statement.checked_oracle(theirs)?;
 
     if !source.sampled
         || source.spent_as_mask
         || source.shape != first.shape.omega
         || source.shape.mask_rows != 0
     {
-        return Err(
-            "LIN SECOND: invalid Omega source".into()
-        );
+        return Err("LIN SECOND: invalid Omega source".into());
     }
 
-    let source_place =
-        shared.book.place(theirs)
-            .ok_or("LIN SECOND: source placement")?;
+    let source_place = shared
+        .book
+        .place(theirs)
+        .ok_or("LIN SECOND: source placement")?;
 
-    let source_tree =
-        shared.book.tree(source_place.tree);
+    let source_tree = shared.book.tree(source_place.tree);
 
     if source_tree.parts != vec![theirs] {
-        return Err(
-            "LIN SECOND: Omega does not own its tree".into()
-        );
+        return Err("LIN SECOND: Omega does not own its tree".into());
     }
 
-    let source_root = shared_chain.roots
+    let source_root = shared_chain
+        .roots
         .get(source_place.tree as usize)
         .ok_or("LIN SECOND: missing source root")?;
 
     if *source_root != shared.root {
-        return Err(
-            "LIN SECOND: source root mismatch".into()
-        );
+        return Err("LIN SECOND: source root mismatch".into());
     }
 
     // Reserve the local tree number, as upstream
@@ -1460,12 +1190,8 @@ pub fn admit_lin_second(
         }],
     )?;
 
-    if ids.len() != 1
-        || book.trees() != local_tree as usize+1
-    {
-        return Err(
-            "LIN SECOND: adoption reservation".into()
-        );
+    if ids.len() != 1 || book.trees() != local_tree as usize + 1 {
+        return Err("LIN SECOND: adoption reservation".into());
     }
 
     let omega = ids[0];
@@ -1478,69 +1204,41 @@ pub fn admit_lin_second(
         || mine_tree.main_symbols != source_tree.main_symbols
         || mine_tree.mask_symbols != source_tree.mask_symbols
     {
-        return Err(
-            "LIN SECOND: adopted tree geometry".into()
-        );
+        return Err("LIN SECOND: adopted tree geometry".into());
     }
 
-    session.sampled_elsewhere(
-        omega,
-        &shared.statement,
-        theirs,
-    )?;
+    session.sampled_elsewhere(omega, &shared.statement, theirs)?;
 
     // Sampling is a one-time transition.
-    if session.sampled_elsewhere(
-        omega,
-        &shared.statement,
-        theirs,
-    ).is_ok() {
-        return Err(
-            "LIN SECOND: duplicate sample adoption".into()
-        );
+    if session
+        .sampled_elsewhere(omega, &shared.statement, theirs)
+        .is_ok()
+    {
+        return Err("LIN SECOND: duplicate sample adoption".into());
     }
 
-    let adopted =
-        session.statement().checked_oracle(omega)?;
+    let adopted = session.statement().checked_oracle(omega)?;
 
-    if adopted.pad != source.pad
-        || adopted.sample_rows.len()
-            != source.sample_rows.len()
-    {
-        return Err(
-            "LIN SECOND: sample geometry differs".into()
-        );
+    if adopted.pad != source.pad || adopted.sample_rows.len() != source.sample_rows.len() {
+        return Err("LIN SECOND: sample geometry differs".into());
     }
 
     let mut sample_coefficients = 0_usize;
 
-    let bits = session.statement()
-        .table_bits(omega,Part::Main);
+    let bits = session.statement().table_bits(omega, Part::Main);
 
-    for (a,b) in adopted.sample_rows.iter()
-        .zip(source.sample_rows.iter())
-    {
+    for (a, b) in adopted.sample_rows.iter().zip(source.sample_rows.iter()) {
         if a.target != b.target {
-            return Err(
-                "LIN SECOND: sample target differs".into()
-            );
+            return Err("LIN SECOND: sample target differs".into());
         }
 
-        for j in 0..(1_u64<<bits) {
-            if a.coefficient(omega,Part::Main,j)
-                != b.coefficient(theirs,Part::Main,j)
-            {
-                return Err(format!(
-                    "LIN SECOND: sample coefficient {j}"
-                ));
+        for j in 0..(1_u64 << bits) {
+            if a.coefficient(omega, Part::Main, j) != b.coefficient(theirs, Part::Main, j) {
+                return Err(format!("LIN SECOND: sample coefficient {j}"));
             }
 
-            if a.coefficient(theirs,Part::Main,j)
-                != E::ZERO
-            {
-                return Err(
-                    "LIN SECOND: stale source oracle ID".into()
-                );
+            if a.coefficient(theirs, Part::Main, j) != E::ZERO {
+                return Err("LIN SECOND: stale source oracle ID".into());
             }
 
             sample_coefficients += 1;
@@ -1549,17 +1247,12 @@ pub fn admit_lin_second(
 
     println!(
         "LIN_OMEGA_SAMPLE_COEFFICIENTS={}/{}",
-        sample_coefficients,
-        sample_coefficients,
+        sample_coefficients, sample_coefficients,
     );
 
-    println!(
-        "LIN_OMEGA_DUPLICATE_ADOPTION_REJECTED=PASS"
-    );
+    println!("LIN_OMEGA_DUPLICATE_ADOPTION_REJECTED=PASS");
 
-    println!(
-        "LIN_OMEGA_SAMPLE_ADOPTION=PASS"
-    );
+    println!("LIN_OMEGA_SAMPLE_ADOPTION=PASS");
 
     let origin = LinTreeOrigin {
         local_tree,
@@ -1572,36 +1265,31 @@ pub fn admit_lin_second(
     // The opening reader has already performed
     // the Merkle checks. Select by the authenticated
     // root and originating run, never by tree alone.
-    let opening = second_chain.openings.iter()
-        .filter(|o|
+    let opening = second_chain
+        .openings
+        .iter()
+        .filter(|o| {
             !o.stored
-            && o.after_round == 4+u64::from(first.shape.test_own[0].k)
-            && o.tree == origin.tree
-            && o.root == origin.root
-            && o.run == origin.run
-        )
+                && o.after_round == 4 + u64::from(first.shape.test_own[0].k)
+                && o.tree == origin.tree
+                && o.root == origin.root
+                && o.run == origin.run
+        })
         .collect::<Vec<_>>();
 
     if opening.len() != 1 {
-        return Err(
-            "LIN SECOND: ambiguous Omega opening".into()
-        );
+        return Err("LIN SECOND: ambiguous Omega opening".into());
     }
 
     let rec = opening[0];
 
     if rec.width != source_tree.main_width() as usize {
-        return Err(
-            "LIN SECOND: Omega opening width".into()
-        );
+        return Err("LIN SECOND: Omega opening width".into());
     }
 
     println!(
         "LIN_OMEGA_ORIGIN local_tree={} origin_chain={:08x} origin_tree={} oracle={}",
-        local_tree,
-        origin.chain,
-        origin.tree,
-        omega,
+        local_tree, origin.chain, origin.tree, omega,
     );
 
     println!(
@@ -1613,60 +1301,39 @@ pub fn admit_lin_second(
 
     println!("LIN_OMEGA_ROOT_RUN_BINDING=PASS");
 
-
     // Preserve the precise incoming group inventory.
     // The index-mask oracle is not a protocol constant.
 
-    let mut expected_members:Vec<u32> =
-        first.claim.masks.iter()
-            .map(|m|m.id.oracle)
-            .collect();
+    let mut expected_members: Vec<u32> = first.claim.masks.iter().map(|m| m.id.oracle).collect();
 
     expected_members.sort_unstable();
     expected_members.dedup();
 
     expected_members.push(first.w);
 
-    if session.statement()
-        .checked_group(first.group)?
-        .members != expected_members
-    {
-        return Err(
-            "LIN SECOND: invalid incoming group".into()
-        );
+    if session.statement().checked_group(first.group)?.members != expected_members {
+        return Err("LIN SECOND: invalid incoming group".into());
     }
 
     expected_members.push(omega);
 
     // No split: join Omega to the original LIN group.
-    session.join(first.group,omega,false)?;
+    session.join(first.group, omega, false)?;
 
     let st = session.statement();
 
-    let ol = VectorLay::of(
-        st.codes(),
-        &first.shape.omega,
-        first.shape.omega_rows_high,
-    );
+    let ol = VectorLay::of(st.codes(), &first.shape.omega, first.shape.omega_rows_high);
 
-    let wl = VectorLay::of(
-        st.codes(),
-        &first.shape.w,
-        first.shape.w_rows_high,
-    );
+    let wl = VectorLay::of(st.codes(), &first.shape.w, first.shape.w_rows_high);
 
-    if first.claim.weights.len()
-        != first.shape.matrix_rows as usize
-        || shared.psi.len()
-            != first.shape.k_col() as usize
+    if first.claim.weights.len() != first.shape.matrix_rows as usize
+        || shared.psi.len() != first.shape.k_col() as usize
     {
-        return Err(
-            "LIN SECOND: Dot geometry".into()
-        );
+        return Err("LIN SECOND: Dot geometry".into());
     }
 
     let row_count = first.shape.matrix_rows;
-    let col_count = 1_u64<<first.shape.k_col();
+    let col_count = 1_u64 << first.shape.k_col();
 
     let mut dot = Row::new(
         "LIN: the row weights on Omega against W at the shared point",
@@ -1677,34 +1344,29 @@ pub fn admit_lin_second(
     // physical Omega functional. Padded entries
     // remain zero. This uses the canonical layout,
     // not an assumed consecutive vector ordering.
-    let mut physical=vec![E::ZERO;1_usize<<ol.bits()];
-    for (y,&v) in first.claim.weights.iter().enumerate() {
-        let index=ol.index(y as u64) as usize;
-        *physical.get_mut(index).ok_or("LIN SECOND: physical index outside Omega")? += v;
+    let mut physical = vec![E::ZERO; 1_usize << ol.bits()];
+    for (y, &v) in first.claim.weights.iter().enumerate() {
+        let index = ol.index(y as u64) as usize;
+        *physical
+            .get_mut(index)
+            .ok_or("LIN SECOND: physical index outside Omega")? += v;
     }
 
     dot.add(
         first.w,
         Part::Main,
-        wl.on_table(
-            Tensor::eq(
-                &shared.psi,
-                E::ZERO-E::ONE,
-            )
-        ),
+        wl.on_table(Tensor::eq(&shared.psi, E::ZERO - E::ONE)),
     );
 
     if dot.target != E::ZERO {
-        return Err(
-            "LIN SECOND: nonzero Dot target".into()
-        );
+        return Err("LIN SECOND: nonzero Dot target".into());
     }
 
     // Independently audit every physical entry.
     // Materialize the sparse units once: avoid
     // scanning 58,120 units for each coefficient.
 
-    for (j,&actual) in physical.iter().enumerate() {
+    for (j, &actual) in physical.iter().enumerate() {
         let y = ol.entry_at(j as u64);
 
         let expected = if y < row_count {
@@ -1714,59 +1376,42 @@ pub fn admit_lin_second(
         };
 
         if actual != expected {
-            return Err(format!(
-                "LIN SECOND: Omega coefficient {j}"
-            ));
+            return Err(format!("LIN SECOND: Omega coefficient {j}"));
         }
     }
 
-    for j in 0..(1_u64<<wl.bits()) {
+    for j in 0..(1_u64 << wl.bits()) {
         let col = wl.entry_at(j);
 
         let expected = if col < col_count {
-            shared.psi.iter()
+            shared
+                .psi
+                .iter()
                 .enumerate()
-                .fold(
-                    E::ZERO-E::ONE,
-                    |a,(i,&z)| {
-                        a*if (col>>i)&1==1 {
-                            z
-                        } else {
-                            E::ONE-z
-                        }
-                    },
-                )
+                .fold(E::ZERO - E::ONE, |a, (i, &z)| {
+                    a * if (col >> i) & 1 == 1 { z } else { E::ONE - z }
+                })
         } else {
             E::ZERO
         };
 
         // W is represented by one tensor.
-        let actual = dot.terms.iter()
-            .filter(|t|
-                t.oracle == first.w
-                && t.part == Part::Main
-            )
-            .fold(E::ZERO,|a,t|a+t.v.at(j));
+        let actual = dot
+            .terms
+            .iter()
+            .filter(|t| t.oracle == first.w && t.part == Part::Main)
+            .fold(E::ZERO, |a, t| a + t.v.at(j));
 
         if actual != expected {
-            return Err(format!(
-                "LIN SECOND: W coefficient {j}"
-            ));
+            return Err(format!("LIN SECOND: W coefficient {j}"));
         }
     }
 
-    println!(
-        "LIN_DOT_OMEGA0={:?}",
-        physical[ol.index(0) as usize],
-    );
+    println!("LIN_DOT_OMEGA0={:?}", physical[ol.index(0) as usize],);
 
     println!(
         "LIN_DOT_W1={:?}",
-        dot.coefficient(
-            first.w,
-            Part::Main,
-            wl.index(1),
-        ),
+        dot.coefficient(first.w, Part::Main, wl.index(1),),
     );
 
     println!(
@@ -1777,26 +1422,24 @@ pub fn admit_lin_second(
 
     println!(
         "LIN_DOT_W_COEFFICIENTS={}/{}",
-        1_u64<<wl.bits(),
-        1_u64<<wl.bits(),
+        1_u64 << wl.bits(),
+        1_u64 << wl.bits(),
     );
 
-    println!("LIN_DOT_TARGET={:?}",dot.target);
+    println!("LIN_DOT_TARGET={:?}", dot.target);
 
     // Convert the dense physical Omega coefficients
     // to one run before admission. This avoids
     // retaining tens of thousands of individual units.
     dot.units.clear();
 
-    dot.add_run(
-        flashprove_iop::relation::Run::own(
-            omega,
-            Part::Main,
-            0,
-            1,
-            physical,
-        )
-    );
+    dot.add_run(flashprove_iop::relation::Run::own(
+        omega,
+        Part::Main,
+        0,
+        1,
+        physical,
+    ));
 
     // RUSTFLASH_LIN_LIVE_PHYSICAL: Dot
     // Read the final representation after the
@@ -1809,7 +1452,7 @@ pub fn admit_lin_second(
                 logical,
                 at,
                 omega,
-                dot.coefficient(omega,Part::Main,at),
+                dot.coefficient(omega, Part::Main, at),
             );
         }
 
@@ -1820,42 +1463,27 @@ pub fn admit_lin_second(
                 logical,
                 at,
                 first.w,
-                dot.coefficient(first.w,Part::Main,at),
+                dot.coefficient(first.w, Part::Main, at),
             );
         }
 
-        println!(
-            "RUST_LIN_DOT_TARGET={:?}",
-            dot.target,
-        );
+        println!("RUST_LIN_DOT_TARGET={:?}", dot.target,);
     }
 
+    session.add_row(first.group, dot)?;
 
+    let g = session.statement().checked_group(first.group)?;
 
-    session.add_row(first.group,dot)?;
-
-    let g = session.statement()
-        .checked_group(first.group)?;
-
-    if g.in_run
-        || g.members != expected_members
-        || g.rows.len() != 2
-    {
-        return Err(
-            "LIN SECOND: invalid Dot group".into()
-        );
+    if g.in_run || g.members != expected_members || g.rows.len() != 2 {
+        return Err("LIN SECOND: invalid Dot group".into());
     }
 
-    let fresh_mask = first.fresh_mask
-        .ok_or("LIN SECOND: missing FOLD rider")?;
+    let fresh_mask = first.fresh_mask.ok_or("LIN SECOND: missing FOLD rider")?;
 
-    let fresh = session.statement()
-        .checked_oracle(fresh_mask)?;
+    let fresh = session.statement().checked_oracle(fresh_mask)?;
 
     if fresh.sampled || fresh.spent_as_mask {
-        return Err(
-            "LIN SECOND: invalid FOLD rider".into()
-        );
+        return Err("LIN SECOND: invalid FOLD rider".into());
     }
 
     println!(
@@ -1878,8 +1506,6 @@ pub fn admit_lin_second(
     })
 }
 
-
-
 /// Final request-specific proximity verification.
 ///
 /// Reuses the native BAT/FOLD/CS/BASE kernels.
@@ -1893,15 +1519,8 @@ pub fn verify_lin_final_iopp(
     second: &LinSecondLive,
     first_chain: &crate::ChainWalk,
     chain: &crate::ChainWalk,
-) -> Result<(),String> {
-    use flashprove_iop::{
-        bat,
-        claims,
-        cs,
-        fold,
-        foldeq,
-        send,
-    };
+) -> Result<(), String> {
+    use flashprove_iop::{bat, claims, cs, fold, foldeq, send};
 
     use flashprove_iop::book::OracleNotice;
     use flashprove_iop::relation::Statement;
@@ -1911,121 +1530,93 @@ pub fn verify_lin_final_iopp(
     let stages = &first.shape.test_own;
 
     if !(2..=9).contains(&stages.len())
-        || stages[..stages.len()-1].iter().any(|s|s.k==0 || s.h>s.k)
-        || stages.last().map(|s|(s.k,s.h))!=Some((0,0))
+        || stages[..stages.len() - 1]
+            .iter()
+            .any(|s| s.k == 0 || s.h > s.k)
+        || stages.last().map(|s| (s.k, s.h)) != Some((0, 0))
         || !first.shape.masks_ride
         || first.shape.own_split_needed()
     {
-        return Err(
-            "LIN FINAL: unsupported stage geometry".into()
-        );
+        return Err("LIN FINAL: unsupported stage geometry".into());
     }
 
-    let valid_labels=matches!(
-        (first_chain.label,chain.label),
-        (0x46524d01,0x46524d04)
-        | (0x46524d02,0x4c494e02)
+    let valid_labels = matches!(
+        (first_chain.label, chain.label),
+        (0x46524d01, 0x46524d04) | (0x46524d02, 0x4c494e02)
     );
 
-    let expected_rounds=3+stages[..stages.len()-1].iter().map(|s|s.k as usize+3).sum::<usize>();
+    let expected_rounds = 3 + stages[..stages.len() - 1]
+        .iter()
+        .map(|s| s.k as usize + 3)
+        .sum::<usize>();
     if !valid_labels
-        || chain.rounds.len()!=expected_rounds
-        || chain.roots.len()!=stages.len()-1
+        || chain.rounds.len() != expected_rounds
+        || chain.roots.len() != stages.len() - 1
     {
-        return Err(
-            "LIN FINAL: incorrect chain boundary".into()
-        );
+        return Err("LIN FINAL: incorrect chain boundary".into());
     }
 
     let codes = session.statement().codes().clone();
 
-    let ext = |
-        r:Result<E,flashprove_transcript::TranscriptError>
-    | r.map_err(|e|e.to_string());
+    let ext = |r: Result<E, flashprove_transcript::TranscriptError>| r.map_err(|e| e.to_string());
 
-    let message = |
-        r:usize,
-        name:&str,
-        kind:RoundKind,
-    | -> Result<&[u8],String> {
-        let rec = chain.rounds.get(r-1)
-            .ok_or("LIN FINAL: missing round")?;
+    let message = |r: usize, name: &str, kind: RoundKind| -> Result<&[u8], String> {
+        let rec = chain.rounds.get(r - 1).ok_or("LIN FINAL: missing round")?;
 
-        if rec.round!=r as u64
-            || rec.name!=name
-            || rec.kind!=kind
-        {
-            return Err(format!(
-                "LIN FINAL: unexpected round {r}"
-            ));
+        if rec.round != r as u64 || rec.name != name || rec.kind != kind {
+            return Err(format!("LIN FINAL: unexpected round {r}"));
         }
 
-        let end = rec.message_offset
+        let end = rec
+            .message_offset
             .checked_add(rec.message_bytes)
             .ok_or("LIN FINAL: offset overflow")?;
 
-        proof.get(rec.message_offset..end)
-            .ok_or_else(||
-                "LIN FINAL: truncated message".into()
-            )
+        proof
+            .get(rec.message_offset..end)
+            .ok_or_else(|| "LIN FINAL: truncated message".into())
     };
 
-    let first_new_tree =
-        second.origin.local_tree+1;
+    let first_new_tree = second.origin.local_tree + 1;
 
-    if book.trees()!=first_new_tree as usize {
-        return Err(
-            "LIN FINAL: initial book geometry".into()
-        );
+    if book.trees() != first_new_tree as usize {
+        return Err("LIN FINAL: initial book geometry".into());
     }
 
     // Resolve local tree numbers to the actual
     // originating tree, root and transcript run.
-    let opening = |
-        local:u32,
-        after:u64,
-    | -> Result<&crate::OpeningRecord,String> {
-        let (tree,root,run) =
-            if local < second.origin.local_tree {
-                (
-                    local,
-                    *first_chain.roots.get(local as usize)
-                        .ok_or("LIN FINAL: missing first root")?,
-                    first_chain.run,
-                )
-            } else if local == second.origin.local_tree {
-                (
-                    second.origin.tree,
-                    second.origin.root,
-                    second.origin.run,
-                )
-            } else {
-                let j = (local-first_new_tree) as usize;
+    let opening = |local: u32, after: u64| -> Result<&crate::OpeningRecord, String> {
+        let (tree, root, run) = if local < second.origin.local_tree {
+            (
+                local,
+                *first_chain
+                    .roots
+                    .get(local as usize)
+                    .ok_or("LIN FINAL: missing first root")?,
+                first_chain.run,
+            )
+        } else if local == second.origin.local_tree {
+            (second.origin.tree, second.origin.root, second.origin.run)
+        } else {
+            let j = (local - first_new_tree) as usize;
 
-                (
-                    local,
-                    *chain.roots.get(j)
-                        .ok_or("LIN FINAL: missing new root")?,
-                    chain.run,
-                )
-            };
+            (
+                local,
+                *chain.roots.get(j).ok_or("LIN FINAL: missing new root")?,
+                chain.run,
+            )
+        };
 
-        let mut records =
-            chain.openings.iter().filter(|o|
-                !o.stored
-                && o.after_round==after
-                && o.tree==tree
-                && o.root==root
-                && o.run==run
-            );
+        let mut records = chain.openings.iter().filter(|o| {
+            !o.stored && o.after_round == after && o.tree == tree && o.root == root && o.run == run
+        });
 
-        let rec = records.next()
+        let rec = records
+            .next()
             .ok_or("LIN FINAL: no provenance-bound opening")?;
 
         if records.next().is_some() {
-            return Err(
-                "LIN FINAL: ambiguous opening".into()
-            );
+            return Err("LIN FINAL: ambiguous opening".into());
         }
 
         Ok(rec)
@@ -2033,49 +1624,39 @@ pub fn verify_lin_final_iopp(
 
     // Read one oracle's physical symbols from
     // an authenticated whole-leaf opening.
-    let rows_at = |
-        st:&Statement,
-        book:&flashprove_iop::book::TreeBook,
-        round:u64,
-        draw_index:usize,
-        expected_x:u64,
-        oracle:u32,
-    | -> Result<(Vec<E>,Vec<E>),String> {
-        let place = book.place(oracle)
+    let rows_at = |st: &Statement,
+                   book: &flashprove_iop::book::TreeBook,
+                   round: u64,
+                   draw_index: usize,
+                   expected_x: u64,
+                   oracle: u32|
+     -> Result<(Vec<E>, Vec<E>), String> {
+        let place = book
+            .place(oracle)
             .ok_or("LIN FINAL: missing oracle placement")?;
 
         let tree = book.tree(place.tree);
 
-        let rec = opening(place.tree,round)?;
+        let rec = opening(place.tree, round)?;
 
-        let width =
-            (tree.main_width()+tree.mask_width()) as usize;
+        let width = (tree.main_width() + tree.mask_width()) as usize;
 
         // PositionList is projected to each tree's
         // own domain by the authenticated walker.
         if tree.log_n >= 64 {
-            return Err(
-                "LIN FINAL: invalid tree domain".into()
-            );
+            return Err("LIN FINAL: invalid tree domain".into());
         }
 
-        let projected_x =
-            expected_x & ((1_u64<<tree.log_n)-1);
+        let projected_x = expected_x & ((1_u64 << tree.log_n) - 1);
 
-        if rec.width!=width {
+        if rec.width != width {
             return Err(format!(
                 "LIN FINAL: opening width oracle={} tree={} round={} expected={} actual={}",
-                oracle,
-                place.tree,
-                round,
-                width,
-                rec.width,
+                oracle, place.tree, round, width, rec.width,
             ));
         }
 
-        if rec.draw_list.get(draw_index)
-            != Some(&projected_x)
-        {
+        if rec.draw_list.get(draw_index) != Some(&projected_x) {
             return Err(format!(
                 "LIN FINAL: projected draw mismatch oracle={} tree={} round={} draw={} full={} projected={} actual={:?}",
                 oracle,
@@ -2088,10 +1669,12 @@ pub fn verify_lin_final_iopp(
             ));
         }
 
-        let at = rec.list.binary_search(&projected_x)
-            .map_err(|_|"LIN FINAL: missing projected position")?;
+        let at = rec
+            .list
+            .binary_search(&projected_x)
+            .map_err(|_| "LIN FINAL: missing projected position")?;
 
-        if draw_index==0 {
+        if draw_index == 0 {
             println!(
                 "LIN_FINAL_POSITION_PROJECTION round={} oracle={} local_tree={} log_n={} full={} projected={}",
                 round,
@@ -2103,47 +1686,44 @@ pub fn verify_lin_final_iopp(
             );
         }
 
-        let start = at.checked_mul(rec.width)
+        let start = at
+            .checked_mul(rec.width)
             .ok_or("LIN FINAL: column offset overflow")?;
 
-        let end = start.checked_add(rec.width)
+        let end = start
+            .checked_add(rec.width)
             .ok_or("LIN FINAL: column extent overflow")?;
 
-        let col = rec.columns.get(start..end)
+        let col = rec
+            .columns
+            .get(start..end)
             .ok_or("LIN FINAL: truncated opened column")?;
 
         let sh = &st.checked_oracle(oracle)?.shape;
 
-        let read = |
-            from:usize,
-            count:u64,
-            degree:u64,
-        | -> Result<Vec<E>,String> {
-            if degree!=1 && degree!=3 {
-                return Err(
-                    "LIN FINAL: unsupported field degree".into()
-                );
+        let read = |from: usize, count: u64, degree: u64| -> Result<Vec<E>, String> {
+            if degree != 1 && degree != 3 {
+                return Err("LIN FINAL: unsupported field degree".into());
             }
 
-            if count==0 {
+            if count == 0 {
                 return Ok(Vec::new());
             }
 
             let n = count as usize;
             let d = degree as usize;
 
-            let end = from.checked_add(
-                n.checked_mul(d)
-                    .ok_or("LIN FINAL: symbol overflow")?
-            ).ok_or("LIN FINAL: symbol extent overflow")?;
+            let end = from
+                .checked_add(n.checked_mul(d).ok_or("LIN FINAL: symbol overflow")?)
+                .ok_or("LIN FINAL: symbol extent overflow")?;
 
-            let src = col.get(from..end)
-                .ok_or("LIN FINAL: symbol outside leaf")?;
+            let src = col.get(from..end).ok_or("LIN FINAL: symbol outside leaf")?;
 
-            Ok(src.chunks_exact(d)
+            Ok(src
+                .chunks_exact(d)
                 .map(|v| {
-                    if d==3 {
-                        E([v[0],v[1],v[2]])
+                    if d == 3 {
+                        E([v[0], v[1], v[2]])
                     } else {
                         E::from_base(v[0])
                     }
@@ -2152,68 +1732,42 @@ pub fn verify_lin_final_iopp(
         };
 
         Ok((
-            read(
-                place.main_at as usize,
-                sh.main_rows,
-                sh.main_deg,
-            )?,
-            read(
-                place.mask_at as usize,
-                sh.mask_rows,
-                3,
-            )?,
+            read(place.main_at as usize, sh.main_rows, sh.main_deg)?,
+            read(place.mask_at as usize, sh.mask_rows, 3)?,
         ))
     };
 
     // Place physical rows in the group layout,
     // rejecting overlap and out-of-range offsets.
-    let place_rows = |
-        dst:&mut [E],
-        occupied:&mut [bool],
-        first:u64,
-        src:&[E],
-    | -> Result<(),String> {
-        if src.is_empty() {
-            return Ok(());
-        }
+    let place_rows =
+        |dst: &mut [E], occupied: &mut [bool], first: u64, src: &[E]| -> Result<(), String> {
+            if src.is_empty() {
+                return Ok(());
+            }
 
-        let a = first as usize;
+            let a = first as usize;
 
-        let b = a.checked_add(src.len())
-            .ok_or("LIN FINAL: row offset overflow")?;
+            let b = a
+                .checked_add(src.len())
+                .ok_or("LIN FINAL: row offset overflow")?;
 
-        if b>dst.len()
-            || b>occupied.len()
-            || occupied[a..b].iter().any(|&v|v)
-        {
-            return Err(
-                "LIN FINAL: invalid group placement".into()
-            );
-        }
+            if b > dst.len() || b > occupied.len() || occupied[a..b].iter().any(|&v| v) {
+                return Err("LIN FINAL: invalid group placement".into());
+            }
 
-        dst[a..b].copy_from_slice(src);
-        occupied[a..b].fill(true);
+            dst[a..b].copy_from_slice(src);
+            occupied[a..b].fill(true);
 
-        Ok(())
-    };
+            Ok(())
+        };
 
     // Initial BAT: two plain claims and the
     // three sample claims, in begin_run order.
-    if !message(
-        1,
-        "BAT",
-        RoundKind::Algebraic,
-    )?.is_empty() {
-        return Err(
-            "LIN FINAL: nonempty initial BAT".into()
-        );
+    if !message(1, "BAT", RoundKind::Algebraic)?.is_empty() {
+        return Err("LIN FINAL: nonempty initial BAT".into());
     }
 
-
-    let mut expected_members:Vec<u32> =
-        first.claim.masks.iter()
-            .map(|m|m.id.oracle)
-            .collect();
+    let mut expected_members: Vec<u32> = first.claim.masks.iter().map(|m| m.id.oracle).collect();
 
     expected_members.sort_unstable();
     expected_members.dedup();
@@ -2221,40 +1775,31 @@ pub fn verify_lin_final_iopp(
     expected_members.push(first.w);
     expected_members.push(second.omega);
 
-    let initial_trees=book.trees();
+    let initial_trees = book.trees();
 
-    let initial_oracles=(0_u32..)
-        .take_while(|&id|
-            session.statement()
-                .checked_oracle(id).is_ok()
-        ).count();
+    let initial_oracles = (0_u32..)
+        .take_while(|&id| session.statement().checked_oracle(id).is_ok())
+        .count();
 
-    let initial_sampled=(0_u32..initial_oracles as u32)
-        .filter(|&id|
-            session.statement()
-                .checked_oracle(id).unwrap().sampled
-        ).count();
+    let initial_sampled = (0_u32..initial_oracles as u32)
+        .filter(|&id| session.statement().checked_oracle(id).unwrap().sampled)
+        .count();
 
-    let initial_groups=(0_u32..)
-        .take_while(|&id|
-            session.statement()
-                .checked_group(id).is_ok()
-        ).count();
+    let initial_groups = (0_u32..)
+        .take_while(|&id| session.statement().checked_group(id).is_ok())
+        .count();
 
     // Only the LIN group may still be pending.
 
     for id in 0_u32..initial_groups as u32 {
-        let g=session.statement().checked_group(id)?;
+        let g = session.statement().checked_group(id)?;
 
-        if g.in_run == (id==second.group) {
-            return Err(
-                "LIN FINAL: incorrect incoming lifecycle"
-                    .into()
-            );
+        if g.in_run == (id == second.group) {
+            return Err("LIN FINAL: incorrect incoming lifecycle".into());
         }
     }
 
-    let initial=session.begin_run(second.group)?;
+    let initial = session.begin_run(second.group)?;
 
     println!(
         "LIN_FINAL_INITIAL_GEOMETRY members={:?} rows={} k={} h={}",
@@ -2266,41 +1811,32 @@ pub fn verify_lin_final_iopp(
 
     println!(
         "LIN_FINAL_INITIAL_INVENTORY trees={} oracles={} sampled={} groups={}",
-        initial_trees,
-        initial_oracles,
-        initial_sampled,
-        initial_groups
+        initial_trees, initial_oracles, initial_sampled, initial_groups
     );
 
-
-    if initial.rows.len()!=5
-        || initial.layout.members!=expected_members
-        || initial.layout.k!=stages[0].k
-        || initial.layout.h!=stages[0].h
-        || initial.layout.kept.iter().any(|&v|v)
+    if initial.rows.len() != 5
+        || initial.layout.members != expected_members
+        || initial.layout.k != stages[0].k
+        || initial.layout.h != stages[0].h
+        || initial.layout.kept.iter().any(|&v| v)
     {
-        return Err(
-            "LIN FINAL: initial group geometry".into()
-        );
+        return Err("LIN FINAL: initial group geometry".into());
     }
 
-    let x = ext(
-        chain.draw(1)
-            .ok_or("LIN FINAL: missing BAT draw")?
-            .extension()
-    )?;
+    let x = ext(chain
+        .draw(1)
+        .ok_or("LIN FINAL: missing BAT draw")?
+        .extension())?;
 
     let mut expected = E::ZERO;
     let mut power = E::ONE;
 
-    for (j,r) in initial.rows.iter().enumerate() {
-        expected += power*r.target;
+    for (j, r) in initial.rows.iter().enumerate() {
+        expected += power * r.target;
 
         println!(
             "LIN_FINAL_BAT_INPUT index={} kind={:?} target={:?}",
-            j,
-            r.kind,
-            r.target,
+            j, r.kind, r.target,
         );
 
         power *= x;
@@ -2309,21 +1845,14 @@ pub fn verify_lin_final_iopp(
     let mut group = second.group;
     let mut layout = initial.layout.clone();
 
-    let mut row = bat::combine(
-        session.statement(),
-        group,
-        initial,
-        x,
-    );
+    let mut row = bat::combine(session.statement(), group, initial, x);
 
-    if row.target!=expected {
-        return Err(
-            "LIN FINAL: BAT target mismatch".into()
-        );
+    if row.target != expected {
+        return Err("LIN FINAL: BAT target mismatch".into());
     }
 
-    println!("LIN_FINAL_BAT_X={:?}",x);
-    println!("LIN_FINAL_BAT_TARGET={:?}",row.target);
+    println!("LIN_FINAL_BAT_X={:?}", x);
+    println!("LIN_FINAL_BAT_TARGET={:?}", row.target);
     println!("LIN_FINAL_BAT_ROWS=5/5");
     println!("LIN_FINAL_BAT_NATIVE=PASS");
 
@@ -2332,110 +1861,73 @@ pub fn verify_lin_final_iopp(
     let mut consumed = Vec::new();
 
     // Two FOLD -> CS transitions.
-    for stage_index in 0..stages.len()-1 {
+    for stage_index in 0..stages.len() - 1 {
         let si = stages[stage_index];
-        let sn = stages[stage_index+1];
+        let sn = stages[stage_index + 1];
 
-        if layout.k!=si.k
-            || layout.h!=si.h
-        {
-            return Err(
-                "LIN FINAL: stage layout mismatch".into()
-            );
+        if layout.k != si.k || layout.h != si.h {
+            return Err("LIN FINAL: stage layout mismatch".into());
         }
 
         let fs = fold::FoldShape {
-            code:si.code,
-            mask_code:si.mask_code,
-            layout:layout.clone(),
+            code: si.code,
+            mask_code: si.mask_code,
+            layout: layout.clone(),
         };
 
-        fold::fold_shape_check(
-            session.statement(),
-            &fs,
-        )?;
+        fold::fold_shape_check(session.statement(), &fs)?;
 
-        fold::fold_row_check(
-            session.statement(),
-            &fs,
-            &row,
-        )?;
+        fold::fold_row_check(session.statement(), &fs, &row)?;
 
         session.spend_as_mask(fresh)?;
 
         if session.spend_as_mask(fresh).is_ok() {
-            return Err(
-                "LIN FINAL: duplicate FOLD mask accepted".into()
-            );
+            return Err("LIN FINAL: duplicate FOLD mask accepted".into());
         }
 
         consumed.push(fresh);
 
-        let sum = match claims::elements(
-            message(
-                next_round,
-                "FOLD epsilon",
-                RoundKind::Epsilon,
-            )?
-        )?.as_slice() {
-            [v]=>*v,
-            _=>return Err(
-                "LIN FINAL: hiding sum geometry".into()
-            ),
+        let sum = match claims::elements(message(next_round, "FOLD epsilon", RoundKind::Epsilon)?)?
+            .as_slice()
+        {
+            [v] => *v,
+            _ => return Err("LIN FINAL: hiding sum geometry".into()),
         };
 
-        let epsilon = ext(
-            chain.draw(next_round as u64)
-                .ok_or("LIN FINAL: missing epsilon")?
-                .extension()
-        )?;
+        let epsilon = ext(chain
+            .draw(next_round as u64)
+            .ok_or("LIN FINAL: missing epsilon")?
+            .extension())?;
 
-        let mut kernel =
-            fold::FoldVerifierRounds::new(
-                sum,
-                epsilon,
-                row.target,
-            );
+        let mut kernel = fold::FoldVerifierRounds::new(sum, epsilon, row.target);
 
-        let mut independent =
-            sum+epsilon*row.target;
+        let mut independent = sum + epsilon * row.target;
 
         let mut gamma = Vec::new();
 
         for j in 0..si.k as usize {
-            let r = next_round+1+j;
+            let r = next_round + 1 + j;
 
-            let (c0,c2) = match claims::elements(
-                message(
-                    r,
-                    "FOLD round",
-                    RoundKind::Algebraic,
-                )?
-            )?.as_slice() {
-                [a,b]=>(*a,*b),
-                _=>return Err(
-                    "LIN FINAL: FOLD payload".into()
-                ),
+            let (c0, c2) = match claims::elements(message(r, "FOLD round", RoundKind::Algebraic)?)?
+                .as_slice()
+            {
+                [a, b] => (*a, *b),
+                _ => return Err("LIN FINAL: FOLD payload".into()),
             };
 
-            let g = ext(
-                chain.draw(r as u64)
-                    .ok_or("LIN FINAL: missing fold draw")?
-                    .extension()
-            )?;
+            let g = ext(chain
+                .draw(r as u64)
+                .ok_or("LIN FINAL: missing fold draw")?
+                .extension())?;
 
-            let c1 =
-                independent-c0-c0-c2;
+            let c1 = independent - c0 - c0 - c2;
 
-            independent =
-                c0+g*(c1+g*c2);
+            independent = c0 + g * (c1 + g * c2);
 
-            kernel.round(c0,c2,g);
+            kernel.round(c0, c2, g);
 
-            if independent!=kernel.claim() {
-                return Err(
-                    "LIN FINAL: FOLD recurrence mismatch".into()
-                );
+            if independent != kernel.claim() {
+                return Err("LIN FINAL: FOLD recurrence mismatch".into());
             }
 
             gamma.push(g);
@@ -2455,145 +1947,111 @@ pub fn verify_lin_final_iopp(
 
         println!(
             "LIN_FINAL_FOLD stage={} k={} h={} mask={} target={:?}",
-            stage_index,
-            si.k,
-            si.h,
-            fresh,
-            folded_target,
+            stage_index, si.k, si.h, fresh, folded_target,
         );
 
-        let seed_round =
-            next_round+si.k as usize+1;
+        let seed_round = next_round + si.k as usize + 1;
 
-        let cs_round = seed_round+1;
+        let cs_round = seed_round + 1;
 
-        let seed_bytes = message(
-            seed_round,
-            "SEND seed",
-            RoundKind::Seed,
-        )?;
+        let seed_bytes = message(seed_round, "SEND seed", RoundKind::Seed)?;
 
-        let answer_bytes = message(
-            cs_round,
-            "CS",
-            RoundKind::Positions,
-        )?;
+        let answer_bytes = message(cs_round, "CS", RoundKind::Positions)?;
 
-        let target = cs::switch_target_stage(
-            sn.code,
-            sn.mask_code,
-            sn.k,
-            sn.h,
-            1,
-        );
+        let target = cs::switch_target_stage(sn.code, sn.mask_code, sn.k, sn.h, 1);
 
-        let terminal =
-            stage_index+2==stages.len();
+        let terminal = stage_index + 2 == stages.len();
 
         let rider = if terminal {
             OracleShape {
-                code:Some(sn.code),
-                main_rows:1,
-                main_deg:3,
-                mask_rows:1,
-                mask_code:Some(sn.mask_code),
-                answers:0,
+                code: Some(sn.code),
+                main_rows: 1,
+                main_deg: 3,
+                mask_rows: 1,
+                mask_code: Some(sn.mask_code),
+                answers: 0,
             }
         } else {
             OracleShape {
-                code:None,
-                main_rows:0,
-                main_deg:1,
-                mask_rows:1_u64<<sn.h,
-                mask_code:Some(sn.mask_code),
-                answers:0,
+                code: None,
+                main_rows: 0,
+                main_deg: 1,
+                mask_rows: 1_u64 << sn.h,
+                mask_code: Some(sn.mask_code),
+                answers: 0,
             }
         };
 
-        let shapes = [target.shape,rider];
+        let shapes = [target.shape, rider];
 
-        let notices = shapes.iter()
-            .map(|&shape|OracleNotice {
+        let notices = shapes
+            .iter()
+            .map(|&shape| OracleNotice {
                 shape,
-                leaf_class:0,
+                leaf_class: 0,
             })
             .collect::<Vec<_>>();
 
         let tree_before = book.trees();
 
-        let ids =
-            session.enter_send(book,&notices)?;
+        let ids = session.enter_send(book, &notices)?;
 
-        if ids.len()!=2
-            || book.trees()!=tree_before+1
-            || seed_bytes.len()!=32
-        {
-            return Err(
-                "LIN FINAL: CS commitment inventory".into()
-            );
+        if ids.len() != 2 || book.trees() != tree_before + 1 || seed_bytes.len() != 32 {
+            return Err("LIN FINAL: CS commitment inventory".into());
         }
 
-        let root_index =
-            tree_before-first_new_tree as usize;
+        let root_index = tree_before - first_new_tree as usize;
 
-        if seed_bytes!=chain.roots
-            .get(root_index)
-            .ok_or("LIN FINAL: CS commitment root")?
-            .as_slice()
+        if seed_bytes
+            != chain
+                .roots
+                .get(root_index)
+                .ok_or("LIN FINAL: CS commitment root")?
+                .as_slice()
         {
-            return Err(
-                "LIN FINAL: CS root mismatch".into()
-            );
+            return Err("LIN FINAL: CS root mismatch".into());
         }
 
-        let (bits,count) =
-            send::seed_shape(&codes,&shapes);
+        let (bits, count) = send::seed_shape(&codes, &shapes);
 
-        let mut sd = chain.draw(seed_round as u64)
+        let mut sd = chain
+            .draw(seed_round as u64)
             .ok_or("LIN FINAL: missing seed draw")?;
 
         let mut seeds = Vec::new();
 
         for _ in 0..count {
             let z = (0..bits)
-                .map(|_|ext(sd.extension()))
-                .collect::<Result<Vec<_>,_>>()?;
+                .map(|_| ext(sd.extension()))
+                .collect::<Result<Vec<_>, _>>()?;
 
-            let beta =
-                ext(sd.extension_nonzero())?;
+            let beta = ext(sd.extension_nonzero())?;
 
-            seeds.push(send::SampleSeed {
-                z,beta,
-            });
+            seeds.push(send::SampleSeed { z, beta });
         }
 
         let answers = claims::elements(answer_bytes)?;
 
-        session.admit_send(
-            &ids,
-            &seeds,
-            &answers,
-        )?;
+        session.admit_send(&ids, &seeds, &answers)?;
 
-        let next_group = session.new_group(
-            "LIN final IOPP stage",
-            sn.code,
-            sn.mask_code,
-        )?;
+        let next_group = session.new_group("LIN final IOPP stage", sn.code, sn.mask_code)?;
 
-        session.join(next_group,ids[0],false)?;
+        session.join(next_group, ids[0], false)?;
 
         let old = &single.layout;
 
-        let mut source_trees = old.members.iter()
+        let mut source_trees = old
+            .members
+            .iter()
             .map(|&o| {
                 book.place(o)
-                    .map(|p|p.tree)
+                    .map(|p| p.tree)
                     .ok_or("LIN FINAL: missing old tree")
             })
-            .collect::<Result<Vec<_>,_>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
 
-        let fresh_tree = book.place(fresh)
+        let fresh_tree = book
+            .place(fresh)
             .ok_or("LIN FINAL: missing fresh tree")?
             .tree;
 
@@ -2602,16 +2060,15 @@ pub fn verify_lin_final_iopp(
         source_trees.sort_unstable();
         source_trees.dedup();
 
-        let full_tree = *source_trees.iter()
-            .max_by_key(|&&t|book.tree(t).log_n)
+        let full_tree = *source_trees
+            .iter()
+            .max_by_key(|&&t| book.tree(t).log_n)
             .ok_or("LIN FINAL: no source tree")?;
 
         let full_bits = codes.base[si.code as usize].log_n;
 
-        if book.tree(full_tree).log_n!=full_bits {
-            return Err(
-                "LIN FINAL: no full-domain position source".into()
-            );
+        if book.tree(full_tree).log_n != full_bits {
+            return Err("LIN FINAL: no full-domain position source".into());
         }
 
         let full_opening = opening(full_tree, cs_round as u64)?;
@@ -2628,41 +2085,27 @@ pub fn verify_lin_final_iopp(
         for &tree_id in &source_trees {
             let tree = book.tree(tree_id);
 
-            if tree.log_n>full_bits
-                || tree.log_n>=64
-            {
-                return Err(
-                    "LIN FINAL: invalid projection domain".into()
-                );
+            if tree.log_n > full_bits || tree.log_n >= 64 {
+                return Err("LIN FINAL: invalid projection domain".into());
             }
 
-            let mask = (1_u64<<tree.log_n)-1;
+            let mask = (1_u64 << tree.log_n) - 1;
 
-            let rec = opening(
-                tree_id,
-                cs_round as u64,
-            )?;
+            let rec = opening(tree_id, cs_round as u64)?;
 
-            if rec.draw_list.len()!=draws.len() {
-                return Err(
-                    "LIN FINAL: projected draw count".into()
-                );
+            if rec.draw_list.len() != draws.len() {
+                return Err("LIN FINAL: projected draw count".into());
             }
 
-            for (j,(&x,&actual)) in draws.iter()
-                .zip(rec.draw_list.iter())
-                .enumerate()
-            {
-                if x >= (1_u64<<full_bits)
-                    || actual!=(x&mask)
-                {
+            for (j, (&x, &actual)) in draws.iter().zip(rec.draw_list.iter()).enumerate() {
+                if x >= (1_u64 << full_bits) || actual != (x & mask) {
                     return Err(format!(
                         "LIN FINAL: projection mismatch tree={} draw={} full={} actual={}",
-                        tree_id,j,x,actual,
+                        tree_id, j, x, actual,
                     ));
                 }
 
-                if actual!=x {
+                if actual != x {
                     truncated_draws += 1;
                 }
 
@@ -2672,9 +2115,7 @@ pub fn verify_lin_final_iopp(
 
         println!(
             "LIN_FINAL_CS_POSITION_SOURCE stage={} tree={} log_n={}",
-            stage_index,
-            full_tree,
-            full_bits,
+            stage_index, full_tree, full_bits,
         );
 
         println!(
@@ -2685,146 +2126,79 @@ pub fn verify_lin_final_iopp(
             truncated_draws,
         );
 
-        println!(
-            "LIN_FINAL_CS_PROJECTION_CHECK stage={} PASS",
-            stage_index,
-        );
+        println!("LIN_FINAL_CS_PROJECTION_CHECK stage={} PASS", stage_index,);
 
-        let mut ys =
-            Vec::with_capacity(draws.len());
+        let mut ys = Vec::with_capacity(draws.len());
 
-        for (draw_index,&position) in
-            draws.iter().enumerate()
-        {
+        for (draw_index, &position) in draws.iter().enumerate() {
             let st = session.statement();
 
-            let mut main =
-                vec![E::ZERO;1_usize<<old.k];
+            let mut main = vec![E::ZERO; 1_usize << old.k];
 
-            let mut mask =
-                vec![E::ZERO;1_usize<<old.h];
+            let mut mask = vec![E::ZERO; 1_usize << old.h];
 
-            let mut main_used =
-                vec![false;main.len()];
+            let mut main_used = vec![false; main.len()];
 
-            let mut mask_used =
-                vec![false;mask.len()];
+            let mut mask_used = vec![false; mask.len()];
 
-            for (j,&o) in old.members.iter().enumerate() {
-                let (m,z) = rows_at(
-                    st,
-                    book,
-                    cs_round as u64,
-                    draw_index,
-                    position,
-                    o,
-                )?;
+            for (j, &o) in old.members.iter().enumerate() {
+                let (m, z) = rows_at(st, book, cs_round as u64, draw_index, position, o)?;
 
-                place_rows(
-                    &mut main,
-                    &mut main_used,
-                    old.main_first[j],
-                    &m,
-                )?;
+                place_rows(&mut main, &mut main_used, old.main_first[j], &m)?;
 
-                place_rows(
-                    &mut mask,
-                    &mut mask_used,
-                    old.mask_first[j],
-                    &z,
-                )?;
+                place_rows(&mut mask, &mut mask_used, old.mask_first[j], &z)?;
             }
 
-            let (_,new_mask) = rows_at(
-                st,
-                book,
-                cs_round as u64,
-                draw_index,
-                position,
-                fresh,
-            )?;
+            let (_, new_mask) = rows_at(st, book, cs_round as u64, draw_index, position, fresh)?;
 
-            if new_mask.len()!=1_usize<<old.h
-                || single.masks!=2
-                || old.kept.iter().any(|&v|v)
+            if new_mask.len() != 1_usize << old.h
+                || single.masks != 2
+                || old.kept.iter().any(|&v| v)
             {
-                return Err(
-                    "LIN FINAL: folded symbol geometry".into()
-                );
+                return Err("LIN FINAL: folded symbol geometry".into());
             }
 
             ys.push(vec![
-                fold::fold_low(
-                    main,
-                    &gamma,
-                    old.k,
-                )[0],
-                fold::fold_low(
-                    mask,
-                    &gamma,
-                    old.h,
-                )[0],
-                fold::fold_low(
-                    new_mask,
-                    &gamma,
-                    old.h,
-                )[0],
+                fold::fold_low(main, &gamma, old.k)[0],
+                fold::fold_low(mask, &gamma, old.h)[0],
+                fold::fold_low(new_mask, &gamma, old.h)[0],
             ]);
         }
 
         println!(
             "LIN_FINAL_CS_FIRST stage={} main={:?} old_mask={:?} fresh_mask={:?}",
-            stage_index,
-            ys[0][0],
-            ys[0][1],
-            ys[0][2],
+            stage_index, ys[0][0], ys[0][1], ys[0][2],
         );
 
-        let rows = cs::switch_rows(
-            session.statement(),
-            &single,
-            &target,
-            ids[0],
-            draws,
-            &ys,
-        )?;
+        let rows = cs::switch_rows(session.statement(), &single, &target, ids[0], draws, &ys)?;
 
         for r in rows {
-            session.add_row(next_group,r)?;
+            session.add_row(next_group, r)?;
         }
 
-        let input =
-            session.begin_run(next_group)?;
+        let input = session.begin_run(next_group)?;
 
         // ChainWalk.draw is positioned AFTER the
         // positions draw. Do not consume it twice.
-        let theta = ext(
-            chain.draw(cs_round as u64)
-                .ok_or("LIN FINAL: missing CS draw")?
-                .extension()
-        )?;
+        let theta = ext(chain
+            .draw(cs_round as u64)
+            .ok_or("LIN FINAL: missing CS draw")?
+            .extension())?;
 
         let mut target_check = E::ZERO;
         let mut power = E::ONE;
 
         for r in &input.rows {
-            target_check += power*r.target;
+            target_check += power * r.target;
             power *= theta;
         }
 
         layout = input.layout.clone();
 
-        row = bat::combine(
-            session.statement(),
-            next_group,
-            input,
-            theta,
-        );
+        row = bat::combine(session.statement(), next_group, input, theta);
 
-        if row.target!=target_check {
-            return Err(
-                "LIN FINAL: CS target mismatch".into()
-            );
+        if row.target != target_check {
+            return Err("LIN FINAL: CS target mismatch".into());
         }
 
         println!(
@@ -2839,7 +2213,6 @@ pub fn verify_lin_final_iopp(
             row.target,
         );
 
-
         // RUSTFLASH_LIN_LIVE_PHYSICAL: CS
         if std::env::var_os("RUSTFLASH_LIN_PHYSICAL").is_some() {
             for index in 0..(1_u64 << layout.k) {
@@ -2851,12 +2224,10 @@ pub fn verify_lin_final_iopp(
                 );
             }
 
-            for (index,v) in row.d.iter().enumerate() {
+            for (index, v) in row.d.iter().enumerate() {
                 println!(
                     "RUST_LIN_CS_D stage={} index={} value={:?}",
-                    stage_index,
-                    index,
-                    v,
+                    stage_index, index, v,
                 );
             }
 
@@ -2881,40 +2252,40 @@ pub fn verify_lin_final_iopp(
             row.c.at(0),
         );
 
-        println!(
-            "LIN_FINAL_CS_D0 stage={} value={:?}",
-            stage_index,
-            row.d[0],
-        );
-
+        println!("LIN_FINAL_CS_D0 stage={} value={:?}", stage_index, row.d[0],);
 
         println!(
             "LIN_FINAL_CS_DLAST stage={} value={:?}",
             stage_index,
-            row.d.last()
-                .ok_or("empty CS mask form")?,
+            row.d.last().ok_or("empty CS mask form")?,
         );
 
         group = next_group;
         fresh = ids[1];
-        next_round = cs_round+1;
+        next_round = cs_round + 1;
     }
 
-    println!("LIN_FINAL_FOLD_STAGES={}/{}",stages.len()-1,stages.len()-1);
-    println!("LIN_FINAL_CS_STAGES={}/{}",stages.len()-1,stages.len()-1);
+    println!(
+        "LIN_FINAL_FOLD_STAGES={}/{}",
+        stages.len() - 1,
+        stages.len() - 1
+    );
+    println!(
+        "LIN_FINAL_CS_STAGES={}/{}",
+        stages.len() - 1,
+        stages.len() - 1
+    );
 
     // Terminal BASE.
-    let stage = stages[stages.len()-1];
+    let stage = stages[stages.len() - 1];
 
-    if next_round+1!=chain.rounds.len()
-        || layout.k!=1
-        || layout.h!=0
-        || layout.members.len()!=1
+    if next_round + 1 != chain.rounds.len()
+        || layout.k != 1
+        || layout.h != 0
+        || layout.members.len() != 1
         || !row.kept.is_empty()
     {
-        return Err(
-            "LIN FINAL: terminal geometry".into()
-        );
+        return Err("LIN FINAL: terminal geometry".into());
     }
 
     let carrying = layout.members[0];
@@ -2922,9 +2293,7 @@ pub fn verify_lin_final_iopp(
     session.spend_as_mask(fresh)?;
 
     if session.spend_as_mask(fresh).is_ok() {
-        return Err(
-            "LIN FINAL: duplicate BASE mask accepted".into()
-        );
+        return Err("LIN FINAL: duplicate BASE mask accepted".into());
     }
 
     consumed.push(fresh);
@@ -2932,144 +2301,87 @@ pub fn verify_lin_final_iopp(
     let code = codes.base[stage.code as usize];
     let zk = codes.mask[stage.mask_code as usize];
 
-    let target_star = match claims::elements(
-        message(
-            next_round,
-            "BASE lambda",
-            RoundKind::Algebraic,
-        )?
-    )?.as_slice() {
-        [v]=>*v,
-        _=>return Err(
-            "LIN FINAL: BASE lambda payload".into()
-        ),
-    };
+    let target_star =
+        match claims::elements(message(next_round, "BASE lambda", RoundKind::Algebraic)?)?
+            .as_slice()
+        {
+            [v] => *v,
+            _ => return Err("LIN FINAL: BASE lambda payload".into()),
+        };
 
-    let lambda = ext(
-        chain.draw(next_round as u64)
-            .ok_or("LIN FINAL: missing lambda")?
-            .extension()
-    )?;
+    let lambda = ext(chain
+        .draw(next_round as u64)
+        .ok_or("LIN FINAL: missing lambda")?
+        .extension())?;
 
-    let payload = claims::elements(
-        message(
-            next_round+1,
-            "BASE",
-            RoundKind::Positions,
-        )?
-    )?;
+    let payload = claims::elements(message(next_round + 1, "BASE", RoundKind::Positions)?)?;
 
     let le = code.ell as usize;
     let lz = zk.ell as usize;
     let re = code.r as usize;
     let rz = zk.r as usize;
 
-    if payload.len()!=le+lz+re+rz {
-        return Err(
-            "LIN FINAL: BASE payload geometry".into()
-        );
+    if payload.len() != le + lz + re + rz {
+        return Err("LIN FINAL: BASE payload geometry".into());
     }
 
     let m0 = &payload[..le];
-    let m1 = &payload[le..le+lz];
-    let r0 = &payload[le+lz..le+lz+re];
-    let r1 = &payload[le+lz+re..];
+    let m1 = &payload[le..le + lz];
+    let r0 = &payload[le + lz..le + lz + re];
+    let r1 = &payload[le + lz + re..];
 
     let mut c = row.c.clone();
 
-    c.fix_low(
-        &[E::ZERO],
-        1,
-        E::ONE,
-    );
+    c.fix_low(&[E::ZERO], 1, E::ONE);
 
-    let mut cw =
-        vec![E::ZERO;1_usize<<code.log_ell()];
+    let mut cw = vec![E::ZERO; 1_usize << code.log_ell()];
 
-    c.add_to(
-        &mut cw,
-        code.log_ell(),
-    );
+    c.add_to(&mut cw, code.log_ell());
 
-    if row.d.len()!=lz {
-        return Err(
-            "LIN FINAL: BASE mask form".into()
-        );
+    if row.d.len() != lz {
+        return Err("LIN FINAL: BASE mask form".into());
     }
 
-    let left =
-        flashprove_iop::ext::inner(
-            &cw[..le],
-            m0,
-        )
-        +flashprove_iop::ext::inner(
-            &row.d,
-            m1,
-        );
+    let left = flashprove_iop::ext::inner(&cw[..le], m0) + flashprove_iop::ext::inner(&row.d, m1);
 
-    let right =
-        target_star+lambda*row.target;
+    let right = target_star + lambda * row.target;
 
-    println!(
-        "LIN_FINAL_BASE_LEFT={:?}",
-        left,
-    );
+    println!("LIN_FINAL_BASE_LEFT={:?}", left,);
 
-    println!(
-        "LIN_FINAL_BASE_RIGHT={:?}",
-        right,
-    );
+    println!("LIN_FINAL_BASE_RIGHT={:?}", right,);
 
-    if left!=right {
-        return Err(
-            "LIN FINAL: BASE linear authentication failed".into()
-        );
+    if left != right {
+        return Err("LIN FINAL: BASE linear authentication failed".into());
     }
 
-    println!(
-        "LIN_FINAL_BASE_LINEAR_AUTHENTICATION=PASS"
-    );
+    println!("LIN_FINAL_BASE_LINEAR_AUTHENTICATION=PASS");
 
-    let encode = |
-        c:&flashprove_iop::code::Code,
-        position:u64,
-        m:&[E],
-        r:&[E],
-    | -> E {
-        let generator =
-            foldeq::GeneratorRow::at(c,position);
+    let encode = |c: &flashprove_iop::code::Code, position: u64, m: &[E], r: &[E]| -> E {
+        let generator = foldeq::GeneratorRow::at(c, position);
 
         let mut result = E::ZERO;
 
-        for (j,&v) in m.iter().enumerate() {
-            result += v.scale(
-                generator.message(j as u64)
-            );
+        for (j, &v) in m.iter().enumerate() {
+            result += v.scale(generator.message(j as u64));
         }
 
-        for (j,&v) in r.iter().enumerate() {
-            result += v.scale(
-                generator.tail(j as u64)
-            );
+        for (j, &v) in r.iter().enumerate() {
+            result += v.scale(generator.tail(j as u64));
         }
 
         result
     };
 
-    let p = book.place(carrying)
+    let p = book
+        .place(carrying)
         .ok_or("LIN FINAL: BASE carrying placement")?;
 
-    if book.place(fresh).map(|p|p.tree)
-        != Some(p.tree)
-    {
-        return Err(
-            "LIN FINAL: BASE rider tree mismatch".into()
-        );
+    if book.place(fresh).map(|p| p.tree) != Some(p.tree) {
+        return Err("LIN FINAL: BASE rider tree mismatch".into());
     }
 
-    let base_round=(next_round+1) as u64;
-    let rec = opening(p.tree,base_round)?;
-
+    let base_round = (next_round + 1) as u64;
+    let rec = opening(p.tree, base_round)?;
 
     let expected_base_queries = rec.draws;
     if expected_base_queries == 0 || rec.draw_list.len() != expected_base_queries {
@@ -3080,50 +2392,23 @@ pub fn verify_lin_final_iopp(
 
     let mut checked = 0_usize;
 
-    for (j,&position) in
-        rec.draw_list.iter().enumerate()
-    {
-        let (gm,gz) = rows_at(
-            st,book,base_round,j,position,carrying,
-        )?;
+    for (j, &position) in rec.draw_list.iter().enumerate() {
+        let (gm, gz) = rows_at(st, book, base_round, j, position, carrying)?;
 
-        let (sm,sz) = rows_at(
-            st,book,base_round,j,position,fresh,
-        )?;
+        let (sm, sz) = rows_at(st, book, base_round, j, position, fresh)?;
 
-        if gm.len()!=1
-            || gz.len()!=1
-            || sm.len()!=1
-            || sz.len()!=1
-        {
-            return Err(
-                "LIN FINAL: BASE symbol geometry".into()
-            );
+        if gm.len() != 1 || gz.len() != 1 || sm.len() != 1 || sz.len() != 1 {
+            return Err("LIN FINAL: BASE symbol geometry".into());
         }
 
-        let mask_position =
-            position&((1_u64<<zk.log_n)-1);
+        let mask_position = position & ((1_u64 << zk.log_n) - 1);
 
-        let a = encode(
-            &code,
-            position,
-            m0,
-            r0,
-        );
+        let a = encode(&code, position, m0, r0);
 
-        let b = encode(
-            &zk,
-            mask_position,
-            m1,
-            r1,
-        );
+        let b = encode(&zk, mask_position, m1, r1);
 
-        if a!=sm[0]+lambda*gm[0]
-            || b!=sz[0]+lambda*gz[0]
-        {
-            return Err(format!(
-                "LIN FINAL: BASE encoding mismatch at {j}"
-            ));
+        if a != sm[0] + lambda * gm[0] || b != sz[0] + lambda * gz[0] {
+            return Err(format!("LIN FINAL: BASE encoding mismatch at {j}"));
         }
 
         checked += 2;
@@ -3132,12 +2417,10 @@ pub fn verify_lin_final_iopp(
     println!(
         "LIN_FINAL_BASE_ENCODINGS={}/{}",
         checked,
-        2*rec.draw_list.len(),
+        2 * rec.draw_list.len(),
     );
 
-    println!(
-        "LIN_FINAL_BASE_CODEWORD_AUTHENTICATION=PASS"
-    );
+    println!("LIN_FINAL_BASE_CODEWORD_AUTHENTICATION=PASS");
 
     // Final request statement settlement.
     session.require_all_tested()?;
@@ -3147,11 +2430,9 @@ pub fn verify_lin_final_iopp(
     let mut spent = 0_usize;
 
     for id in 0_u32.. {
-        let o = match session.statement()
-            .checked_oracle(id)
-        {
-            Ok(o)=>o,
-            Err(_)=>break,
+        let o = match session.statement().checked_oracle(id) {
+            Ok(o) => o,
+            Err(_) => break,
         };
 
         oracles += 1;
@@ -3159,20 +2440,12 @@ pub fn verify_lin_final_iopp(
         if o.sampled {
             sampled += 1;
 
-            if o.groups.is_empty()
-                || o.spent_as_mask
-            {
-                return Err(
-                    "LIN FINAL: sampled lifecycle".into()
-                );
+            if o.groups.is_empty() || o.spent_as_mask {
+                return Err("LIN FINAL: sampled lifecycle".into());
             }
         } else {
-            if o.shape.answers!=0
-                || !o.spent_as_mask
-            {
-                return Err(format!(
-                    "LIN FINAL: unresolved oracle {id}"
-                ));
+            if o.shape.answers != 0 || !o.spent_as_mask {
+                return Err(format!("LIN FINAL: unresolved oracle {id}"));
             }
 
             spent += 1;
@@ -3182,77 +2455,57 @@ pub fn verify_lin_final_iopp(
     let mut groups = 0_usize;
 
     for id in 0_u32.. {
-        let g = match session.statement()
-            .checked_group(id)
-        {
-            Ok(g)=>g,
-            Err(_)=>break,
+        let g = match session.statement().checked_group(id) {
+            Ok(g) => g,
+            Err(_) => break,
         };
 
         if !g.in_run {
-            return Err(
-                "LIN FINAL: pending group".into()
-            );
+            return Err("LIN FINAL: pending group".into());
         }
 
         groups += 1;
     }
 
-    if consumed.len()!=stages.len()
-        || consumed.iter()
+    if consumed.len() != stages.len()
+        || consumed
+            .iter()
             .copied()
             .collect::<std::collections::BTreeSet<_>>()
-            .len()!=stages.len()
-        || checked!=2*expected_base_queries
-        || book.trees()!=initial_trees+stages.len()-1
-        || oracles!=initial_oracles+2*(stages.len()-1)
-        || sampled!=initial_sampled+stages.len()-1
-        || spent!=oracles-sampled
-        || groups!=initial_groups+stages.len()-1
+            .len()
+            != stages.len()
+        || checked != 2 * expected_base_queries
+        || book.trees() != initial_trees + stages.len() - 1
+        || oracles != initial_oracles + 2 * (stages.len() - 1)
+        || sampled != initial_sampled + stages.len() - 1
+        || spent != oracles - sampled
+        || groups != initial_groups + stages.len() - 1
     {
-        return Err(
-            "LIN FINAL: terminal lifecycle inventory".into()
-        );
+        return Err("LIN FINAL: terminal lifecycle inventory".into());
     }
 
+    println!("LIN_FINAL_DERIVED_LIFECYCLE_INVENTORY=PASS");
+
+    println!("LIN_FINAL_MASK_IDS={:?}", consumed,);
 
     println!(
-        "LIN_FINAL_DERIVED_LIFECYCLE_INVENTORY=PASS"
+        "LIN_FINAL_MASK_CONSUMPTION={}/{}",
+        consumed.len(),
+        stages.len()
     );
 
-    println!(
-        "LIN_FINAL_MASK_IDS={:?}",
-        consumed,
-    );
-
-    println!(
-        "LIN_FINAL_MASK_CONSUMPTION={}/{}",consumed.len(),stages.len()
-    );
-
-    println!(
-        "LIN_FINAL_GROUPS_TESTED={}/{}",
-        groups,groups,
-    );
+    println!("LIN_FINAL_GROUPS_TESTED={}/{}", groups, groups,);
 
     println!(
         "LIN_FINAL_ORACLES total={} sampled={} spent={}",
-        oracles,sampled,spent,
+        oracles, sampled, spent,
     );
 
-    println!(
-        "LIN_FINAL_TREES={}",
-        book.trees(),
-    );
+    println!("LIN_FINAL_TREES={}", book.trees(),);
 
-    println!(
-        "LIN_FINAL_GROUP={}",
-        group,
-    );
+    println!("LIN_FINAL_GROUP={}", group,);
 
-    println!(
-        "LIN_FINAL_TRANSCRIPT_ROUNDS={}",
-        chain.rounds.len(),
-    );
+    println!("LIN_FINAL_TRANSCRIPT_ROUNDS={}", chain.rounds.len(),);
 
     println!("LIN_FINAL_ALL_TESTED=PASS");
     println!("LIN_FINAL_LIFECYCLE=PASS");

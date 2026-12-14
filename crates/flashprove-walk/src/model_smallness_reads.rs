@@ -34,7 +34,7 @@ pub fn long_phi(point: &[E]) -> Result<Vec<E>, String> {
         return Err("MODEL_READS: long point length".into());
     }
 
-    let ls = if point.len() == 8 {2} else {6};
+    let ls = if point.len() == 8 { 2 } else { 6 };
     let feature = eq_table(&point[..ls])?;
     let token = eq_table(&point[ls..])?;
 
@@ -58,7 +58,7 @@ fn short_phi(point: &[E]) -> Result<Vec<E>, String> {
 }
 
 pub fn long_point(feature: &[E], token: &[E]) -> Result<Vec<E>, String> {
-    if !matches!((feature.len(), token.len()), (2,6) | (6,10)) {
+    if !matches!((feature.len(), token.len()), (2, 6) | (6, 10)) {
         return Err("MODEL_READS: combined point shape".into());
     }
 
@@ -379,7 +379,12 @@ pub fn run(
     Ok(reads)
 }
 
-pub(crate) fn trace_body(group: &str, small: &SmallnessState, claims: &SmallnessClaims, reads: &Reads) {
+pub(crate) fn trace_body(
+    group: &str,
+    small: &SmallnessState,
+    claims: &SmallnessClaims,
+    reads: &Reads,
+) {
     trace_reads(group, small, &claims.ties, reads);
 }
 

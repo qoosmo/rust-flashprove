@@ -81,7 +81,9 @@ impl RequestTokens {
         if !(3..=20).contains(&log_t) || vocabulary == 0 {
             return Err("EMBEDDING: request context or vocabulary".into());
         }
-        let t = 1usize.checked_shl(log_t).ok_or("EMBEDDING: context overflow")?;
+        let t = 1usize
+            .checked_shl(log_t)
+            .ok_or("EMBEDDING: context overflow")?;
         if bytes.len() != (t + 2) * 4 {
             return Err("EMBEDDING: request length or vocabulary".into());
         }
@@ -90,7 +92,12 @@ impl RequestTokens {
         if req.tokens.len() != t || req.tokens.iter().any(|&v| v as usize >= vocabulary) {
             return Err("EMBEDDING: token outside vocabulary or context mismatch".into());
         }
-        Ok(Self { tokens: req.tokens, start: req.r, end: req.e, digest: tree_hash(&words(bytes)?)? })
+        Ok(Self {
+            tokens: req.tokens,
+            start: req.r,
+            end: req.e,
+            digest: tree_hash(&words(bytes)?)?,
+        })
     }
 
     pub fn bind_statement(
@@ -127,7 +134,11 @@ impl RequestTokens {
             words(header)?
         };
 
-        if h.len() < 28 || h[0] != 0x4d363100 || h[3] as usize != self.tokens.len().trailing_zeros() as usize || h[13] as usize != vocabulary {
+        if h.len() < 28
+            || h[0] != 0x4d363100
+            || h[3] as usize != self.tokens.len().trailing_zeros() as usize
+            || h[13] as usize != vocabulary
+        {
             return Err("EMBEDDING: statement header geometry".into());
         }
 
@@ -145,7 +156,10 @@ impl RequestTokens {
 
         println!(
             "MODEL_REQUEST_BINDING_OK words={} tokens={} start={} end={} domain=10",
-            self.tokens.len()+2, self.tokens.len(), self.start, self.end
+            self.tokens.len() + 2,
+            self.tokens.len(),
+            self.start,
+            self.end
         );
 
         Ok(())
@@ -163,9 +177,11 @@ pub fn stream_binding(
 ) -> Result<U3Equation, String> {
     let weights = eq_table(&tokens.tkh)?;
 
-    if plan.s2 == 0 || plan.xb.width % plan.s2 != 0
+    if plan.s2 == 0
+        || plan.xb.width % plan.s2 != 0
         || weights.len() as u64 != plan.xb.width.next_power_of_two() / plan.s2
-        || plan.xb.limbs != 5 {
+        || plan.xb.limbs != 5
+    {
         return Err("EMBEDDING: stream binding geometry".into());
     }
 
@@ -175,7 +191,11 @@ pub fn stream_binding(
 
     row.hidden.add_scaled(&Affine::slot(slot), E::ZERO - E::ONE);
 
-    for (kh, &w) in weights.iter().take((plan.xb.width / plan.s2) as usize).enumerate() {
+    for (kh, &w) in weights
+        .iter()
+        .take((plan.xb.width / plan.s2) as usize)
+        .enumerate()
+    {
         let mut scale = E::ONE;
 
         let radix = E::from_base(flashprove_field::Fp::from_canonical(256).unwrap());
@@ -208,8 +228,13 @@ pub fn complete(
         return Err("EMBEDDING: incomplete initial claim set".into());
     }
 
-    let layer = projection.layout.units.iter().find(|u| u.x == 12)
-        .ok_or("EMBEDDING: missing embedding unit")?.layer;
+    let layer = projection
+        .layout
+        .units
+        .iter()
+        .find(|u| u.x == 12)
+        .ok_or("EMBEDDING: missing embedding unit")?
+        .layer;
     let claim = embedding_claim(
         &projection.layout,
         layer,

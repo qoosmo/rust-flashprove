@@ -449,8 +449,18 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut values: A0Values) -> Result<A0Ma
     let group = context.name();
     if std::env::var_os(format!("FP_MIG01_{group}_MAXIMA_TRACE")).is_some() {
         let passes = [
-            (&attained.point, &attained.row, attained.end_first, attained.next_slot),
-            (&selected.point, &selected.row, selected.end_first, selected.next_slot),
+            (
+                &attained.point,
+                &attained.row,
+                attained.end_first,
+                attained.next_slot,
+            ),
+            (
+                &selected.point,
+                &selected.row,
+                selected.end_first,
+                selected.next_slot,
+            ),
             (&bits.point, &bits.row, bits.end_first, bits.next_slot),
         ];
         for (pass, (point, row, start, end)) in passes.into_iter().enumerate() {
@@ -458,7 +468,10 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut values: A0Values) -> Result<A0Ma
                 let [a, b, c] = value.0.map(flashprove_field::Fp::value);
                 println!("{group}_MAXIMA_VALUE {kind} {pass} {j} {a} {b} {c}");
             };
-            println!("{group}_MAXIMA_ENDPOINT_SPAN {pass} {start} {}", end - start);
+            println!(
+                "{group}_MAXIMA_ENDPOINT_SPAN {pass} {start} {}",
+                end - start
+            );
             emit("constant", 0, row.constant);
             for (&j, &value) in &row.slots {
                 emit("slot", j as usize, value);

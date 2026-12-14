@@ -80,7 +80,12 @@ fn segment_weights(
         .collect()
 }
 
-fn high_weights(placed: &[PlacedCall], join: &JoinGeometry, p: &Panel, s2:usize) -> Result<Vec<E>, String> {
+fn high_weights(
+    placed: &[PlacedCall],
+    join: &JoinGeometry,
+    p: &Panel,
+    s2: usize,
+) -> Result<Vec<E>, String> {
     let seg = placed[p.call]
         .segments
         .iter()
@@ -89,9 +94,11 @@ fn high_weights(placed: &[PlacedCall], join: &JoinGeometry, p: &Panel, s2:usize)
 
     let z = &join.calls[p.call].columns;
 
-    if !s2.is_power_of_two(){return Err("BIND: block size".into());}
-    let bits=s2.trailing_zeros() as usize;
-    if z.len()<bits || seg.positions.len()%s2!=0 {
+    if !s2.is_power_of_two() {
+        return Err("BIND: block size".into());
+    }
+    let bits = s2.trailing_zeros() as usize;
+    if z.len() < bits || seg.positions.len() % s2 != 0 {
         return Err("BIND: high weight geometry".into());
     }
 
@@ -112,7 +119,7 @@ fn high_weights(placed: &[PlacedCall], join: &JoinGeometry, p: &Panel, s2:usize)
 }
 
 fn stream_y(plan: &ModelPlan, sg: usize, weights: &[E]) -> Result<A, String> {
-    if plan.s2==0 || weights.len() as u64 != plan.xb.width/plan.s2 || sg > 8 {
+    if plan.s2 == 0 || weights.len() as u64 != plan.xb.width / plan.s2 || sg > 8 {
         return Err("BIND: stream geometry".into());
     }
 
@@ -154,7 +161,7 @@ fn a_plain(
     p: &Panel,
     i: usize,
     y: usize,
-    ne:usize,
+    ne: usize,
 ) -> Result<A, String> {
     let lam = p.layers[i];
 
@@ -189,7 +196,7 @@ fn b_plain(
 
     match p.name.as_str() {
         "N1" | "N2" => {
-            let wh = high_weights(placed, join, p,plan.s2 as usize)?;
+            let wh = high_weights(placed, join, p, plan.s2 as usize)?;
 
             stream_y(plan, 2 * lam + usize::from(p.name == "N2"), &wh)
         }
@@ -230,8 +237,11 @@ pub fn run(
     stack: &StackState,
     result: &PanelResult,
 ) -> Result<EndpointBindings, String> {
-    let geo=stack.geometry;
-    if result.panels.len()!=18 || stack.point.len()!=geo.bits || tokens.tt.ends.len()!=10+2*geo.ne {
+    let geo = stack.geometry;
+    if result.panels.len() != 18
+        || stack.point.len() != geo.bits
+        || tokens.tt.ends.len() != 10 + 2 * geo.ne
+    {
         return Err("BIND: reference geometry".into());
     }
 
@@ -262,7 +272,11 @@ pub fn run(
         let mut pb = zero();
 
         if p.tri {
-            if p.layers.len() != 1 || p.selectors.len() != p.ni || p.ni>ei.len() || p.wt.len() != 1 {
+            if p.layers.len() != 1
+                || p.selectors.len() != p.ni
+                || p.ni > ei.len()
+                || p.wt.len() != 1
+            {
                 return Err("BIND: tri geometry".into());
             }
 
@@ -280,7 +294,10 @@ pub fn run(
         } else {
             for (i, &wi) in ei.iter().take(p.ni).enumerate() {
                 for (y, &wy) in ey.iter().take(p.ny).enumerate() {
-                    pa.add_scaled(&a_plain(plan, tokens, p, i, y,geo.ne)?, co * p.wt[i] * wi * wy);
+                    pa.add_scaled(
+                        &a_plain(plan, tokens, p, i, y, geo.ne)?,
+                        co * p.wt[i] * wi * wy,
+                    );
 
                     if p.weight_first.is_none() {
                         pb.add_scaled(&b_plain(plan, placed, join, p, i, y)?, sb * wi * wy);
@@ -346,8 +363,8 @@ pub fn run(
     }
 
     if std::env::var_os("FP_MIG01_STACK_TRACE").is_some() {
-        crate::model_stack::trace_form("Alin",&a);
-        crate::model_stack::trace_form("Blin",&b);
+        crate::model_stack::trace_form("Alin", &a);
+        crate::model_stack::trace_form("Blin", &b);
     }
     println!(
         "MODEL_PANEL_BINDINGS_OK a_panels={} b_panels={} virtual_panels={} a_terms={} b_terms={}",

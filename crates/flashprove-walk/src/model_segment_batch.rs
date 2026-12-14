@@ -235,24 +235,40 @@ pub fn run_group(p: GroupInputs<'_>) -> Result<Batch, String> {
     let sm = p.smallness;
     let sem = p.semantics;
     let one = E::ONE;
-    let expected_slots = f.first_slot.checked_add(f.geometry.slots() as u32)
+    let expected_slots = f
+        .first_slot
+        .checked_add(f.geometry.slots() as u32)
         .ok_or("SEGMENT_BATCH: slot overflow")?;
     let expected_total = sm.plan.total;
     let expected_reads = sm.plan.reads;
     let expected_u3 = p.reads.covered_entries as u64;
-    let main = f.first_equation.checked_sub(2).ok_or("SEGMENT_BATCH: norm inventory")?;
-    let ordinary = main + 5 + sem.tv_reads.len() + sem.carries.len()
-        + sem.ledger.len() + sem.tt_reads.len() + p.gated.len()
-        + sem.selectors.len() + p.planes.len() + usize::from(has_embedding) + 4;
+    let main = f
+        .first_equation
+        .checked_sub(2)
+        .ok_or("SEGMENT_BATCH: norm inventory")?;
+    let ordinary = main
+        + 5
+        + sem.tv_reads.len()
+        + sem.carries.len()
+        + sem.ledger.len()
+        + sem.tt_reads.len()
+        + p.gated.len()
+        + sem.selectors.len()
+        + p.planes.len()
+        + usize::from(has_embedding)
+        + 4;
     if s.next_slot != expected_slots
         || p.outgoing_slot.checked_add(1) != Some(f.first_slot)
         || s.equations.len() != f.first_equation + f.geometry.equations()
         || sm.plan.ordinary != ordinary
         || sm.plan.forest != f.geometry.equations()
-        || sm.plan.bindings != 4 || sm.plan.ties != 9
-        || sm.bindings.len() != 4 || sm.ties.len() != 9
+        || sm.plan.bindings != 4
+        || sm.plan.ties != 9
+        || sm.bindings.len() != 4
+        || sm.ties.len() != 9
         || p.reads.rows.len() != expected_reads
-        || expected_total != ordinary + sm.plan.forest + sm.plan.bindings + sm.plan.ties + expected_reads
+        || expected_total
+            != ordinary + sm.plan.forest + sm.plan.bindings + sm.plan.ties + expected_reads
     {
         return Err(format!(
             "SEGMENT_BATCH: initial inventory equations={} digit_start={} slots={} round={} ordinary={} planned={}",
@@ -274,33 +290,39 @@ pub fn run_group(p: GroupInputs<'_>) -> Result<Batch, String> {
     b.equation(&sem.norm_stream, one);
     b.equation(&sem.norm_batch, one);
 
-    b.affine(&s.equations[main+1]);
+    b.affine(&s.equations[main + 1]);
 
-    b.boundary(main+5, "norm-psc")?;
+    b.boundary(main + 5, "norm-psc")?;
 
     for row in &sem.tv_reads {
         b.equation(row, one);
     }
 
-    b.boundary(main+5+sem.tv_reads.len(), "norm-reads")?;
+    b.boundary(main + 5 + sem.tv_reads.len(), "norm-reads")?;
 
     for row in &sem.carries {
         b.equation(row, one);
     }
 
-    b.boundary(main+5+sem.tv_reads.len()+sem.carries.len(), "carries")?;
+    b.boundary(main + 5 + sem.tv_reads.len() + sem.carries.len(), "carries")?;
 
     for row in &sem.ledger {
         b.equation(row, one);
     }
 
-    b.boundary(main+5+sem.tv_reads.len()+sem.carries.len()+sem.ledger.len(), "ledger")?;
+    b.boundary(
+        main + 5 + sem.tv_reads.len() + sem.carries.len() + sem.ledger.len(),
+        "ledger",
+    )?;
 
     for row in &sem.tt_reads {
         b.equation(row, one);
     }
 
-    b.boundary(main+5+sem.tv_reads.len()+sem.carries.len()+sem.ledger.len()+sem.tt_reads.len(), "second-token-reads")?;
+    b.boundary(
+        main + 5 + sem.tv_reads.len() + sem.carries.len() + sem.ledger.len() + sem.tt_reads.len(),
+        "second-token-reads",
+    )?;
 
     for row in p.gated {
         b.equation(row, one);
@@ -332,7 +354,10 @@ pub fn run_group(p: GroupInputs<'_>) -> Result<Batch, String> {
         b.affine(&row.affine);
     }
 
-    b.boundary(ordinary - 4 + sm.plan.forest + sm.plan.bindings, "digit-bindings")?;
+    b.boundary(
+        ordinary - 4 + sm.plan.forest + sm.plan.bindings,
+        "digit-bindings",
+    )?;
 
     // Already batched with the final leadF
     // exponent. Never multiply by power again.
@@ -340,7 +365,10 @@ pub fn run_group(p: GroupInputs<'_>) -> Result<Batch, String> {
         b.prebatched_constant(row.constant);
     }
 
-    b.boundary(ordinary - 4 + sm.plan.forest + sm.plan.bindings + sm.plan.ties, "matrix-ties")?;
+    b.boundary(
+        ordinary - 4 + sm.plan.forest + sm.plan.bindings + sm.plan.ties,
+        "matrix-ties",
+    )?;
 
     for row in &p.reads.rows {
         b.prebatched_read(row);

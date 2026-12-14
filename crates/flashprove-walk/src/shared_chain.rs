@@ -28,8 +28,8 @@ pub struct SharedLinContext {
     pub shape: flashprove_iop::shapes::LinShape,
     pub psi: Vec<E>,
     pub omega: u32,
-    pub root: [u8;32],
-    pub seal: [u8;32],
+    pub root: [u8; 32],
+    pub seal: [u8; 32],
     pub notes: Vec<Note>,
 }
 
@@ -39,15 +39,8 @@ pub fn shared_chain_notes(
     w: &ProofWalk,
     shared_parameters: &[u8],
     shared_statement: &[u8],
-) -> Result<Vec<Note>,String> {
-    Ok(
-        verify_shared_context(
-            proof,
-            w,
-            shared_parameters,
-            shared_statement,
-        )?.notes
-    )
+) -> Result<Vec<Note>, String> {
+    Ok(verify_shared_context(proof, w, shared_parameters, shared_statement)?.notes)
 }
 
 pub fn verify_shared_context(
@@ -55,7 +48,7 @@ pub fn verify_shared_context(
     w: &ProofWalk,
     shared_parameters: &[u8],
     shared_statement: &[u8],
-) -> Result<SharedLinContext,String> {
+) -> Result<SharedLinContext, String> {
     let shared = w
         .chains
         .iter()
@@ -80,11 +73,10 @@ pub fn verify_shared_context(
 pub(crate) fn verify_shared_chain_context(
     proof: &[u8],
     shared: &crate::ChainWalk,
-    table_root: [u8;32],
+    table_root: [u8; 32],
     shared_parameters: &[u8],
     shared_statement: &[u8],
-) -> Result<SharedLinContext,String> {
-
+) -> Result<SharedLinContext, String> {
     // The bound shapes, parsed canonically from the shared chain's own first query.
     let p3 = parse_parameters(shared_parameters).map_err(|e| e.to_string())?;
     let item = |n: &str| {
@@ -218,15 +210,32 @@ pub(crate) fn verify_shared_chain_context(
     let bat_claims = group_u.begin_run()?;
     // Omega's group: SPLIT's first share; the samples of Omega and of the split mask
     // (round 6, as sent). Its test's BAT is round 27.
-    let bat_rounds:Vec<_>=shared.rounds.iter().filter(|r|r.name=="BAT").map(|r|r.round).collect();
-    if bat_rounds.len()!=2 || bat_rounds[0]!=9 || shape.test_u.len()<3 || shape.test_omega.len()<3 {
+    let bat_rounds: Vec<_> = shared
+        .rounds
+        .iter()
+        .filter(|r| r.name == "BAT")
+        .map(|r| r.round)
+        .collect();
+    if bat_rounds.len() != 2
+        || bat_rounds[0] != 9
+        || shape.test_u.len() < 3
+        || shape.test_omega.len() < 3
+    {
         return Err("LIN SHARED: unsupported BAT/stage topology".into());
     }
-    let bat_o=bat_rounds[1];
-    let eps_o=bat_o+1;
-    let note_o=8*(shape.test_u.len()-3);
-    let expected_omega_bat=9+1+shape.test_u[..shape.test_u.len()-1].iter().map(|s|u64::from(s.k)+3).sum::<u64>()+2;
-    if bat_o!=expected_omega_bat {return Err("LIN SHARED: unexpected Omega BAT boundary".into());}
+    let bat_o = bat_rounds[1];
+    let eps_o = bat_o + 1;
+    let note_o = 8 * (shape.test_u.len() - 3);
+    let expected_omega_bat = 9
+        + 1
+        + shape.test_u[..shape.test_u.len() - 1]
+            .iter()
+            .map(|s| u64::from(s.k) + 3)
+            .sum::<u64>()
+        + 2;
+    if bat_o != expected_omega_bat {
+        return Err("LIN SHARED: unexpected Omega BAT boundary".into());
+    }
     let mut group_omega = claims::GroupClaims::default();
     group_omega.add(claims::Kind::Plain, "LIN: (Fold), first share", omega_share)?;
     group_omega.add_member_samples("Omega", &omega_split_answers[..a_omega])?;
@@ -259,7 +268,7 @@ pub(crate) fn verify_shared_chain_context(
         .enumerate()
         .map(|(i, (w, v))| (i, *w, *v))
         .collect();
-    all.push((26+note_o, "BAT:_target", bat_omega));
+    all.push((26 + note_o, "BAT:_target", bat_omega));
     // FOLD (fold_start_verify, fold_rounds_verify): the FOLD epsilon round's message ends with
     // the hiding sum (after the fresh mask's root when the mask was not sent ahead), its draw is
     // eps; then k FOLD rounds, each (c0, c2) then g. The running claim starts at sum + eps * t.
@@ -312,7 +321,7 @@ pub(crate) fn verify_shared_chain_context(
     let (fold_u, gamma_u) = fold_target(10, ku, bat_u)?;
     let (fold_o, gamma_o) = fold_target(eps_o as usize, ko, bat_omega)?;
     all.push((8, "FOLD:_target", fold_u));
-    all.push((27+note_o, "FOLD:_target", fold_o));
+    all.push((27 + note_o, "FOLD:_target", fold_o));
     // The opening of `tree` that follows round `after`.
     let opened = |after: u64, tree: u32| {
         shared
@@ -572,10 +581,7 @@ pub(crate) fn verify_shared_chain_context(
 
                 st.spend_as_mask(fresh)?;
 
-                println!(
-                    "LIN_SHARED_MASK_SPENT kind=FOLD oracle={}",
-                    fresh,
-                );
+                println!("LIN_SHARED_MASK_SPENT kind=FOLD oracle={}", fresh,);
 
                 let single = fold::fold_output(st, &fs, row, fresh, eps, &gamma, fold_t);
                 let seed_round = eps_round + si.k as u64 + 1;
@@ -653,11 +659,7 @@ pub(crate) fn verify_shared_chain_context(
 
             st.spend_as_mask(star)?;
 
-            println!(
-                "LIN_SHARED_MASK_SPENT kind=BASE oracle={}",
-                star,
-            );
-
+            println!("LIN_SHARED_MASK_SPENT kind=BASE oracle={}", star,);
 
             let code = codes.base[sl.code as usize];
             let zk = codes.mask[sl.mask_code as usize];
@@ -724,7 +726,7 @@ pub(crate) fn verify_shared_chain_context(
                 t.group,
                 base_round,
                 rec.draw_list.len(),
-                2*rec.draw_list.len(),
+                2 * rec.draw_list.len(),
             );
 
             Ok(notes)
@@ -752,11 +754,13 @@ pub(crate) fn verify_shared_chain_context(
             fold_target: fold_o,
             bat_target: bat_omega,
             fresh: mask_o,
-            note: 31+note_o,
+            note: 31 + note_o,
         };
         let no = run_test(&mut st, &mut book, to_)?;
         st.require_all_tested()?;
-        if book.trees()!=shared.roots.len() {return Err("LIN SHARED: tree inventory mismatch".into());}
+        if book.trees() != shared.roots.len() {
+            return Err("LIN SHARED: tree inventory mismatch".into());
+        }
         for n in nu.into_iter().chain(no) {
             if !all.iter().any(|a| a.0 == n.0) {
                 all.push(n);
@@ -768,19 +772,15 @@ pub(crate) fn verify_shared_chain_context(
         // unresolved sampled-oracle obligations.
         st.require_all_tested()?;
 
-        let omega_state =
-            st.checked_oracle(omega_id)?;
+        let omega_state = st.checked_oracle(omega_id)?;
 
         if !omega_state.sampled
             || omega_state.groups.is_empty()
             || omega_state.spent_as_mask
             || omega_state.shape != shape.omega
-            || omega_state.sample_rows.len()
-                != shape.omega.answers as usize
+            || omega_state.sample_rows.len() != shape.omega.answers as usize
         {
-            return Err(
-                "LIN SHARED: invalid Omega handoff".into()
-            );
+            return Err("LIN SHARED: invalid Omega handoff".into());
         }
 
         // Validate all shared mask-only riders.
@@ -788,15 +788,13 @@ pub(crate) fn verify_shared_chain_context(
 
         for id in 0_u32.. {
             let o = match st.checked_oracle(id) {
-                Ok(o)=>o,
-                Err(_)=>break,
+                Ok(o) => o,
+                Err(_) => break,
             };
 
             if o.shape.answers == 0 {
                 if o.sampled || !o.spent_as_mask {
-                    return Err(format!(
-                        "LIN SHARED: unused masking oracle {id}"
-                    ));
+                    return Err(format!("LIN SHARED: unused masking oracle {id}"));
                 }
 
                 spent.push(id);
@@ -804,35 +802,31 @@ pub(crate) fn verify_shared_chain_context(
 
             println!(
                 "LIN_SHARED_ORACLE id={} sampled={} spent={} groups={:?}",
-                id,
-                o.sampled,
-                o.spent_as_mask,
-                o.groups,
+                id, o.sampled, o.spent_as_mask, o.groups,
             );
         }
 
-        let place = book.place(omega_id)
+        let place = book
+            .place(omega_id)
             .ok_or("LIN SHARED: Omega has no placement")?;
 
-        let omega_root = *shared.roots
+        let omega_root = *shared
+            .roots
             .get(place.tree as usize)
             .ok_or("LIN SHARED: Omega has no root")?;
 
-        let seal = shared.seal
-            .ok_or("LIN SHARED: missing seal")?;
+        let seal = shared.seal.ok_or("LIN SHARED: missing seal")?;
 
         let mut groups = 0_usize;
 
         for id in 0_u32.. {
             let g = match st.checked_group(id) {
-                Ok(g)=>g,
-                Err(_)=>break,
+                Ok(g) => g,
+                Err(_) => break,
             };
 
             if !g.in_run {
-                return Err(
-                    "LIN SHARED: group not tested".into()
-                );
+                return Err("LIN SHARED: group not tested".into());
             }
 
             groups += 1;
@@ -849,23 +843,19 @@ pub(crate) fn verify_shared_chain_context(
 
         println!(
             "LIN_SHARED_OMEGA_ROOT={}",
-            omega_root.iter()
-                .map(|b|format!("{b:02x}"))
+            omega_root
+                .iter()
+                .map(|b| format!("{b:02x}"))
                 .collect::<String>(),
         );
 
         println!(
             "LIN_SHARED_SEAL={}",
-            seal.iter()
-                .map(|b|format!("{b:02x}"))
-                .collect::<String>(),
+            seal.iter().map(|b| format!("{b:02x}")).collect::<String>(),
         );
 
-        for (j,&v) in psi.iter().enumerate() {
-            println!(
-                "LIN_SHARED_PSI index={} value={:?}",
-                j,v,
-            );
+        for (j, &v) in psi.iter().enumerate() {
+            println!("LIN_SHARED_PSI index={} value={:?}", j, v,);
         }
 
         println!(
@@ -873,32 +863,17 @@ pub(crate) fn verify_shared_chain_context(
             omega_state.sample_rows[0].target,
         );
 
-        println!(
-            "LIN_SHARED_SPENT_MASK_IDS={:?}",
-            spent,
-        );
+        println!("LIN_SHARED_SPENT_MASK_IDS={:?}", spent,);
 
-        println!(
-            "LIN_SHARED_GROUPS_TESTED={}/{}",
-            groups,groups,
-        );
+        println!("LIN_SHARED_GROUPS_TESTED={}/{}", groups, groups,);
 
-        println!(
-            "LIN_SHARED_NOTES={}",
-            all.len(),
-        );
+        println!("LIN_SHARED_NOTES={}", all.len(),);
 
-        println!(
-            "LIN_SHARED_MASK_LIFECYCLE=PASS"
-        );
+        println!("LIN_SHARED_MASK_LIFECYCLE=PASS");
 
-        println!(
-            "LIN_SHARED_ALL_TESTED=PASS"
-        );
+        println!("LIN_SHARED_ALL_TESTED=PASS");
 
-        println!(
-            "LIN_SHARED_CONTEXT_AUTHENTICATED=PASS"
-        );
+        println!("LIN_SHARED_CONTEXT_AUTHENTICATED=PASS");
 
         Ok(SharedLinContext {
             statement: st,

@@ -205,12 +205,24 @@ pub fn append_digit_bindings(
         return Err("MODEL PHYSICAL: digit claim inventory");
     }
 
-    if born % 2 != 0 { return Err("MODEL PHYSICAL: digit segment geometry"); }
-    let first = claims.plan.ordinary.checked_sub(4).ok_or("MODEL PHYSICAL: digit prefix")?
+    if born % 2 != 0 {
+        return Err("MODEL PHYSICAL: digit segment geometry");
+    }
+    let first = claims
+        .plan
+        .ordinary
+        .checked_sub(4)
+        .ok_or("MODEL PHYSICAL: digit prefix")?
         + claims.plan.forest;
-    let zz_cols = claims.ties.iter().try_fold(0usize, |n,t| n.checked_add(t.low_weights.len()))
-        .and_then(|n| n.checked_mul(2)).ok_or("MODEL PHYSICAL: ZZ size")?;
-    if zz_cols == 0 {return Err("MODEL PHYSICAL: empty ZZ");}
+    let zz_cols = claims
+        .ties
+        .iter()
+        .try_fold(0usize, |n, t| n.checked_add(t.low_weights.len()))
+        .and_then(|n| n.checked_mul(2))
+        .ok_or("MODEL PHYSICAL: ZZ size")?;
+    if zz_cols == 0 {
+        return Err("MODEL PHYSICAL: empty ZZ");
+    }
 
     let mut power = E::ONE;
 
@@ -308,7 +320,9 @@ pub fn append_smallness_zz(
     reads: &flashprove_iop::smallness_reads::Reads,
     born: usize,
 ) -> Result<(), &'static str> {
-    if born % 2 != 0 {return Err("MODEL PHYSICAL: invalid ZZ origin");}
+    if born % 2 != 0 {
+        return Err("MODEL PHYSICAL: invalid ZZ origin");
+    }
     if ties.len() != 9
         || reads.rows.is_empty()
         || reads.covered_entries == 0
@@ -319,10 +333,16 @@ pub fn append_smallness_zz(
 
     let combination = &reads.combination_weights;
 
-    let half = ties.iter().try_fold(0usize, |n,t| n.checked_add(t.low_weights.len()))
+    let half = ties
+        .iter()
+        .try_fold(0usize, |n, t| n.checked_add(t.low_weights.len()))
         .ok_or("MODEL PHYSICAL: ZZ half overflow")?;
-    let cols = half.checked_mul(2).ok_or("MODEL PHYSICAL: ZZ columns overflow")?;
-    if half == 0 || cols > (1<<24) {return Err("MODEL PHYSICAL: ZZ bounds");}
+    let cols = half
+        .checked_mul(2)
+        .ok_or("MODEL PHYSICAL: ZZ columns overflow")?;
+    if half == 0 || cols > (1 << 24) {
+        return Err("MODEL PHYSICAL: ZZ bounds");
+    }
     let mut tie_columns = vec![E::ZERO; cols];
     let mut read_columns = vec![E::ZERO; cols];
 
@@ -393,11 +413,16 @@ pub fn append_smallness_zz(
     }
 
     // Transactional assembly.
-    let (scale,on_rows) = factor_rows(combination)?;
-    for mut columns in [tie_columns,read_columns] {
+    let (scale, on_rows) = factor_rows(combination)?;
+    for mut columns in [tie_columns, read_columns] {
         columns.resize(cols.next_power_of_two(), E::ZERO);
-        equation.terms.push(ReqTerm { born, array:"ZZ".into(), scale,
-            on_rows:on_rows.clone(), on_columns:IndexWeights::written(columns) });
+        equation.terms.push(ReqTerm {
+            born,
+            array: "ZZ".into(),
+            scale,
+            on_rows: on_rows.clone(),
+            on_columns: IndexWeights::written(columns),
+        });
     }
 
     Ok(())
@@ -536,25 +561,39 @@ pub fn append_symbol_ties_plan(
     equation: &mut ReqEquation,
     ties: &[flashprove_iop::smallness_ties::MatrixTie],
     plan: &flashprove_iop::smallness::Plan,
-    chi:E,
-    born:usize,
+    chi: E,
+    born: usize,
 ) -> Result<(), &'static str> {
-    if ties.len()!=9 || plan.matrices.len()!=9 || plan.tau!=ZZ_ROWS || chi==E::ZERO || born % 2 != 0 {
+    if ties.len() != 9
+        || plan.matrices.len() != 9
+        || plan.tau != ZZ_ROWS
+        || chi == E::ZERO
+        || born % 2 != 0
+    {
         return Err("MODEL PHYSICAL: symbol plan inventory");
     }
-    let mut terms=Vec::with_capacity(9);
-    for (mu,(tie,m)) in ties.iter().zip(&plan.matrices).enumerate() {
-        let packed=m.rows.div_ceil(3);
-        if tie.matrix!=mu || tie.low_weights.len()!=m.rows || tie.high_weights.len()!=m.rows
-            || tie.symbol_rows.len()!=packed || tie.symbol_columns.len()!=m.columns {
+    let mut terms = Vec::with_capacity(9);
+    for (mu, (tie, m)) in ties.iter().zip(&plan.matrices).enumerate() {
+        let packed = m.rows.div_ceil(3);
+        if tie.matrix != mu
+            || tie.low_weights.len() != m.rows
+            || tie.high_weights.len() != m.rows
+            || tie.symbol_rows.len() != packed
+            || tie.symbol_columns.len() != m.columns
+        {
             return Err("MODEL PHYSICAL: policy symbol shape");
         }
-        let on_rows=IndexWeights::powers(power(chi,plan.tau),packed.next_power_of_two().trailing_zeros())?;
-        for (j,&v) in tie.symbol_rows.iter().enumerate() {
-            if on_rows.at(j as u64)?!=v {return Err("MODEL PHYSICAL: policy symbol row");}
+        let on_rows = IndexWeights::powers(
+            power(chi, plan.tau),
+            packed.next_power_of_two().trailing_zeros(),
+        )?;
+        for (j, &v) in tie.symbol_rows.iter().enumerate() {
+            if on_rows.at(j as u64)? != v {
+                return Err("MODEL PHYSICAL: policy symbol row");
+            }
         }
-        let mut columns=tie.symbol_columns.clone();
-        columns.resize(m.columns.next_power_of_two(),E::ZERO);
+        let mut columns = tie.symbol_columns.clone();
+        columns.resize(m.columns.next_power_of_two(), E::ZERO);
         let (origin, array) = if born != 0 && mu == 8 {
             (born - 2, "M7".into())
         } else {
@@ -626,10 +665,13 @@ pub fn export_physical(equation: &ReqEquation) -> Result<(), &'static str> {
 /// equation. This is not authenticated layout validation,
 /// oracle admission, or a proof verdict.
 pub fn validate_g0_handoff(equation: &ReqEquation) -> Result<(), &'static str> {
-    validate_g0_handoff_sized(equation,3204)
+    validate_g0_handoff_sized(equation, 3204)
 }
 
-pub fn validate_g0_handoff_sized(equation: &ReqEquation, expected_masks:usize) -> Result<(), &'static str> {
+pub fn validate_g0_handoff_sized(
+    equation: &ReqEquation,
+    expected_masks: usize,
+) -> Result<(), &'static str> {
     use std::collections::BTreeMap;
 
     let expected = BTreeMap::from([
@@ -1200,7 +1242,11 @@ fn a0_digit_term(
     })
 }
 
-fn a0_zz_row(combination: &[E], mut columns: Vec<E>, zz_cols: usize) -> Result<ReqTerm, &'static str> {
+fn a0_zz_row(
+    combination: &[E],
+    mut columns: Vec<E>,
+    zz_cols: usize,
+) -> Result<ReqTerm, &'static str> {
     if combination.len() != ZZ_ROWS || columns.len() != zz_cols {
         return Err("A0 PHYSICAL: ZZ geometry");
     }
@@ -1282,7 +1328,22 @@ pub fn assemble_a0(a: &crate::attention_batch::A0Batch) -> Result<ReqEquation, &
         return Err("A0 PHYSICAL: initial inventory");
     }
 
-    let mut eq = partial_equation(&a.batch.row, &a.masks, 1, total, total.next_power_of_two(), a.endpoints.u3.settlement.bound.digits.forest.first_slot as usize + a.endpoints.u3.settlement.bound.digits.forest.geometry.slots())?;
+    let mut eq = partial_equation(
+        &a.batch.row,
+        &a.masks,
+        1,
+        total,
+        total.next_power_of_two(),
+        a.endpoints.u3.settlement.bound.digits.forest.first_slot as usize
+            + a.endpoints
+                .u3
+                .settlement
+                .bound
+                .digits
+                .forest
+                .geometry
+                .slots(),
+    )?;
 
     if eq.target != a.target {
         return Err("A0 PHYSICAL: target mismatch");
@@ -1298,7 +1359,13 @@ pub fn assemble_a0(a: &crate::attention_batch::A0Batch) -> Result<ReqEquation, &
         ("BZ count", 1),
     ];
 
-    let mut w = power(s.chi, s.claims.section("digit-bindings").map_err(|_| "A0 PHYSICAL: digit section")?.first);
+    let mut w = power(
+        s.chi,
+        s.claims
+            .section("digit-bindings")
+            .map_err(|_| "A0 PHYSICAL: digit section")?
+            .first,
+    );
 
     for (claim, (name, count)) in s.bound.bindings.iter().zip(expected) {
         if claim.name != name || claim.terms.len() != count {
@@ -1339,7 +1406,8 @@ pub fn assemble_a0(a: &crate::attention_batch::A0Batch) -> Result<ReqEquation, &
             .checked_add(tie.low_weights.len())
             .ok_or("A0 PHYSICAL: tie overflow")?;
 
-        eq.terms.push(a0_symbol_term(tie, s.chi, &plan.matrices[mu])?);
+        eq.terms
+            .push(a0_symbol_term(tie, s.chi, &plan.matrices[mu])?);
     }
 
     if next != plan.matrix_rows {
@@ -1391,7 +1459,8 @@ pub fn assemble_a0(a: &crate::attention_batch::A0Batch) -> Result<ReqEquation, &
 
     eq.terms.push(a0_zz_row(combination, tie_columns, zz_cols)?);
 
-    eq.terms.push(a0_zz_row(combination, read_columns, zz_cols)?);
+    eq.terms
+        .push(a0_zz_row(combination, read_columns, zz_cols)?);
 
     if eq.terms.len() != 13 || eq.on_masks.contains(&E::ZERO) {
         return Err("A0 PHYSICAL: incomplete equation");
@@ -1526,15 +1595,26 @@ fn a1_live_shape(
 ) -> Result<(usize, usize), &'static str> {
     let small = &settlement.bound.digits.small;
     let plan = &small.smallness.plan;
-    let group = small.reads.maxima.values.scores.attention.lookup.context.request_group();
+    let group = small
+        .reads
+        .maxima
+        .values
+        .scores
+        .attention
+        .lookup
+        .context
+        .request_group();
     match (born == group, array) {
         (true, "U3") => Ok((1, small.allocation.total)),
         (true, "ZZ") => Ok((plan.tau, plan.zz_columns())),
         (true, "BZ") => Ok((32, 1 << settlement.bound.digits.forest.geometry.d)),
         _ => {
-            let index = A0_SYMBOLS.iter().position(|&(name, origin, _, _)| {
-                name == array && attention_origin(group, origin, name) == Ok(born)
-            }).ok_or("A1 PHYSICAL: array identity")?;
+            let index = A0_SYMBOLS
+                .iter()
+                .position(|&(name, origin, _, _)| {
+                    name == array && attention_origin(group, origin, name) == Ok(born)
+                })
+                .ok_or("A1 PHYSICAL: array identity")?;
             let matrix = &plan.matrices[index];
             Ok((matrix.rows.div_ceil(3), matrix.columns))
         }
@@ -1545,15 +1625,42 @@ pub(crate) fn validate_a1_handoff_sized(
     eq: &ReqEquation,
     settlement: &crate::attention_settlement::A0Settlement,
 ) -> Result<(), &'static str> {
-    let group = settlement.bound.digits.small.reads.maxima.values.scores.attention.lookup.context.request_group();
-    validate_attention_inventory(eq, group, |born, array| a1_live_shape(settlement, born, array))
+    let group = settlement
+        .bound
+        .digits
+        .small
+        .reads
+        .maxima
+        .values
+        .scores
+        .attention
+        .lookup
+        .context
+        .request_group();
+    validate_attention_inventory(eq, group, |born, array| {
+        a1_live_shape(settlement, born, array)
+    })
 }
 
 /// Reuse the validated attention coefficient
 /// construction. Only physical origins change.
 pub fn assemble_a1(a: &crate::attention_batch::A0Batch) -> Result<ReqEquation, &'static str> {
     let mut eq = assemble_a0(a)?;
-    let group = a.endpoints.u3.settlement.bound.digits.small.reads.maxima.values.scores.attention.lookup.context.request_group();
+    let group = a
+        .endpoints
+        .u3
+        .settlement
+        .bound
+        .digits
+        .small
+        .reads
+        .maxima
+        .values
+        .scores
+        .attention
+        .lookup
+        .context
+        .request_group();
 
     for t in &mut eq.terms {
         t.born = attention_origin(group, t.born, &t.array)?;
@@ -1569,8 +1676,18 @@ pub fn export_a1_physical(
     eq: &ReqEquation,
     settlement: &crate::attention_settlement::A0Settlement,
 ) -> Result<(), &'static str> {
-
-    let label = settlement.bound.digits.small.reads.maxima.values.scores.attention.lookup.context.name();
+    let label = settlement
+        .bound
+        .digits
+        .small
+        .reads
+        .maxima
+        .values
+        .scores
+        .attention
+        .lookup
+        .context
+        .name();
     if std::env::var_os(format!("RUSTFLASH_{label}_DUMP")).is_none() {
         return Ok(());
     }
@@ -1604,13 +1721,15 @@ pub fn export_a1_physical(
 
     println!("{label}_PHYS_RUST_END {}", eq.terms.len());
 
-
     Ok(())
 }
 
 /// Diagnostic-only factor export.
 /// Never imports reference coefficients.
-pub fn export_a0_physical(eq: &ReqEquation, settlement: &crate::attention_settlement::A0Settlement) -> Result<(), &'static str> {
+pub fn export_a0_physical(
+    eq: &ReqEquation,
+    settlement: &crate::attention_settlement::A0Settlement,
+) -> Result<(), &'static str> {
     if std::env::var_os("RUSTFLASH_A0_DUMP").is_none() {
         return Ok(());
     }
@@ -1624,7 +1743,9 @@ pub fn export_a0_physical(eq: &ReqEquation, settlement: &crate::attention_settle
             (1, "ZZ") => (plan.tau, plan.zz_columns()),
             (1, "BZ") => (32, 2048),
             (born, name) => {
-                let mu = A0_SYMBOLS.iter().position(|&(n, b, _, _)| (b, n) == (born, name))
+                let mu = A0_SYMBOLS
+                    .iter()
+                    .position(|&(n, b, _, _)| (b, n) == (born, name))
                     .ok_or("A0 PHYSICAL: array identity")?;
                 let m = &plan.matrices[mu];
                 (m.rows.div_ceil(3), m.columns)
@@ -1730,7 +1851,9 @@ pub(crate) const G1_SYMBOL_IDENTITIES: [(usize, &str); 9] = [
 ];
 
 fn body_symbols(group: usize) -> impl Iterator<Item = (usize, &'static str)> {
-    G1_SYMBOL_IDENTITIES.into_iter().map(move |(born, name)| (born + group - 2, name))
+    G1_SYMBOL_IDENTITIES
+        .into_iter()
+        .map(move |(born, name)| (born + group - 2, name))
 }
 
 #[cfg(test)]
@@ -1757,7 +1880,9 @@ fn body_layout_shape(
     if group < 2 || group % 2 != 0 || body_term_count(group, born, array).is_none() {
         return Err("MODEL PHYSICAL: array identity");
     }
-    let entry = layout.find(born, array).ok_or("MODEL PHYSICAL: missing layout array")?;
+    let entry = layout
+        .find(born, array)
+        .ok_or("MODEL PHYSICAL: missing layout array")?;
     let rows = usize::try_from(entry.matrix.size_i).map_err(|_| "MODEL PHYSICAL: row size")?;
     let cols = usize::try_from(entry.matrix.size_c).map_err(|_| "MODEL PHYSICAL: column size")?;
     if rows == 0 || cols == 0 {
@@ -1790,7 +1915,11 @@ pub(crate) fn validate_body_handoff(
     }
     use std::collections::BTreeMap;
 
-    let mut expected = BTreeMap::from([((group, "U3"), 1_usize), ((group, "ZZ"), 4), ((group, "BZ"), 3)]);
+    let mut expected = BTreeMap::from([
+        ((group, "U3"), 1_usize),
+        ((group, "ZZ"), 4),
+        ((group, "BZ"), 3),
+    ]);
 
     for identity in body_symbols(group) {
         expected.insert(identity, 1);
@@ -1868,7 +1997,9 @@ pub(crate) fn assemble_body(
         return Err("G1 PHYSICAL: digit or U3 layout shape");
     }
     for ((born, name), matrix) in body_symbols(group).zip(&plan.matrices) {
-        if body_layout_shape(layout, group, born, name)? != (matrix.rows.div_ceil(3), matrix.columns) {
+        if body_layout_shape(layout, group, born, name)?
+            != (matrix.rows.div_ceil(3), matrix.columns)
+        {
             return Err("G1 PHYSICAL: symbol layout shape");
         }
     }
@@ -1904,16 +2035,27 @@ pub(crate) fn export_body_physical(
     for (id, term) in equation.terms.iter().enumerate() {
         let (rows, cols) = body_layout_shape(layout, group, term.born, &term.array)?;
         if old_trace {
-            println!("{label}_PHYS_RUST_TERM {id} {} {} {rows} {cols}", term.born, term.array);
+            println!(
+                "{label}_PHYS_RUST_TERM {id} {} {} {rows} {cols}",
+                term.born, term.array
+            );
             for i in 0..rows {
-                println!("{label}_PHYS_RUST row {id} {i} {:?}", term.scale * term.on_rows.at(i as u64)?);
+                println!(
+                    "{label}_PHYS_RUST row {id} {i} {:?}",
+                    term.scale * term.on_rows.at(i as u64)?
+                );
             }
             for j in 0..cols {
-                println!("{label}_PHYS_RUST col {id} {j} {:?}", term.on_columns.at(j as u64)?);
+                println!(
+                    "{label}_PHYS_RUST col {id} {j} {:?}",
+                    term.on_columns.at(j as u64)?
+                );
             }
         }
         if trace {
-            let ordinal = ordinals.entry((term.born, term.array.as_str())).or_insert(0);
+            let ordinal = ordinals
+                .entry((term.born, term.array.as_str()))
+                .or_insert(0);
             // Rust appends the ZZ tie row before the reads row.
             let reference_index = match (term.array.as_str(), *ordinal) {
                 ("ZZ", 2) => 3,
@@ -1927,7 +2069,10 @@ pub(crate) fn export_body_physical(
                 let [a, b, c] = x.0.map(flashprove_field::Fp::value);
                 println!("{label}_REQ_VALUE {a} {b} {c}");
             };
-            println!("{label}_REQ_TERM {} {} {reference_index} {rows} {cols}", term.born, term.array);
+            println!(
+                "{label}_REQ_TERM {} {} {reference_index} {rows} {cols}",
+                term.born, term.array
+            );
             for i in 0..rows {
                 emit(term.on_rows.at(i as u64)? * inv);
             }
@@ -2050,14 +2195,25 @@ pub(crate) fn assemble_full_head(
     group: usize,
 ) -> Result<ReqEquation, &'static str> {
     let equation = assemble_head_for_group(a, group)?;
-    let bound = &a.settlement.weight.join.policy.ledger.endpoints.covered.functional.bindings;
+    let bound = &a
+        .settlement
+        .weight
+        .join
+        .policy
+        .ledger
+        .endpoints
+        .covered
+        .functional
+        .bindings;
     let plan = &bound.digits.small.smallness.plan;
     for (born, name, rows, cols) in [
         (group, "U3", 1, a.settlement.reads.covered_entries),
         (group, "ZZ", plan.tau, plan.zz_columns()),
         (group, "BZ", 32, 2048),
     ] {
-        let array = layout.find(born, name).ok_or("H PHYSICAL: missing layout array")?;
+        let array = layout
+            .find(born, name)
+            .ok_or("H PHYSICAL: missing layout array")?;
         if (array.matrix.size_i, array.matrix.size_c) != (rows as u64, cols as u64) {
             return Err("H PHYSICAL: layout geometry");
         }
@@ -2070,7 +2226,9 @@ pub(crate) fn assemble_full_head(
         println!("H_DIFF target {:?}", equation.target);
     }
     for (index, term) in equation.terms.iter().enumerate() {
-        let array = layout.find(term.born, &term.array).ok_or("H PHYSICAL: missing layout term")?;
+        let array = layout
+            .find(term.born, &term.array)
+            .ok_or("H PHYSICAL: missing layout term")?;
         let rows = array.matrix.size_i;
         let columns = array.matrix.size_c;
         if index >= 6 && index < 6 + plan.matrices.len() {
@@ -2079,15 +2237,27 @@ pub(crate) fn assemble_full_head(
                 return Err("H PHYSICAL: symbol layout geometry");
             }
         }
-        term.on_rows.at(rows.checked_sub(1).ok_or("H PHYSICAL: empty row span")?)?;
-        term.on_columns.at(columns.checked_sub(1).ok_or("H PHYSICAL: empty column span")?)?;
+        term.on_rows
+            .at(rows.checked_sub(1).ok_or("H PHYSICAL: empty row span")?)?;
+        term.on_columns.at(columns
+            .checked_sub(1)
+            .ok_or("H PHYSICAL: empty column span")?)?;
         if trace {
-            println!("H_PHYS_RUST_TERM {index} {} {} {rows} {columns}", term.born, term.array);
+            println!(
+                "H_PHYS_RUST_TERM {index} {} {} {rows} {columns}",
+                term.born, term.array
+            );
             for row in 0..rows {
-                println!("H_PHYS_RUST row {index} {row} {:?}", term.scale * term.on_rows.at(row)?);
+                println!(
+                    "H_PHYS_RUST row {index} {row} {:?}",
+                    term.scale * term.on_rows.at(row)?
+                );
             }
             for column in 0..columns {
-                println!("H_PHYS_RUST col {index} {column} {:?}", term.on_columns.at(column)?);
+                println!(
+                    "H_PHYS_RUST col {index} {column} {:?}",
+                    term.on_columns.at(column)?
+                );
             }
         }
     }
@@ -2103,7 +2273,15 @@ fn assemble_head_for_group(
     group: usize,
 ) -> Result<ReqEquation, &'static str> {
     let s = &a.settlement;
-    let bound = &s.weight.join.policy.ledger.endpoints.covered.functional.bindings;
+    let bound = &s
+        .weight
+        .join
+        .policy
+        .ledger
+        .endpoints
+        .covered
+        .functional
+        .bindings;
     let plan = &bound.digits.small.smallness.plan;
     let slots = bound.digits.small.norm.planes.lookup.state.next_slot as usize;
     let u3 = s.reads.covered_entries;
@@ -2117,7 +2295,14 @@ fn assemble_head_for_group(
         return Err("H PHYSICAL: initial inventory");
     }
 
-    let mut eq = partial_equation(&a.batch.row, &a.masks, group, u3, u3.next_power_of_two(), slots)?;
+    let mut eq = partial_equation(
+        &a.batch.row,
+        &a.masks,
+        group,
+        u3,
+        u3.next_power_of_two(),
+        slots,
+    )?;
 
     if eq.target != a.target {
         return Err("H PHYSICAL: target mismatch");
@@ -2131,7 +2316,13 @@ fn assemble_head_for_group(
         ("BZ count", 1),
     ];
 
-    let mut w = power(s.chi, s.claims.section("digit-bindings").map_err(|_| "H PHYSICAL: digit claim order")?.0);
+    let mut w = power(
+        s.chi,
+        s.claims
+            .section("digit-bindings")
+            .map_err(|_| "H PHYSICAL: digit claim order")?
+            .0,
+    );
 
     for (claim, (name, count)) in bindings.iter().zip(expected) {
         if claim.name != name || claim.terms.len() != count {
@@ -2139,7 +2330,8 @@ fn assemble_head_for_group(
         }
 
         for t in &claim.terms {
-            eq.terms.push(digit_term_sized(t, group, w, plan.zz_columns())?);
+            eq.terms
+                .push(digit_term_sized(t, group, w, plan.zz_columns())?);
         }
 
         w *= s.chi;
@@ -2161,7 +2353,12 @@ fn assemble_head_for_group(
         let matrix = &plan.matrices[mu];
         let (rows, cols) = (matrix.rows, matrix.columns);
         let (born, name) = if mu + 1 == plan.matrices.len() {
-            (group.checked_sub(2).ok_or("H PHYSICAL: missing border owner")?, "M7".to_string())
+            (
+                group
+                    .checked_sub(2)
+                    .ok_or("H PHYSICAL: missing border owner")?,
+                "M7".to_string(),
+            )
         } else {
             (group, format!("M{mu}"))
         };
@@ -2251,7 +2448,11 @@ fn assemble_head_for_group(
 
     let outgoing = s.weight.merge.outgoing_slot as usize;
     if eq.terms.len() != 8 + plan.matrices.len()
-        || eq.on_masks.iter().enumerate().any(|(index, value)| (*value == E::ZERO) != (index == outgoing))
+        || eq
+            .on_masks
+            .iter()
+            .enumerate()
+            .any(|(index, value)| (*value == E::ZERO) != (index == outgoing))
     {
         return Err("H PHYSICAL: final inventory");
     }

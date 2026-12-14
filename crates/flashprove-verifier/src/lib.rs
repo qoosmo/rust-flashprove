@@ -53,6 +53,9 @@ mod tests {
 }
 
 mod authorized;
-pub use authorized::{verify_authorized, require_exact_h821_profile, PublicVerificationError, GlobalInputs, GlobalError, TrustedAuthorization, AuthorizedInference};
+pub use authorized::{
+    require_exact_h821_profile, verify_authorized, AuthorizedInference, GlobalError, GlobalInputs,
+    PublicVerificationError, TrustedAuthorization,
+};
 
-pub use authorized::{ClippedGapPolicy, AuthorizedClippedInference, verify_authorized_clipped};
+pub use authorized::{verify_authorized_clipped, AuthorizedClippedInference, ClippedGapPolicy};

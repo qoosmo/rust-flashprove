@@ -19,7 +19,7 @@ fn hex_digest(s: &str) -> Result<[u8; 32], String> {
     }
     let mut out = [0u8; 32];
     for (i, x) in out.iter_mut().enumerate() {
-        *x = u8::from_str_radix(&s[2*i..2*i+2], 16).map_err(|e| e.to_string())?;
+        *x = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).map_err(|e| e.to_string())?;
     }
     Ok(out)
 }
@@ -89,42 +89,82 @@ fn print_request(request: &str, token: &str) -> Result<(), String> {
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if let Err(e) = execute(&args) {
-        if args.first().is_some_and(|s| s == "verify" || s == "verify-clipped") {
+        if args
+            .first()
+            .is_some_and(|s| s == "verify" || s == "verify-clipped")
+        {
             eprintln!("NOT CHECKED: {e}");
         } else {
             eprintln!("{e}");
         }
-        std::process::exit(if args.first().is_some_and(|s| s == "verify" || s == "verify-clipped") {
-            5
-        } else {
-            2
-        });
+        std::process::exit(
+            if args
+                .first()
+                .is_some_and(|s| s == "verify" || s == "verify-clipped")
+            {
+                5
+            } else {
+                2
+            },
+        );
     }
 }
 
 fn verify_files(fields: &[String], named: Option<&str>) -> Result<(), String> {
-    use flashprove_verifier::{GlobalInputs, TrustedAuthorization, verify_authorized, verify_authorized_clipped, ClippedGapPolicy};
-    let [key, link, proof, request, reply, policy, layout, scales, id, config, root, copy] = fields else {
+    use flashprove_verifier::{
+        verify_authorized, verify_authorized_clipped, ClippedGapPolicy, GlobalInputs,
+        TrustedAuthorization,
+    };
+    let [key, link, proof, request, reply, policy, layout, scales, id, config, root, copy] = fields
+    else {
         return Err(usage().into());
     };
     let authorization = TrustedAuthorization {
-        model_identity: hex_digest(id)?, configuration: hex_digest(config)?,
-        leaf_root: hex_digest(root)?, copy: copy.parse::<u32>().map_err(|_| "invalid authorized copy")?,
+        model_identity: hex_digest(id)?,
+        configuration: hex_digest(config)?,
+        leaf_root: hex_digest(root)?,
+        copy: copy.parse::<u32>().map_err(|_| "invalid authorized copy")?,
     };
     let (key, link, proof, request, reply, policy, layout, scales) = (
-        load(key)?, load(link)?, load(proof)?, load(request)?, load(reply)?, load(policy)?, load(layout)?, load(scales)?,
+        load(key)?,
+        load(link)?,
+        load(proof)?,
+        load(request)?,
+        load(reply)?,
+        load(policy)?,
+        load(layout)?,
+        load(scales)?,
     );
-    let input = GlobalInputs { authorization: &authorization, key: &key, link: &link,
-        proof: &proof, request: &request, reply: &reply, policy: &policy, layout: &layout, scales: &scales };
+    let input = GlobalInputs {
+        authorization: &authorization,
+        key: &key,
+        link: &link,
+        proof: &proof,
+        request: &request,
+        reply: &reply,
+        policy: &policy,
+        layout: &layout,
+        scales: &scales,
+    };
     if let Some(named) = named {
         let p = ClippedGapPolicy::parse(named).map_err(|e| e.to_string())?;
-        let r = verify_authorized_clipped(input,p).map_err(|e| e.to_string())?;
-        println!("RESEARCH_H821_CLIPPED_ACCEPTANCE tokens={}..{} next_token={:?} above_clip={} copy={}",
-            r.first_covered_token(),r.last_covered_token(),r.next_token(),r.above_clip_bound(),r.copy());
-        println!("WITHIN LIMITS: {}",r.policy());
+        let r = verify_authorized_clipped(input, p).map_err(|e| e.to_string())?;
+        println!(
+            "RESEARCH_H821_CLIPPED_ACCEPTANCE tokens={}..{} next_token={:?} above_clip={} copy={}",
+            r.first_covered_token(),
+            r.last_covered_token(),
+            r.next_token(),
+            r.above_clip_bound(),
+            r.copy()
+        );
+        println!("WITHIN LIMITS: {}", r.policy());
     } else {
-        let r=verify_authorized(input).map_err(|e| e.to_string())?;
-        println!("RESEARCH_H821_AUTHORIZED_ACCEPTANCE token={} copy={}",r.token(),r.copy());
+        let r = verify_authorized(input).map_err(|e| e.to_string())?;
+        println!(
+            "RESEARCH_H821_AUTHORIZED_ACCEPTANCE token={} copy={}",
+            r.token(),
+            r.copy()
+        );
         println!("YES");
     }
     Ok(())

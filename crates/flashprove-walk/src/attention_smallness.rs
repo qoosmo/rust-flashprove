@@ -72,10 +72,10 @@ pub fn geometry(
             .ok_or_else(|| format!("A0 SMALL: missing {key}"))
     };
 
-    let full = match (get("lt")?,get("H")?,get("G")?) {
-        (6,4,2)=>false,
-        (10,40,8)=>true,
-        _=>return Err("A0 SMALL: unsupported model geometry".into()),
+    let full = match (get("lt")?, get("H")?, get("G")?) {
+        (6, 4, 2) => false,
+        (10, 40, 8) => true,
+        _ => return Err("A0 SMALL: unsupported model geometry".into()),
     };
     for (key, expected) in [
         ("lt", if full { 10 } else { 6 }),
@@ -98,7 +98,13 @@ pub fn geometry(
         }
     }
 
-    if (qa_rows, qa_columns, b_columns) != (if full {(65536,1536,512)} else {(8192,96,1024)}) {
+    if (qa_rows, qa_columns, b_columns)
+        != (if full {
+            (65536, 1536, 512)
+        } else {
+            (8192, 96, 1024)
+        })
+    {
         return Err("A0 SMALL: inherited geometry".into());
     }
 
@@ -390,7 +396,10 @@ pub fn run(
             );
         }
         for (i, chunk) in smallness.trits.chunks(4096).enumerate() {
-            let digits: String = chunk.iter().map(|&t| char::from(b'0' + (t + 1) as u8)).collect();
+            let digits: String = chunk
+                .iter()
+                .map(|&t| char::from(b'0' + (t + 1) as u8))
+                .collect();
             println!("A1_SMALLNESS_TRACE_TRITS {} {digits}", i * 4096);
         }
     }
@@ -546,8 +555,8 @@ impl A0Digits {
 
         let mut term_count = 0_usize;
 
-        let trace = context.name() == "A1"
-            && std::env::var_os("FP_MIG01_DIGIT_BINDINGS_TRACE").is_some();
+        let trace =
+            context.name() == "A1" && std::env::var_os("FP_MIG01_DIGIT_BINDINGS_TRACE").is_some();
         let limbs = |value: flashprove_field::Ext3| {
             let [a, b, c] = value.0.map(flashprove_field::Fp::value);
             format!("{a} {b} {c}")
@@ -561,7 +570,10 @@ impl A0Digits {
             let row = state.slots.materialize(&binding.affine)?;
 
             if trace {
-                println!("A1_BINDING_ROW {i} {count} {}", limbs(binding.affine.constant));
+                println!(
+                    "A1_BINDING_ROW {i} {count} {}",
+                    limbs(binding.affine.constant)
+                );
                 for (&j, &value) in &binding.affine.slots {
                     if value != flashprove_field::Ext3::ZERO {
                         println!("A1_BINDING_SLOT {i} {j} {}", limbs(value));
@@ -597,7 +609,10 @@ impl A0Digits {
                 if trace {
                     println!(
                         "A1_BINDING_TERM {i} {} {} {} {}",
-                        t.array, t.first_column, t.rows.len(), t.columns.len(),
+                        t.array,
+                        t.first_column,
+                        t.rows.len(),
+                        t.columns.len(),
                     );
                     for &value in &t.rows {
                         println!("A1_BINDING_R {}", limbs(value));

@@ -32,9 +32,14 @@ impl LayerScales {
 
     /// Read the H821 scale layout with one MoE record per odd layer.
     pub fn parse_for_layers(bytes: &[u8], layer_count: usize) -> Result<Self, &'static str> {
-        let layer_words = layer_count.checked_mul(13).ok_or("KL: layer count overflow")?;
-        let moe_words = (layer_count / 2).checked_mul(3).ok_or("KL: MoE count overflow")?;
-        let byte_count = layer_words.checked_add(moe_words)
+        let layer_words = layer_count
+            .checked_mul(13)
+            .ok_or("KL: layer count overflow")?;
+        let moe_words = (layer_count / 2)
+            .checked_mul(3)
+            .ok_or("KL: MoE count overflow")?;
+        let byte_count = layer_words
+            .checked_add(moe_words)
             .and_then(|words| words.checked_mul(4))
             .ok_or("KL: scale length overflow")?;
         if layer_count == 0 || bytes.len() != byte_count {

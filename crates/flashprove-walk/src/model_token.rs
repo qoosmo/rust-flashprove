@@ -171,7 +171,10 @@ fn norm_product(
 
     for (i, &w) in ei.iter().enumerate() {
         for (s, &g) in gp.iter().enumerate() {
-            start.add_scaled(&Affine::slot(first + (gp.len() * i + s) as u32), scale * w * g);
+            start.add_scaled(
+                &Affine::slot(first + (gp.len() * i + s) as u32),
+                scale * w * g,
+            );
         }
     }
 
@@ -194,7 +197,10 @@ fn norm_product(
         Ok(vec![v[0] * v[1]])
     })?;
 
-    if reduction.fresh_hp.len() != fresh || reduction.ends.len() != 2 || reduction.point.len() != variables {
+    if reduction.fresh_hp.len() != fresh
+        || reduction.ends.len() != 2
+        || reduction.point.len() != variables
+    {
         return Err("TOKEN: norm PSC geometry".into());
     }
 
@@ -345,8 +351,12 @@ pub fn run(
         return Err("TOKEN: unsupported norm ledger".into());
     }
     let lt = spec.lt as usize;
-    let key_start = key_tree_bits.checked_sub(lt).ok_or("TOKEN: key tree width")?;
-    let zt = key_point.get(key_start..key_tree_bits).ok_or("TOKEN: key point width")?;
+    let key_start = key_tree_bits
+        .checked_sub(lt)
+        .ok_or("TOKEN: key tree width")?;
+    let zt = key_point
+        .get(key_start..key_tree_bits)
+        .ok_or("TOKEN: key point width")?;
     let has_embedding = spec.first_group;
 
     let start_at = state.at;
@@ -392,7 +402,15 @@ pub fn run(
     let norm = norm_product(proof, chain, state, &pv, &spec)?;
 
     let norm_values = (spec.no * spec.ni) as usize;
-    let tv = token(proof, chain, state, &pv, norm_values, 2, &norm.product_weights)?;
+    let tv = token(
+        proof,
+        chain,
+        state,
+        &pv,
+        norm_values,
+        2,
+        &norm.product_weights,
+    )?;
 
     state.equations.push(tv.row.clone());
 
@@ -433,7 +451,9 @@ pub fn run(
         state.equations.len(),
     );
 
-    if model_group != 0 && std::env::var_os(format!("FP_MIG01_G{model_group}_STACK_TRACE")).is_some() {
+    if model_group != 0
+        && std::env::var_os(format!("FP_MIG01_G{model_group}_STACK_TRACE")).is_some()
+    {
         use crate::model_stack::{trace_form, trace_value};
         for (label, point) in [
             ("pv", &pv),
@@ -451,9 +471,15 @@ pub fn run(
         trace_value("norm_gamma", 0, norm.gamma);
         trace_value("tv_epsilon", 0, tv.epsilon);
         trace_value("tt_epsilon", 0, tt.epsilon);
-        trace_form("norm_row", &flashprove_iop::lookup_u3::U3Equation::new(state.equations[start_equations].clone()));
+        trace_form(
+            "norm_row",
+            &flashprove_iop::lookup_u3::U3Equation::new(state.equations[start_equations].clone()),
+        );
         for (label, row) in [("tv_row", &tv.row), ("tt_row", &tt.row), ("kt_row", &kt)] {
-            trace_form(label, &flashprove_iop::lookup_u3::U3Equation::new(row.clone()));
+            trace_form(
+                label,
+                &flashprove_iop::lookup_u3::U3Equation::new(row.clone()),
+            );
         }
     }
 

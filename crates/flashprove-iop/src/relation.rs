@@ -537,7 +537,7 @@ impl Statement {
     }
     /// What SEND does on sampling (`Statement::sampled`, reached through send.h only): records
     /// the sample claims and the pad. The SEND port (S3) builds both.
-
+    ///
     /// Adopt sample claims from a different statement.
     ///
     /// The caller must authenticate the common root,
@@ -547,70 +547,48 @@ impl Statement {
         mine: OracleId,
         from: &Statement,
         theirs: OracleId,
-    ) -> Result<(),StatementError> {
+    ) -> Result<(), StatementError> {
         let a = self.checked_oracle(mine)?;
         let b = from.checked_oracle(theirs)?;
 
         if a.sampled || !b.sampled {
-            return Err(
-                "statement: invalid adoption sampling state"
-            );
+            return Err("statement: invalid adoption sampling state");
         }
 
         if a.shape != b.shape {
-            return Err(
-                "statement: adopted oracle shape differs"
-            );
+            return Err("statement: adopted oracle shape differs");
         }
 
         if a.shape.main_rows > 0 {
-            let code = a.shape.code
-                .ok_or("statement: no adopted main code")?;
+            let code = a.shape.code.ok_or("statement: no adopted main code")?;
 
-            if self.codes.base.get(code as usize)
-                != from.codes.base.get(code as usize)
-            {
-                return Err(
-                    "statement: adopted main code differs"
-                );
+            if self.codes.base.get(code as usize) != from.codes.base.get(code as usize) {
+                return Err("statement: adopted main code differs");
             }
         }
 
         if a.shape.mask_rows > 0 {
-            let code = a.shape.mask_code
-                .ok_or("statement: no adopted mask code")?;
+            let code = a.shape.mask_code.ok_or("statement: no adopted mask code")?;
 
-            if self.codes.mask.get(code as usize)
-                != from.codes.mask.get(code as usize)
-            {
-                return Err(
-                    "statement: adopted mask code differs"
-                );
+            if self.codes.mask.get(code as usize) != from.codes.mask.get(code as usize) {
+                return Err("statement: adopted mask code differs");
             }
         }
 
-        if b.sample_rows.len()
-            != b.shape.answers as usize
-        {
-            return Err(
-                "statement: incomplete adopted samples"
-            );
+        if b.sample_rows.len() != b.shape.answers as usize {
+            return Err("statement: incomplete adopted samples");
         }
 
         let mut rows = b.sample_rows.clone();
 
         for row in &mut rows {
             if row.kind != RowKind::Sample {
-                return Err(
-                    "statement: adopted non-sample row"
-                );
+                return Err("statement: adopted non-sample row");
             }
 
             for t in &mut row.terms {
                 if t.oracle != theirs {
-                    return Err(
-                        "statement: foreign sample term"
-                    );
+                    return Err("statement: foreign sample term");
                 }
 
                 t.oracle = mine;
@@ -618,9 +596,7 @@ impl Statement {
 
             for u in &mut row.units {
                 if u.oracle != theirs {
-                    return Err(
-                        "statement: foreign sample unit"
-                    );
+                    return Err("statement: foreign sample unit");
                 }
 
                 u.oracle = mine;
@@ -628,9 +604,7 @@ impl Statement {
 
             for r in &mut row.runs {
                 if r.oracle != theirs {
-                    return Err(
-                        "statement: foreign sample run"
-                    );
+                    return Err("statement: foreign sample run");
                 }
 
                 r.oracle = mine;
@@ -638,20 +612,14 @@ impl Statement {
 
             for f in &mut row.forms {
                 if f.oracle != theirs {
-                    return Err(
-                        "statement: foreign sample form"
-                    );
+                    return Err("statement: foreign sample form");
                 }
 
                 f.oracle = mine;
             }
         }
 
-        self.sampled(
-            mine,
-            rows,
-            b.pad.clone(),
-        )
+        self.sampled(mine, rows, b.pad.clone())
     }
 
     pub fn sampled(
@@ -855,28 +823,23 @@ impl Statement {
         Ok(RunInput { layout, rows })
     }
     /// `require_all_tested`.
-
+    ///
     /// Upstream Statement::spend_as_mask.
     ///
     /// An unsampled oracle can mask exactly one
     /// FOLD or BASE operation.
-    pub fn spend_as_mask(
-        &mut self,
-        id: OracleId,
-    ) -> Result<(), &'static str> {
-        let o = self.oracles.get_mut(id as usize)
+    pub fn spend_as_mask(&mut self, id: OracleId) -> Result<(), &'static str> {
+        let o = self
+            .oracles
+            .get_mut(id as usize)
             .ok_or("statement: no such oracle message")?;
 
         if o.sampled || o.shape.answers != 0 {
-            return Err(
-                "statement: a masking oracle is never sampled"
-            );
+            return Err("statement: a masking oracle is never sampled");
         }
 
         if o.spent_as_mask {
-            return Err(
-                "statement: a masking oracle serves one block only"
-            );
+            return Err("statement: a masking oracle serves one block only");
         }
 
         o.spent_as_mask = true;

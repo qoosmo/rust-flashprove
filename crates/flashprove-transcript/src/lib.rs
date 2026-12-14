@@ -114,16 +114,26 @@ fn valid_label(label: u64) -> Result<(), TranscriptError> {
 /// policy, layout, scale, each with an eight-byte LE length.
 pub fn configuration_digest(files: &[&[u8]]) -> Result<Digest, TranscriptError> {
     let mut bytes = Vec::new();
-    push_u64(&mut bytes, u64::try_from(files.len()).map_err(|_| TranscriptError::OversizeMessage)?);
+    push_u64(
+        &mut bytes,
+        u64::try_from(files.len()).map_err(|_| TranscriptError::OversizeMessage)?,
+    );
     for file in files {
-        push_u64(&mut bytes, u64::try_from(file.len()).map_err(|_| TranscriptError::OversizeMessage)?);
+        push_u64(
+            &mut bytes,
+            u64::try_from(file.len()).map_err(|_| TranscriptError::OversizeMessage)?,
+        );
         bytes.extend_from_slice(file);
     }
     Ok(as_digest(h(169, 0, 2, None, &bytes, None)?))
 }
 
 /// H(172, 0, label, none; parameters, random bytes).
-pub fn run_value(label: u64, parameters: &Digest, random_bytes: &Digest) -> Result<Digest, TranscriptError> {
+pub fn run_value(
+    label: u64,
+    parameters: &Digest,
+    random_bytes: &Digest,
+) -> Result<Digest, TranscriptError> {
     valid_label(label)?;
     let mut bytes = Vec::with_capacity(64);
     bytes.extend_from_slice(parameters);
@@ -132,11 +142,19 @@ pub fn run_value(label: u64, parameters: &Digest, random_bytes: &Digest) -> Resu
 }
 
 /// R4.6 first query with an empty record field, as used by real proofs.
-pub fn first_value(label: u64, parameters: &Digest, statement: &[u8], run: Option<&Digest>) -> Result<Digest, TranscriptError> {
+pub fn first_value(
+    label: u64,
+    parameters: &Digest,
+    statement: &[u8],
+    run: Option<&Digest>,
+) -> Result<Digest, TranscriptError> {
     valid_label(label)?;
     let mut bytes = Vec::with_capacity(statement.len().saturating_add(64));
     bytes.extend_from_slice(parameters);
-    push_u64(&mut bytes, u64::try_from(statement.len()).map_err(|_| TranscriptError::OversizeMessage)?);
+    push_u64(
+        &mut bytes,
+        u64::try_from(statement.len()).map_err(|_| TranscriptError::OversizeMessage)?,
+    );
     bytes.extend_from_slice(statement);
     push_u64(&mut bytes, 0);
     match run {
@@ -192,7 +210,10 @@ pub fn round_call(
     }
     let mut data = Vec::with_capacity(prover_message.len().saturating_add(16));
     data.extend_from_slice(prover_message);
-    push_u64(&mut data, kind as u64 | (u64::from(work_bits) << 8) | (call_number << 16));
+    push_u64(
+        &mut data,
+        kind as u64 | (u64::from(work_bits) << 8) | (call_number << 16),
+    );
     push_u64(&mut data, nonce);
     Ok(h(162, label, round, Some(rho_before), &data, None)?
         .try_into()
@@ -209,7 +230,11 @@ pub struct Chain {
 impl Chain {
     pub fn new(label: u64, rho0: Digest) -> Result<Self, TranscriptError> {
         valid_label(label)?;
-        Ok(Self { label, rho: rho0, rounds: 0 })
+        Ok(Self {
+            label,
+            rho: rho0,
+            rounds: 0,
+        })
     }
     pub fn value(&self) -> &Digest {
         &self.rho
@@ -219,13 +244,28 @@ impl Chain {
     }
 
     /// Failed proof of work leaves the chain unchanged.
-    pub fn close_round(&mut self, message: &[u8], kind: RoundKind, work_bits: u8, nonce: u64) -> Result<Draw, TranscriptError> {
-        let round = self.rounds.checked_add(1).ok_or(TranscriptError::RoundOverflow)?;
+    pub fn close_round(
+        &mut self,
+        message: &[u8],
+        kind: RoundKind,
+        work_bits: u8,
+        nonce: u64,
+    ) -> Result<Draw, TranscriptError> {
+        let round = self
+            .rounds
+            .checked_add(1)
+            .ok_or(TranscriptError::RoundOverflow)?;
         let before = self.rho;
-        let first = round_call(self.label, round, &before, message, kind, work_bits, nonce, 0)?;
+        let first = round_call(
+            self.label, round, &before, message, kind, work_bits, nonce, 0,
+        )?;
         if work_bits != 0 {
             let word = u64::from_le_bytes(first[..8].try_into().expect("eight bytes"));
-            let mask = if work_bits == 64 { u64::MAX } else { (1_u64 << work_bits) - 1 };
+            let mask = if work_bits == 64 {
+                u64::MAX
+            } else {
+                (1_u64 << work_bits) - 1
+            };
             if word & mask != 0 {
                 return Err(TranscriptError::WorkNotSatisfied);
             }
@@ -268,16 +308,30 @@ pub struct Draw {
 impl Draw {
     pub fn word(&mut self) -> Result<u64, TranscriptError> {
         let first_block = if self.work_bits == 0 { 1_u64 } else { 2_u64 };
-        let block = first_block.checked_add(self.words_taken / 4).ok_or(TranscriptError::TooManyDraws)?;
+        let block = first_block
+            .checked_add(self.words_taken / 4)
+            .ok_or(TranscriptError::TooManyDraws)?;
         let call_number = block / 2;
         let output = if call_number == 0 {
             self.first
         } else {
-            round_call(self.label, self.round, &self.before, &self.message, self.kind, self.work_bits, self.nonce, call_number)?
+            round_call(
+                self.label,
+                self.round,
+                &self.before,
+                &self.message,
+                self.kind,
+                self.work_bits,
+                self.nonce,
+                call_number,
+            )?
         };
         let offset = (block % 2) as usize * 32 + (self.words_taken % 4) as usize * 8;
         let word = u64::from_le_bytes(output[offset..offset + 8].try_into().expect("eight bytes"));
-        self.words_taken = self.words_taken.checked_add(1).ok_or(TranscriptError::TooManyDraws)?;
+        self.words_taken = self
+            .words_taken
+            .checked_add(1)
+            .ok_or(TranscriptError::TooManyDraws)?;
         Ok(word)
     }
     /// R6.4: a Goldilocks element, with no modulo reduction.

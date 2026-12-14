@@ -356,15 +356,13 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut attention: A0Leaves) -> Result<A
 
     let v = attention.lookup.public.forest.key_variables() as usize;
     let d = attention.lookup.public.forest.table_variables() as usize;
-    let initial_slots = 187 + v*(v+4) + d*(d+14) + 4*d + 20;
+    let initial_slots = 187 + v * (v + 4) + d * (d + 14) + 4 * d + 20;
     let initial_equations = 32 + v + d;
     let initial_at = state.at;
     let mut expected_slots = initial_slots;
     let mut expected_rounds = 0usize;
 
-    if state.next_slot as usize != initial_slots
-        || state.equations.len() != initial_equations
-    {
+    if state.next_slot as usize != initial_slots || state.equations.len() != initial_equations {
         return Err("A0 SCORE: invalid entry state".into());
     }
 
@@ -461,14 +459,15 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut attention: A0Leaves) -> Result<A
 
             let variables = shape.variables();
 
-            let expected = lgk + ldh + if segment == Segment::FM {
-                2*lnt-1
-            } else {
-                lnt
-            };
+            let expected = lgk
+                + ldh
+                + if segment == Segment::FM {
+                    2 * lnt - 1
+                } else {
+                    lnt
+                };
 
-            expected_slots += 7
-                + flashprove_iop::attention_sc::sc3_slots(variables,np)?;
+            expected_slots += 7 + flashprove_iop::attention_sc::sc3_slots(variables, np)?;
             if scores.is_empty() {
                 expected_slots += 6;
             }

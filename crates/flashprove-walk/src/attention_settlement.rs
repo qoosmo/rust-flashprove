@@ -224,10 +224,7 @@ pub fn run(chain: &ChainWalk, mut bound: A0DigitBindings) -> Result<A0Settlement
         .get(state.at + 1)
         .ok_or("A0 SETTLEMENT: missing BAT")?;
 
-    if next.name != "BAT"
-        || next.message_bytes != 0
-        || next.round != (state.at + 2) as u64
-    {
+    if next.name != "BAT" || next.message_bytes != 0 || next.round != (state.at + 2) as u64 {
         return Err("A0 SETTLEMENT: BAT boundary".into());
     }
 
@@ -342,7 +339,10 @@ pub fn run(chain: &ChainWalk, mut bound: A0DigitBindings) -> Result<A0Settlement
         let qa = plan.matrices.last().ok_or("A1 SETTLEMENT: missing qa")?;
         println!(
             "A1_BINDING_PLAN {} {} {} {}",
-            qa.columns, plan.matrices.len(), reads.rows.len(), claims.total,
+            qa.columns,
+            plan.matrices.len(),
+            reads.rows.len(),
+            claims.total,
         );
     }
 

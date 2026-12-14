@@ -76,10 +76,13 @@ pub fn inspect(
     kl: &[u8],
     request: &[u8],
     statement: &[u8],
-) -> Result<(
-    flashprove_iop::req_equation::ReqEquation,
-    crate::model_weight_pending::PendingWeight,
-), String> {
+) -> Result<
+    (
+        flashprove_iop::req_equation::ReqEquation,
+        crate::model_weight_pending::PendingWeight,
+    ),
+    String,
+> {
     if chain.label != 0x46524d01 {
         return Err("TIE: wrong chain".into());
     }
@@ -407,7 +410,9 @@ pub fn begin_feed_forward(
 
     let layers = crate::native_model_smallness::policy_number(policy, "L")?;
     let group_bits = crate::native_model_smallness::policy_number(policy, "ll")?;
-    let layers_per_group = 1usize.checked_shl(group_bits as u32).ok_or("FF LOOKUP: invalid layer group size")?;
+    let layers_per_group = 1usize
+        .checked_shl(group_bits as u32)
+        .ok_or("FF LOOKUP: invalid layer group size")?;
     if group % 2 != 0 || group / 2 >= layers / layers_per_group {
         return Err("FF LOOKUP: unsupported group".into());
     }
@@ -533,23 +538,17 @@ fn reconstruct_g0_root_ties(
     padding: E,
 ) -> Result<RootTies, String> {
     if roots != 32 {
-        return Err(
-            "G0 ROOT TIES: invalid root inventory".into()
-        );
+        return Err("G0 ROOT TIES: invalid root inventory".into());
     }
 
-    let result = reconstruct_root_ties(
-        proof, chain, at, capacity, roots, padding
-    )?;
+    let result = reconstruct_root_ties(proof, chain, at, capacity, roots, padding)?;
 
     if result.plane_roots.len() != 32
         || result.equations.len() != 31
         || result.next_slot != 187
         || Some(result.next_index) != at.checked_add(93)
     {
-        return Err(
-            "G0 ROOT TIES: incomplete reconstruction".into()
-        );
+        return Err("G0 ROOT TIES: incomplete reconstruction".into());
     }
 
     Ok(result)
@@ -762,63 +761,48 @@ pub(crate) fn wf_split_products(
         return Err("WF SPLIT: invalid part count".into());
     }
 
-    let mut root=Affine::slot(state.key_root);
-    let mut out=Vec::with_capacity(parts);
+    let mut root = Affine::slot(state.key_root);
+    let mut out = Vec::with_capacity(parts);
 
-    for _ in 0..parts-1 {
-        let start=state.at;
-        let first=state.next_slot;
+    for _ in 0..parts - 1 {
+        let start = state.at;
+        let first = state.next_slot;
 
-        let target=state.slots.public_part(&root)?;
+        let target = state.slots.public_part(&root)?;
 
-        let mut channel=PscChannel::new(
-            proof,chain,start
-        )?;
+        let mut channel = PscChannel::new(proof, chain, start)?;
 
-        let reduction=psc::reduce(
-            &mut channel,
-            &[],
-            target,
-            2,
-            2,
-            0,
-            |_,v| Ok(vec![v[0]*v[1]])
-        )?;
+        let reduction = psc::reduce(&mut channel, &[], target, 2, 2, 0, |_, v| {
+            Ok(vec![v[0] * v[1]])
+        })?;
 
-        if reduction.ends.len()!=2
-            || reduction.fresh_hp.len()!=3
+        if reduction.ends.len() != 2
+            || reduction.fresh_hp.len() != 3
             || reduction.end_mask_factor.is_none()
-            || channel.next_index()!=start+3
+            || channel.next_index() != start + 3
         {
             return Err("WF SPLIT: wrong PSC shape".into());
         }
 
-        let (row,next)=reduce_mask_only(
-            &mut state.slots,
-            first,
-            &root,
-            &reduction,
-        )?;
+        let (row, next) = reduce_mask_only(&mut state.slots, first, &root, &reduction)?;
 
-        if next!=first+5 {
+        if next != first + 5 {
             return Err("WF SPLIT: wrong mask accounting".into());
         }
 
         state.equations.push(row);
 
-        out.push(Affine::slot(first+3));
+        out.push(Affine::slot(first + 3));
 
-        root=Affine::slot(first+4);
+        root = Affine::slot(first + 4);
 
-        state.next_slot=next;
-        state.at=channel.next_index();
+        state.next_slot = next;
+        state.at = channel.next_index();
     }
 
     out.push(root);
 
-    state.slots.require_initialized(
-        state.next_slot as usize
-    )?;
+    state.slots.require_initialized(state.next_slot as usize)?;
 
     Ok(out)
 }

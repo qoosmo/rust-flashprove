@@ -241,7 +241,8 @@ pub fn run_diagnostic(args: &[String]) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
 
-    let reply_bytes = compare.get("--reply")
+    let reply_bytes = compare
+        .get("--reply")
         .map(|path| read(path, 4))
         .transpose()?;
 
@@ -262,7 +263,6 @@ pub fn run_diagnostic(args: &[String]) -> Result<(), String> {
         compare,
     )
 }
-
 
 fn build_body_weight_factors(
     inputs: crate::model_weight_dense::GroupDenseInputs<'_>,
@@ -312,19 +312,20 @@ fn build_body_weight_factors(
             return Err(format!("{group} WEIGHT: foreign weight unit"));
         }
 
-        let reduced = claim
-            .claim
-            .reduce(
-                &weight_factors.layout,
-                merge_view.rm,
-                merge_view.coefficients[i],
-            )?;
+        let reduced = claim.claim.reduce(
+            &weight_factors.layout,
+            merge_view.rm,
+            merge_view.coefficients[i],
+        )?;
         reduced.accumulate(&weight_factors.layout, &mut recomputed)?;
 
         if trace {
             use flashprove_iop::weight_layout::Factor;
 
-            println!("{group}_FACTOR_CLAIM {i} {} {}", claim.slot, claim.claim.unit);
+            println!(
+                "{group}_FACTOR_CLAIM {i} {} {}",
+                claim.slot, claim.claim.unit
+            );
             emit("ka", i, 0, 0, reduced.ka);
             for (g, factor) in claim.claim.factors.iter().enumerate() {
                 match factor {
@@ -401,7 +402,10 @@ fn trace_attention_leaves(attention: &crate::attention_lookup::A0Leaves) -> Resu
             &leaves.pending_leaf.mask_part,
             &bits,
             &count,
-            state.equations.last().ok_or("ATTENTION LEAVES: missing Booleanity row")?,
+            state
+                .equations
+                .last()
+                .ok_or("ATTENTION LEAVES: missing Booleanity row")?,
         ]
         .into_iter()
         .enumerate()
@@ -457,25 +461,43 @@ fn replay_full_body(
     }
     println!(
         "GROUP{}_START_HANDOFF group={} carrying={} fresh={} rows={} next_round={}",
-        next.group, next.group, next.carrying, next.fresh_mask, group.rows.len(), next.next_round,
+        next.group,
+        next.group,
+        next.carrying,
+        next.fresh_mask,
+        group.rows.len(),
+        next.next_round,
     );
     loop {
         let request_group = next.group as usize;
         let label = format!("G{}", request_group / 2);
         let link = &next.request.request.links[request_group];
-        let mask_message = link.messages.iter().position(|m| m.shape.mask_rows > 0)
+        let mask_message = link
+            .messages
+            .iter()
+            .position(|m| m.shape.mask_rows > 0)
             .ok_or("FEED-FORWARD LOOKUP: missing mask message")?;
         let mask_oracle = next.bindings.resolve(
-            &next.request.request, request_group, request_group, mask_message,
+            &next.request.request,
+            request_group,
+            request_group,
+            mask_message,
         )?;
         let capacity = next.session.left(mask_oracle)? as usize;
         let mut lookup = crate::lookup_tie::begin_feed_forward(
-            proof, first, policy, request_group, next.next_round, capacity,
+            proof,
+            first,
+            policy,
+            request_group,
+            next.next_round,
+            capacity,
         )?;
-        let products = crate::lookup_levels::reduce_products(
-            proof, first, &mut lookup.state, &lookup.forest,
-        )?;
-        let u3 = next.layout.find(request_group, "U3").ok_or("FEED-FORWARD PLANES: missing U3")?;
+        let products =
+            crate::lookup_levels::reduce_products(proof, first, &mut lookup.state, &lookup.forest)?;
+        let u3 = next
+            .layout
+            .find(request_group, "U3")
+            .ok_or("FEED-FORWARD PLANES: missing U3")?;
         if u3.matrix.size_i != 1 {
             return Err("FEED-FORWARD PLANES: invalid U3 geometry".into());
         }
@@ -494,7 +516,12 @@ fn replay_full_body(
             },
         )?;
         if std::env::var_os(format!("FP_MIG01_{label}_FOREST_TRACE")).is_some() {
-            crate::lookup_levels::trace_feed_forward_forest(&label, &lookup.state, &products, &planes);
+            crate::lookup_levels::trace_feed_forward_forest(
+                &label,
+                &lookup.state,
+                &products,
+                &planes,
+            );
         }
         println!(
             "{label}_PLANE_HANDOFF group={} slots={} equations={} bit_slot={} u3_length={} next_round={}",
@@ -514,11 +541,16 @@ fn replay_full_body(
             lookup.theta,
             lookup.alpha,
             &products.key.claim,
-            std::env::var_os(format!("FP_MIG01_{label}_JOIN_TRACE")).is_some().then_some(&label),
+            std::env::var_os(format!("FP_MIG01_{label}_JOIN_TRACE"))
+                .is_some()
+                .then_some(&label),
         )?;
         println!(
             "{label}_PUBLIC_JOIN_HANDOFF group={} calls={} segments={} next_round={}",
-            request_group, join.calls.len(), partial.segments.len(), lookup.state.at + 1,
+            request_group,
+            join.calls.len(),
+            partial.segments.len(),
+            lookup.state.at + 1,
         );
         let model_group = request_group / 2;
         let plan = flashprove_iop::model_plan::ModelPlan::reference(policy, model_group)?;
@@ -526,9 +558,8 @@ fn replay_full_body(
         if plan.total != u3.matrix.size_c {
             return Err("FEED-FORWARD LINE: policy U3 length differs from live layout".into());
         }
-        let model = crate::model_lines::run_group(
-            policy, scales, &lookup.placed, &join, model_group,
-        )?;
+        let model =
+            crate::model_lines::run_group(policy, scales, &lookup.placed, &join, model_group)?;
         let mut partial_join = flashprove_iop::lookup_u3::U3Equation::new(partial.start);
         partial_join.add_scaled(&model, flashprove_field::Ext3::ONE);
         let tokens = crate::model_token::run(
@@ -548,24 +579,44 @@ fn replay_full_body(
             flashprove_field::Ext3::ZERO - flashprove_field::Ext3::ONE,
         );
         let mut stack = crate::model_stack::run_policy(
-            proof, first, &mut lookup.state, &partial_join, &tokens.kt, policy, model_group,
+            proof,
+            first,
+            &mut lookup.state,
+            &partial_join,
+            &tokens.kt,
+            policy,
+            model_group,
         )?;
         let layer_scales = flashprove_iop::model_access::LayerScales::parse_for_layers(
-            scales, stack.geometry.layers,
+            scales,
+            stack.geometry.layers,
         )?;
         let panels = crate::model_panels::run_group(
-            &lookup.placed, &join, &layer_scales, &tokens, &mut stack, model_group,
+            &lookup.placed,
+            &join,
+            &layer_scales,
+            &tokens,
+            &mut stack,
+            model_group,
         )?;
         if panels.panels.len() != 18 || panels.summand != panels.a * panels.b {
             return Err("FEED-FORWARD STACK: panel inventory mismatch".into());
         }
         println!(
             "{label}_STACK_HANDOFF group={} panels={} ends={} next_slot={} next_round={}",
-            request_group, panels.panels.len(), stack.ends.len(),
-            lookup.state.next_slot, lookup.state.at + 1,
+            request_group,
+            panels.panels.len(),
+            stack.ends.len(),
+            lookup.state.next_slot,
+            lookup.state.at + 1,
         );
         let bindings = crate::model_panel_bindings::run(
-            &plan, &lookup.placed, &join, &tokens, &stack, &panels,
+            &plan,
+            &lookup.placed,
+            &join,
+            &tokens,
+            &stack,
+            &panels,
         )?;
         bindings.a.materialize_masks(&lookup.state.slots)?;
         bindings.b.materialize_masks(&lookup.state.slots)?;
@@ -580,17 +631,28 @@ fn replay_full_body(
             &stack,
         )?;
         let semantics = crate::model_semantics::run_group(
-            &plan, policy, &layer_scales, &tokens, &lookup.state, model_group,
+            &plan,
+            policy,
+            &layer_scales,
+            &tokens,
+            &lookup.state,
+            model_group,
         )?;
         println!(
             "{label}_SEMANTICS_HANDOFF equations={} slots={} next_round={}",
-            semantics.all().len(), lookup.state.next_slot, lookup.state.at + 1,
+            semantics.all().len(),
+            lookup.state.next_slot,
+            lookup.state.at + 1,
         );
         if gated.h1.left_binding.entries.is_empty() || gated.h2.right_binding.entries.is_empty() {
             return Err("FEED-FORWARD GATED: missing endpoint coefficients".into());
         }
         let merge = crate::model_weight_merge::run_without_embedding(
-            proof, first, &mut lookup.state, &stack, policy,
+            proof,
+            first,
+            &mut lookup.state,
+            &stack,
+            policy,
         )?;
         let merge_view = merge.view();
         let factors = build_body_weight_factors(
@@ -614,8 +676,13 @@ fn replay_full_body(
         if std::env::var_os("FP_MIG01_PENDING_LIN_TRACE").is_some() {
             println!(
                 "{label}_PENDING_LIN_GEOMETRY {} {} {} {} {} {} {}",
-                pending.matrix_rows(), pending.first(), pending.last(), pending.psi().len(),
-                merge.outgoing_slot, mask.oracle, mask.index,
+                pending.matrix_rows(),
+                pending.first(),
+                pending.last(),
+                pending.psi().len(),
+                merge.outgoing_slot,
+                mask.oracle,
+                mask.index,
             );
             let emit = |name: &str, index: usize, value: flashprove_field::Ext3| {
                 let [a, b, c] = value.0.map(flashprove_field::Fp::value);
@@ -629,22 +696,40 @@ fn replay_full_body(
         }
         lin_pending_rows_live.push(pending);
         lin_pending_masks.push(mask);
-        println!("{label}_WEIGHT_HANDOFF group={model_group} next_round={}", lookup.state.at + 1);
+        println!(
+            "{label}_WEIGHT_HANDOFF group={model_group} next_round={}",
+            lookup.state.at + 1
+        );
         let b_columns = usize::try_from(plan.table("b-bits-0")?.len)
             .map_err(|_| "FEED-FORWARD SMALLNESS: b columns overflow")?;
         let smallness = crate::model_smallness::run_group(
-            proof, first, &mut lookup.state, &plan, policy, b_columns, model_group,
+            proof,
+            first,
+            &mut lookup.state,
+            &plan,
+            policy,
+            b_columns,
+            model_group,
         )?;
         let digit_round = lookup.state.at;
         let digit_forest = crate::model_smallness_forest::run(
-            proof, first, &mut lookup.state, &smallness, policy,
+            proof,
+            first,
+            &mut lookup.state,
+            &smallness,
+            policy,
         )?;
         if lookup.state.at != digit_round + digit_forest.geometry.rounds() {
             return Err("FEED-FORWARD DIGITS: invalid round growth".into());
         }
         digit_forest.trace(&label, &lookup.state);
         let smallness_claims = crate::model_smallness_claims::run_group(
-            first, &mut lookup.state, &plan, &smallness, &digit_forest, model_group,
+            first,
+            &mut lookup.state,
+            &plan,
+            &smallness,
+            &digit_forest,
+            model_group,
         )?;
         let reads = crate::model_smallness_reads::run(
             &plan,
@@ -670,12 +755,16 @@ fn replay_full_body(
             gated.h2.left_binding,
             gated.h2.right_binding,
         ];
-        let segment_batch = crate::model_segment_batch::run_group(
-            crate::model_segment_batch::GroupInputs {
+        let segment_batch =
+            crate::model_segment_batch::run_group(crate::model_segment_batch::GroupInputs {
                 state: &lookup.state,
                 semantics: &semantics,
                 gated: &gated_rows,
-                planes: [&planes.claims.leaves, &planes.claims.bits, &planes.claims.count],
+                planes: [
+                    &planes.claims.leaves,
+                    &planes.claims.bits,
+                    &planes.claims.count,
+                ],
                 embedding: None,
                 digit_forest: &digit_forest,
                 smallness: &smallness_claims,
@@ -686,17 +775,26 @@ fn replay_full_body(
                 merge: &merge.row,
                 outgoing_slot: merge.outgoing_slot,
                 model_group,
-            },
-        )?;
+            })?;
         let used = lookup.state.next_slot;
         let outgoing = merge.outgoing_slot;
         let settled_masks = crate::model_segment_batch::check_free_slot(
-            &segment_batch.row.hidden, &lookup.state.slots, used, outgoing,
+            &segment_batch.row.hidden,
+            &lookup.state.slots,
+            used,
+            outgoing,
         )?;
         let u3_len = usize::try_from(plan.total).map_err(|_| "FEED-FORWARD U3 length overflow")?;
-        let u3_capacity = u3_len.checked_next_power_of_two().ok_or("FEED-FORWARD U3 capacity overflow")?;
+        let u3_capacity = u3_len
+            .checked_next_power_of_two()
+            .ok_or("FEED-FORWARD U3 capacity overflow")?;
         let partial_equation = crate::model_physical_req::partial_equation(
-            &segment_batch.row, &settled_masks, request_group, u3_len, u3_capacity, used as usize,
+            &segment_batch.row,
+            &settled_masks,
+            request_group,
+            u3_len,
+            u3_capacity,
+            used as usize,
         )?;
         let u3 = &partial_equation.terms[0];
         if std::env::var_os("FP_MIG01_ORDERED_SETTLEMENT_TRACE").is_some() {
@@ -720,41 +818,76 @@ fn replay_full_body(
             }
         }
         let physical = crate::model_physical_req::assemble_body(
-            partial_equation, &smallness_claims, &reads, &smallness.plan, &next.layout, request_group,
+            partial_equation,
+            &smallness_claims,
+            &reads,
+            &smallness.plan,
+            &next.layout,
+            request_group,
         )?;
-        crate::model_physical_req::validate_body_handoff(&physical, &next.layout, request_group, used, outgoing)?;
+        crate::model_physical_req::validate_body_handoff(
+            &physical,
+            &next.layout,
+            request_group,
+            used,
+            outgoing,
+        )?;
         crate::model_physical_req::export_body_physical(&physical, &next.layout, request_group)?;
         println!(
             "{label}_PHYSICAL_HANDOFF group={request_group} terms={} claims={} masks={used} outgoing={outgoing} next_round={}",
             physical.terms.len(), segment_batch.next, lookup.state.at + 1,
         );
         let group = next.into_feed_forward().admit_group2_equation(
-            proof, first, &physical, lookup.state.at + 1, used, outgoing,
+            proof,
+            first,
+            &physical,
+            lookup.state.at + 1,
+            used,
+            outgoing,
         )?;
         let bat = group.batch_group2(proof, first)?;
         let folded = bat.reduce_group2_fold(proof, first)?;
-        next = folded.read_body_cs_symbols(proof, first, &label)?
+        next = folded
+            .read_body_cs_symbols(proof, first, &label)?
             .admit_body_group(proof, first, request_group + 1, &label)?;
         let group = next.session.statement().checked_group(next.group)?;
         println!(
             "GROUP{}_START_HANDOFF group={} carrying={} fresh={} rows={} next_round={}",
-            next.group, next.group, next.carrying, next.fresh_mask, group.rows.len(), next.next_round,
+            next.group,
+            next.group,
+            next.carrying,
+            next.fresh_mask,
+            group.rows.len(),
+            next.next_round,
         );
         let request_group = next.group as usize;
         let label = format!("A{}", request_group / 2);
         let last_attention = request_group + 2 == next.request.request.links.len();
         let context = crate::attention_lookup::AttentionContext::from_live_entry(
-            request_group, next.next_round, policy,
+            request_group,
+            next.next_round,
+            policy,
         )?;
         let link = &next.request.request.links[request_group];
-        let mask_message = link.messages.iter().position(|m| m.shape.mask_rows > 0)
+        let mask_message = link
+            .messages
+            .iter()
+            .position(|m| m.shape.mask_rows > 0)
             .ok_or("ATTENTION LOOKUP: missing mask message")?;
         let mask_oracle = next.bindings.resolve(
-            &next.request.request, request_group, request_group, mask_message,
+            &next.request.request,
+            request_group,
+            request_group,
+            mask_message,
         )?;
         let mask_capacity = next.session.left(mask_oracle)? as usize;
         let attention = crate::attention_lookup::run_group(
-            proof, first, policy, scales, context, mask_capacity,
+            proof,
+            first,
+            policy,
+            scales,
+            context,
+            mask_capacity,
         )?;
         println!(
             "{label}_LOOKUP_HANDOFF group={} slots={} equations={} next_round={}",
@@ -778,7 +911,10 @@ fn replay_full_body(
         }
         println!(
             "{label}_ARITHMETIC_HANDOFF group={} slots={} equations={} next_round={}",
-            request_group, state.next_slot, state.equations.len(), state.at + 1,
+            request_group,
+            state.next_slot,
+            state.equations.len(),
+            state.at + 1,
         );
         let reads = crate::attention_reads::run(maxima)?;
         let small = crate::attention_smallness::run(proof, first, policy, reads)?;
@@ -790,15 +926,32 @@ fn replay_full_body(
         let endpoints = crate::attention_join::run(endpoints)?;
         let (batch, physical) = crate::attention_batch::run(endpoints)?;
         let s = &batch.endpoints.u3.settlement;
-        let at = s.bound.digits.small.reads.maxima.values.scores.attention.lookup.state.at;
+        let at = s
+            .bound
+            .digits
+            .small
+            .reads
+            .maxima
+            .values
+            .scores
+            .attention
+            .lookup
+            .state
+            .at;
         for t in &physical.terms {
-            let array = next.layout.find(t.born, &t.array).ok_or("ATTENTION REQ: missing layout array")?;
+            let array = next
+                .layout
+                .find(t.born, &t.array)
+                .ok_or("ATTENTION REQ: missing layout array")?;
             t.on_rows.at(array.matrix.size_i - 1)?;
             t.on_columns.at(array.matrix.size_c - 1)?;
         }
         println!(
             "{label}_PHYSICAL_HANDOFF group={} terms={} masks={} next_round={}",
-            request_group, physical.terms.len(), physical.on_masks.len(), at + 1,
+            request_group,
+            physical.terms.len(),
+            physical.on_masks.len(),
+            at + 1,
         );
         let admitted = next.admit_a1(proof, first, &physical)?;
         if admitted.next_round != at + 1 {
@@ -816,7 +969,12 @@ fn replay_full_body(
         }
         println!(
             "GROUP{}_START_HANDOFF group={} carrying={} fresh={} rows={} next_round={}",
-            next.group, next.group, next.carrying, next.fresh_mask, group.rows.len(), next.next_round,
+            next.group,
+            next.group,
+            next.carrying,
+            next.fresh_mask,
+            group.rows.len(),
+            next.next_round,
         );
     }
 }
@@ -825,12 +983,18 @@ fn replay_full_body(
 fn pending_lin_count(parameters: &[u8]) -> Result<u64, String> {
     let parameters = flashprove_transcript::first_query::parse_parameters(parameters)
         .map_err(|error| error.to_string())?;
-    let mut items = parameters.items.iter().filter(|item| item.name == "pending rows");
+    let mut items = parameters
+        .items
+        .iter()
+        .filter(|item| item.name == "pending rows");
     let item = items.next().ok_or("LIN: missing pending rows parameter")?;
     if items.next().is_some() {
         return Err("LIN: duplicate pending rows parameter".into());
     }
-    let bytes = item.value.as_slice().try_into()
+    let bytes = item
+        .value
+        .as_slice()
+        .try_into()
         .map_err(|_| "LIN: invalid pending count encoding")?;
     Ok(u64::from_le_bytes(bytes))
 }
@@ -845,8 +1009,16 @@ fn verify_lin_public_binding(
     let first = parse_parameters(first_parameters).map_err(|error| error.to_string())?;
     let shared = parse_parameters(shared_parameters).map_err(|error| error.to_string())?;
     for name in ["codes", "the test on the table"] {
-        let a: Vec<_> = first.items.iter().filter(|item| item.name == name).collect();
-        let b: Vec<_> = shared.items.iter().filter(|item| item.name == name).collect();
+        let a: Vec<_> = first
+            .items
+            .iter()
+            .filter(|item| item.name == name)
+            .collect();
+        let b: Vec<_> = shared
+            .items
+            .iter()
+            .filter(|item| item.name == name)
+            .collect();
         if a.len() != 1 || b.len() != 1 || a[0].value != b[0].value {
             return Err(format!("LIN: public mismatch {name}"));
         }
@@ -875,7 +1047,7 @@ fn run_audit_core(
     ts: Vec<u8>,
     schedule: OpeningSchedule,
     reply_bytes: Option<Vec<u8>>,
-    compare: BTreeMap<String,String>,
+    compare: BTreeMap<String, String>,
 ) -> Result<(), String> {
     let inputs = ProofInputs {
         policy: &policy,
@@ -903,9 +1075,7 @@ fn run_audit_core(
     // algebraic checks consume derived bytes,
     // not the caller's optional references.
 
-    let statement_items =
-        crate::parse_items(&fs_)
-            .map_err(|e| e.to_string())?;
+    let statement_items = crate::parse_items(&fs_).map_err(|e| e.to_string())?;
 
     let table_items: Vec<_> = statement_items
         .iter()
@@ -913,30 +1083,26 @@ fn run_audit_core(
         .collect();
 
     if table_items.len() != 1 {
-        return Err(
-            "native linkage: expected one table item".into()
-        );
+        return Err("native linkage: expected one table item".into());
     }
 
-    let first_seal = w.chains.iter()
+    let first_seal = w
+        .chains
+        .iter()
         .find(|chain| chain.label == 0x46524d01)
         .and_then(|chain| chain.seal)
         .ok_or("native linkage: missing first seal")?;
 
-    let shared_seal = w.chains.iter()
+    let shared_seal = w
+        .chains
+        .iter()
         .find(|chain| chain.label == 0x46524d03)
         .and_then(|chain| chain.seal)
         .ok_or("native linkage: missing shared seal")?;
 
-    let ss = crate::native_statement::derive_shared(
-        &table_items[0].value,
-        &w.binding_root,
-    )?;
+    let ss = crate::native_statement::derive_shared(&table_items[0].value, &w.binding_root)?;
 
-    let ts = crate::native_statement::derive_second(
-        &first_seal,
-        &shared_seal,
-    )?;
+    let ts = crate::native_statement::derive_second(&first_seal, &shared_seal)?;
 
     // The second statement is already consumed
     // by the transcript walk. Keep its native
@@ -944,10 +1110,7 @@ fn run_audit_core(
 
     let _ = &ts;
 
-    println!(
-        "DOWNSTREAM_NATIVE_STATEMENT_BINDING=PASS"
-    );
-
+    println!("DOWNSTREAM_NATIVE_STATEMENT_BINDING=PASS");
 
     println!("NATIVE_PROOF_WALK_OK");
 
@@ -958,28 +1121,29 @@ fn run_audit_core(
             .find(|c| c.label == 0x46524d01)
             .ok_or("missing first chain")?;
 
-        let (equation,lin_g0_pending) =
+        let (equation, lin_g0_pending) =
             crate::lookup_tie::inspect(&proof, first, &policy, &scales, &request, &fs_)?;
 
         let weight_layout = crate::model_weight_factors::policy_layout(&policy)?;
-        let context = crate::native_model_smallness::policy_number(&policy,"lt")?;
-        let expected_masks = match context {6=>3204,10=>4059,_=>return Err("G0: unsupported audit context".into())};
-        crate::model_physical_req::validate_g0_handoff_sized(&equation,expected_masks)?;
+        let context = crate::native_model_smallness::policy_number(&policy, "lt")?;
+        let expected_masks = match context {
+            6 => 3204,
+            10 => 4059,
+            _ => return Err("G0: unsupported audit context".into()),
+        };
+        crate::model_physical_req::validate_g0_handoff_sized(&equation, expected_masks)?;
         if lin_g0_pending.matrix_rows() != weight_layout.rows
             || lin_g0_pending.psi().len() != weight_layout.lk
             || lin_g0_pending.first() != 0
             || lin_g0_pending.last() > weight_layout.rows
-            || (context==6 && lin_g0_pending.last()!=57864)
+            || (context == 6 && lin_g0_pending.last() != 57864)
         {
             return Err("LIN: invalid G0 pending handoff".into());
         }
 
-        let mut lin_pending_rows_live =
-            vec![lin_g0_pending];
+        let mut lin_pending_rows_live = vec![lin_g0_pending];
 
         println!("LIN_PENDING_G0_LIVE=PASS");
-
-
 
         println!(
             "G0_REQ_HANDOFF_OK terms={} masks={} target={:?}",
@@ -991,7 +1155,8 @@ fn run_audit_core(
         let request_state = crate::request_start::inspect(&proof, first, &fp)?;
 
         let index_masks = request_state.index_masks;
-        let bat = request_state.admit_g0_sized(&proof, first, &equation, &policy, expected_masks)?;
+        let bat =
+            request_state.admit_g0_sized(&proof, first, &equation, &policy, expected_masks)?;
 
         println!(
             "G0_FOLD_HANDOFF group={} fresh_mask={} next_round={}",
@@ -1326,7 +1491,12 @@ fn run_audit_core(
         )?;
 
         if std::env::var_os("FP_MIG01_G1_FOREST_TRACE").is_some() {
-            crate::lookup_levels::trace_feed_forward_forest("G1", &lookup.state, &products, &planes);
+            crate::lookup_levels::trace_feed_forward_forest(
+                "G1",
+                &lookup.state,
+                &products,
+                &planes,
+            );
         }
 
         println!(
@@ -1399,7 +1569,9 @@ fn run_audit_core(
             lookup.theta,
             lookup.alpha,
             &products.key.claim,
-            std::env::var_os("FP_MIG01_G1_JOIN_TRACE").is_some().then_some("G1"),
+            std::env::var_os("FP_MIG01_G1_JOIN_TRACE")
+                .is_some()
+                .then_some("G1"),
         )?;
 
         if partial.segments.len() != 34 {
@@ -1407,13 +1579,8 @@ fn run_audit_core(
         }
 
         // Use G1's layer-dependent parameters.
-        let model = crate::model_lines::run_group(
-            &policy,
-            &scales,
-            &lookup.placed,
-            &join,
-            model_group,
-        )?;
+        let model =
+            crate::model_lines::run_group(&policy, &scales, &lookup.placed, &join, model_group)?;
 
         let model_terms = model.entries.len();
 
@@ -1491,7 +1658,8 @@ fn run_audit_core(
         )?;
 
         let layer_scales = flashprove_iop::model_access::LayerScales::parse_for_layers(
-            &scales, stack.geometry.layers,
+            &scales,
+            stack.geometry.layers,
         )?;
 
         let panels = crate::model_panels::run_group(
@@ -1660,11 +1828,8 @@ fn run_audit_core(
             &panels,
         )?;
 
-        let lin_pending = crate::model_weight_pending::build_group(
-            &weight_factors,
-            merge_view,
-            model_group,
-        )?;
+        let lin_pending =
+            crate::model_weight_pending::build_group(&weight_factors, merge_view, model_group)?;
 
         if lin_pending_rows_live.len() != model_group
             || lin_pending.matrix_rows() != weight_layout.rows
@@ -1713,9 +1878,7 @@ fn run_audit_core(
             return Err("G1 WEIGHT: incorrect group accepted".into());
         }
 
-        if crate::model_weight_pending::build_group(&weight_factors, merge_view, 0)
-            .is_ok()
-        {
+        if crate::model_weight_pending::build_group(&weight_factors, merge_view, 0).is_ok() {
             return Err("G1 WEIGHT: embedding reinterpretation accepted".into());
         }
 
@@ -1879,7 +2042,11 @@ fn run_audit_core(
             );
 
             if trace {
-                println!("G1_BINDING_ROW {i} {} {}", row.terms.len(), limbs(row.affine.constant));
+                println!(
+                    "G1_BINDING_ROW {i} {} {}",
+                    row.terms.len(),
+                    limbs(row.affine.constant)
+                );
                 for (&slot, &value) in &row.affine.slots {
                     if value != flashprove_field::Ext3::ZERO {
                         println!("G1_BINDING_SLOT {i} {slot} {}", limbs(value));
@@ -1900,7 +2067,10 @@ fn run_audit_core(
                 if trace {
                     println!(
                         "G1_BINDING_TERM {i} {} {} {} {}",
-                        term.array, term.first_column, term.rows.len(), term.columns.len(),
+                        term.array,
+                        term.first_column,
+                        term.rows.len(),
+                        term.columns.len(),
                     );
                     for &x in &term.rows {
                         println!("G1_BINDING_R {}", limbs(x));
@@ -1930,7 +2100,10 @@ fn run_audit_core(
             &smallness,
             &smallness_claims,
             crate::model_smallness_reads::Points {
-                tree_key: products.key.rho.get(..lookup.forest.dt as usize)
+                tree_key: products
+                    .key
+                    .rho
+                    .get(..lookup.forest.dt as usize)
                     .ok_or("MODEL_READS: forest point shape")?,
                 tokens: &tokens,
                 gated: &gated,
@@ -1940,8 +2113,8 @@ fn run_audit_core(
             },
         )?;
 
-        let u3_len = usize::try_from(model_plan.total)
-            .map_err(|_| "G1 READS: U3 length overflow")?;
+        let u3_len =
+            usize::try_from(model_plan.total).map_err(|_| "G1 READS: U3 length overflow")?;
         if functional_reads.rows.len() != claim_plan.reads
             || functional_reads.covered_entries != u3_len
             || functional_reads.combination_weights.len() != smallness.plan.tau
@@ -1999,8 +2172,8 @@ fn run_audit_core(
 
         println!("G1_FUNCTIONAL_READS_NATIVE=PASS");
 
-        let segment_batch = crate::model_segment_batch::run_group(
-            crate::model_segment_batch::GroupInputs {
+        let segment_batch =
+            crate::model_segment_batch::run_group(crate::model_segment_batch::GroupInputs {
                 state: &lookup.state,
                 semantics: &semantics,
                 gated: &gated_rows,
@@ -2019,8 +2192,7 @@ fn run_audit_core(
                 merge: &weight_merge.row,
                 outgoing_slot: weight_merge.outgoing_slot,
                 model_group,
-            },
-        )?;
+            })?;
 
         let settled_masks = crate::model_segment_batch::check_free_slot(
             &segment_batch.row.hidden,
@@ -2031,7 +2203,8 @@ fn run_audit_core(
 
         let used = lookup.state.next_slot;
         let outgoing = weight_merge.outgoing_slot;
-        let u3_capacity = u3_len.checked_next_power_of_two()
+        let u3_capacity = u3_len
+            .checked_next_power_of_two()
             .ok_or("G1 SETTLEMENT: U3 capacity overflow")?;
         if segment_batch.next != claim_plan.total
             || segment_batch.row.entries.len() != u3_len
@@ -2067,7 +2240,10 @@ fn run_audit_core(
         // mask constraint must also be rejected.
         let mut missing = segment_batch.row.hidden.clone();
 
-        let local_slot = *settled_masks.coefficients.keys().next()
+        let local_slot = *settled_masks
+            .coefficients
+            .keys()
+            .next()
             .ok_or("G1 SETTLEMENT: missing local mask inventory")?;
         missing.slots.remove(&local_slot);
 
@@ -2316,7 +2492,8 @@ fn run_audit_core(
 
         let bat_round = lookup.state.at + 1;
         let entry = (group2.group, group2.carrying, group2.fresh_mask);
-        let admitted = group2.admit_group2_equation(&proof, first, &physical, bat_round, used, outgoing)?;
+        let admitted =
+            group2.admit_group2_equation(&proof, first, &physical, bat_round, used, outgoing)?;
 
         if (admitted.group, admitted.carrying, admitted.fresh_mask) != entry
             || admitted.next_round != bat_round
@@ -2354,7 +2531,9 @@ fn run_audit_core(
             return Err("G1 BAT: final handoff cursor".into());
         }
 
-        if lin_pending.matrix_rows() != weight_layout.rows || lin_pending.target() != weight_merge.fvp {
+        if lin_pending.matrix_rows() != weight_layout.rows
+            || lin_pending.target() != weight_merge.fvp
+        {
             return Err("G1 BAT: pending LIN functional lost".into());
         }
 
@@ -2381,7 +2560,9 @@ fn run_audit_core(
             return Err("G1 FOLD: invalid CS handoff".into());
         }
 
-        if lin_pending.matrix_rows() != weight_layout.rows || lin_pending.target() != weight_merge.fvp {
+        if lin_pending.matrix_rows() != weight_layout.rows
+            || lin_pending.target() != weight_merge.fvp
+        {
             return Err("G1 FOLD: pending LIN functional lost".into());
         }
 
@@ -2413,7 +2594,9 @@ fn run_audit_core(
         if group3.group != 3 || group3.next_round != cs_round + 2 || live.in_run {
             return Err("A1 CS: invalid live entry".into());
         }
-        if lin_pending.matrix_rows() != weight_layout.rows || lin_pending.target() != weight_merge.fvp {
+        if lin_pending.matrix_rows() != weight_layout.rows
+            || lin_pending.target() != weight_merge.fvp
+        {
             return Err("A1 CS: G1 pending LIN functional lost".into());
         }
 
@@ -2431,13 +2614,21 @@ fn run_audit_core(
 
         let request_group = group3.group as usize;
         let context = crate::attention_lookup::AttentionContext::from_live_entry(
-            request_group, group3.next_round, &policy,
+            request_group,
+            group3.next_round,
+            &policy,
         )?;
         let link = &group3.request.request.links[request_group];
-        let mask_message = link.messages.iter().position(|m| m.shape.mask_rows > 0)
+        let mask_message = link
+            .messages
+            .iter()
+            .position(|m| m.shape.mask_rows > 0)
             .ok_or("A1 LOOKUP: missing mask message")?;
         let mask_oracle = group3.bindings.resolve(
-            &group3.request.request, request_group, request_group, mask_message,
+            &group3.request.request,
+            request_group,
+            request_group,
+            mask_message,
         )?;
         let mask_capacity = group3.session.left(mask_oracle)? as usize;
 
@@ -2493,7 +2684,9 @@ fn run_audit_core(
             return Err("A1 LOOKUP: live session modified prematurely".into());
         }
 
-        if lin_pending.matrix_rows() != weight_layout.rows || lin_pending.target() != weight_merge.fvp {
+        if lin_pending.matrix_rows() != weight_layout.rows
+            || lin_pending.target() != weight_merge.fvp
+        {
             return Err("A1 LOOKUP: G1 LIN obligation lost".into());
         }
 
@@ -2629,7 +2822,10 @@ fn run_audit_core(
             .lookup
             .state;
 
-        let bz = group3.layout.find(group, "BZ").ok_or("A1 DIGITS: missing BZ")?;
+        let bz = group3
+            .layout
+            .find(group, "BZ")
+            .ok_or("A1 DIGITS: missing BZ")?;
         if bz.matrix.size_i != 32 || bz.matrix.size_c != 1 << digits.forest.geometry.d {
             return Err("A1 DIGITS: BZ geometry".into());
         }
@@ -2729,7 +2925,8 @@ fn run_audit_core(
         let endpoints = crate::attention_join::run(endpoints)?;
 
         if !endpoints.ordered.missing().is_empty()
-            || endpoints.ordered.rows.len() != endpoints.u3.settlement.claims.ordinary {
+            || endpoints.ordered.rows.len() != endpoints.u3.settlement.claims.ordinary
+        {
             return Err("A1 JOIN: incomplete ordinary claims".into());
         }
 
@@ -2820,20 +3017,50 @@ fn run_audit_core(
             identities.len(),
             attention_batch.masks.coefficients.len(),
             attention_batch.target,
-            settlement.bound.digits.small.reads.maxima.values.scores.attention.lookup.state.at + 1,
+            settlement
+                .bound
+                .digits
+                .small
+                .reads
+                .maxima
+                .values
+                .scores
+                .attention
+                .lookup
+                .state
+                .at
+                + 1,
         );
 
         println!("A1_PHYSICAL_ASSEMBLY_NATIVE=PASS");
 
         let before = live.rows.len();
-        let expected_round = settlement.bound.digits.small.reads.maxima.values.scores.attention.lookup.state.at + 1;
+        let expected_round = settlement
+            .bound
+            .digits
+            .small
+            .reads
+            .maxima
+            .values
+            .scores
+            .attention
+            .lookup
+            .state
+            .at
+            + 1;
         let admitted = group3.admit_a1(&proof, first, &equation)?;
 
         if admitted.group as usize != context.request_group()
             || admitted.next_round != expected_round
             || mask_capacity.checked_sub(admitted.session.left(mask_oracle)? as usize)
                 != Some(equation.on_masks.len())
-            || admitted.session.statement().checked_group(admitted.group)?.rows.len() != before + 1
+            || admitted
+                .session
+                .statement()
+                .checked_group(admitted.group)?
+                .rows
+                .len()
+                != before + 1
         {
             return Err("A1 REQ: invalid admitted handoff".into());
         }
@@ -2872,7 +3099,9 @@ fn run_audit_core(
             return Err("A1 BAT: invalid FOLD handoff".into());
         }
 
-        if lin_pending.matrix_rows() != weight_layout.rows || lin_pending.target() != weight_merge.fvp {
+        if lin_pending.matrix_rows() != weight_layout.rows
+            || lin_pending.target() != weight_merge.fvp
+        {
             return Err("A1 BAT: pending G1 LIN obligation lost".into());
         }
 
@@ -2899,7 +3128,9 @@ fn run_audit_core(
             return Err("A1 FOLD: invalid handoff".into());
         }
 
-        if lin_pending.matrix_rows() != weight_layout.rows || lin_pending.target() != weight_merge.fvp {
+        if lin_pending.matrix_rows() != weight_layout.rows
+            || lin_pending.target() != weight_merge.fvp
+        {
             return Err("A1 FOLD: pending G1 LIN obligation lost".into());
         }
 
@@ -2928,7 +3159,9 @@ fn run_audit_core(
             )?;
             println!(
                 "FULL_SIZE_BODY_HANDOFF next_round={} pending_lin={} kept_rows={}",
-                full_fold.next_round, lin_pending_rows_live.len(), full_fold.single.kept_rows,
+                full_fold.next_round,
+                lin_pending_rows_live.len(),
+                full_fold.single.kept_rows,
             );
             let client_reply = reply_bytes.as_ref().ok_or("missing reply bytes")?;
             let reply = full_fold.bind_reply(&proof, first, &policy, client_reply)?;
@@ -2936,24 +3169,36 @@ fn run_audit_core(
                 "FULL_SIZE_REPLY_HANDOFF next_round={} token={} vocabulary={}",
                 reply.folded.next_round, reply.token, reply.vocabulary,
             );
-            let mut head = reply.read_full_head_symbols(&proof, first)?.admit_head(&proof, first)?;
+            let mut head = reply
+                .read_full_head_symbols(&proof, first)?
+                .admit_head(&proof, first)?;
             println!(
                 "FULL_SIZE_HEAD_HANDOFF group={} carrying={} fresh={} next_round={}",
                 head.group, head.carrying, head.fresh_mask, head.next_round,
             );
             let group = head.group as usize;
-            let mask_message = head.request.request.links[group].messages.iter()
+            let mask_message = head.request.request.links[group]
+                .messages
+                .iter()
                 .position(|m| m.shape.mask_rows > 0)
                 .ok_or("HEAD LOOKUP: missing mask message")?;
-            let mask_oracle = head.bindings.resolve(&head.request.request, group, group, mask_message)?;
+            let mask_oracle =
+                head.bindings
+                    .resolve(&head.request.request, group, group, mask_message)?;
             let capacity = head.session.left(mask_oracle)? as usize;
             let public = crate::head_lookup::reconstruct(&policy, head.token, head.vocabulary)?;
-            let lookup = crate::head_lookup::reduce(&proof, first, public, head.next_round, capacity)?;
+            let lookup =
+                crate::head_lookup::reduce(&proof, first, public, head.next_round, capacity)?;
             println!(
                 "FULL_SIZE_HEAD_LOOKUP_HANDOFF next_round={} slots={} equations={}",
-                lookup.state.at + 1, lookup.state.next_slot, lookup.state.equations.len(),
+                lookup.state.at + 1,
+                lookup.state.next_slot,
+                lookup.state.equations.len(),
             );
-            let u3 = head.layout.find(group, "U3").ok_or("HEAD PLANES: missing U3")?;
+            let u3 = head
+                .layout
+                .find(group, "U3")
+                .ok_or("HEAD PLANES: missing U3")?;
             if u3.matrix.size_i != 1 {
                 return Err("HEAD PLANES: invalid U3 row count".into());
             }
@@ -2961,19 +3206,25 @@ fn run_audit_core(
             let planes = lookup.bind_live_planes(u3.matrix.size_c, log_rows as usize)?;
             println!(
                 "FULL_SIZE_HEAD_PLANES_HANDOFF next_round={} columns={} u3={}",
-                planes.lookup.state.at + 1, planes.columns0.len(), planes.offsets.total,
+                planes.lookup.state.at + 1,
+                planes.columns0.len(),
+                planes.offsets.total,
             );
             let norm = planes.reduce_normalization(&proof, first)?;
             let state = &norm.planes.lookup.state;
             println!(
                 "FULL_SIZE_HEAD_NORM_HANDOFF next_round={} slots={} equations={}",
-                state.at + 1, state.next_slot, state.equations.len(),
+                state.at + 1,
+                state.next_slot,
+                state.equations.len(),
             );
             let small = norm.receive_full_smallness(&proof, first, &policy, group)?;
             println!(
                 "FULL_SIZE_HEAD_SMALLNESS_HANDOFF next_round={} matrices={} trits={} tables={}",
-                small.norm.planes.lookup.state.at + 1, small.smallness.plan.matrices.len(),
-                small.smallness.trits.len(), small.tables.len(),
+                small.norm.planes.lookup.state.at + 1,
+                small.smallness.plan.matrices.len(),
+                small.smallness.trits.len(),
+                small.tables.len(),
             );
             let digits = small.reduce_digits(&proof, first, &policy)?;
             let bindings = digits.bind_digits()?;
@@ -2982,29 +3233,59 @@ fn run_audit_core(
                 bindings.digits.small.norm.planes.lookup.state.at + 1,
                 bindings.bindings.len(),
             );
-            let covered = bindings.bind_functional_weights()?.bind_coverage(&request)?;
+            let covered = bindings
+                .bind_functional_weights()?
+                .bind_coverage(&request)?;
             println!(
                 "FULL_SIZE_HEAD_FUNCTIONAL_HANDOFF functions={} cost_positions={}",
-                covered.functional.functions.len(), covered.coverage.count,
+                covered.functional.functions.len(),
+                covered.coverage.count,
             );
             let endpoints = covered.bind_endpoints()?;
             let ledger = endpoints.bind_ledger(&policy)?;
             println!(
                 "FULL_SIZE_HEAD_LEDGER_HANDOFF endpoints={} equations={}",
-                ledger.endpoints.equations.len(), ledger.equations.len(),
+                ledger.endpoints.equations.len(),
+                ledger.equations.len(),
             );
             let head_policy = ledger.bind_policy(&policy)?;
-            println!("FULL_SIZE_HEAD_POLICY_HANDOFF equations={}", head_policy.equations.len());
+            println!(
+                "FULL_SIZE_HEAD_POLICY_HANDOFF equations={}",
+                head_policy.equations.len()
+            );
             let join = head_policy.bind_lookup_lines(&policy)?;
-            println!("FULL_SIZE_HEAD_JOIN_HANDOFF lines={} keys={}", join.lines.len(), join.keys.len());
+            println!(
+                "FULL_SIZE_HEAD_JOIN_HANDOFF lines={} keys={}",
+                join.lines.len(),
+                join.keys.len()
+            );
             let weight = join.bind_weights(&proof, first, &policy)?;
             println!(
                 "FULL_SIZE_HEAD_WEIGHT_HANDOFF next_round={} mask_slot={} first_row={} last_row={}",
-                weight.join.policy.ledger.endpoints.covered.functional.bindings.digits.small.norm.planes.lookup.state.at + 1,
-                weight.merge.outgoing_slot, weight.pending.first(), weight.pending.last(),
+                weight
+                    .join
+                    .policy
+                    .ledger
+                    .endpoints
+                    .covered
+                    .functional
+                    .bindings
+                    .digits
+                    .small
+                    .norm
+                    .planes
+                    .lookup
+                    .state
+                    .at
+                    + 1,
+                weight.merge.outgoing_slot,
+                weight.pending.first(),
+                weight.pending.last(),
             );
             let model_groups = group / 2;
-            if lin_pending_rows_live.len() != model_groups || lin_pending_masks.len() != model_groups {
+            if lin_pending_rows_live.len() != model_groups
+                || lin_pending_masks.len() != model_groups
+            {
                 return Err("HEAD LIN: pending inventory mismatch".into());
             }
             let mask = head.session.take_masks(index_masks, 1)?[0];
@@ -3012,8 +3293,13 @@ fn run_audit_core(
             if std::env::var_os("FP_MIG01_HEAD_PENDING_LIN_TRACE").is_some() {
                 println!(
                     "H_PENDING_LIN_GEOMETRY {} {} {} {} {} {} {}",
-                    pending.matrix_rows(), pending.first(), pending.last(), pending.psi().len(),
-                    weight.merge.outgoing_slot, mask.oracle, mask.index,
+                    pending.matrix_rows(),
+                    pending.first(),
+                    pending.last(),
+                    pending.psi().len(),
+                    weight.merge.outgoing_slot,
+                    mask.oracle,
+                    mask.index,
                 );
                 let emit = |name: &str, index: usize, value: flashprove_field::Ext3| {
                     let [a, b, c] = value.0.map(flashprove_field::Fp::value);
@@ -3033,32 +3319,64 @@ fn run_audit_core(
             let settlement = weight.prepare_settlement(first)?;
             println!(
                 "FULL_SIZE_HEAD_READ_HANDOFF claims={} reads={} ties={} u3={}",
-                settlement.claims.total, settlement.reads.rows.len(),
-                settlement.ties.len(), settlement.reads.covered_entries,
+                settlement.claims.total,
+                settlement.reads.rows.len(),
+                settlement.ties.len(),
+                settlement.reads.covered_entries,
             );
             let batch = settlement.settle()?;
             println!(
                 "FULL_SIZE_HEAD_BATCH_HANDOFF claims={} masks={} u3={}",
-                batch.settlement.claims.total, batch.masks.coefficients.len(),
+                batch.settlement.claims.total,
+                batch.masks.coefficients.len(),
                 batch.batch.row.entries.len(),
             );
-            let physical = crate::model_physical_req::assemble_full_head(&batch, &head.layout, group)?;
+            let physical =
+                crate::model_physical_req::assemble_full_head(&batch, &head.layout, group)?;
             println!(
                 "FULL_SIZE_HEAD_PHYSICAL_HANDOFF group={group} terms={} masks={}",
-                physical.terms.len(), physical.on_masks.len(),
+                physical.terms.len(),
+                physical.on_masks.len(),
             );
-            let bat_round = batch.settlement.weight.join.policy.ledger.endpoints.covered
-                .functional.bindings.digits.small.norm.planes.lookup.state.at + 1;
+            let bat_round = batch
+                .settlement
+                .weight
+                .join
+                .policy
+                .ledger
+                .endpoints
+                .covered
+                .functional
+                .bindings
+                .digits
+                .small
+                .norm
+                .planes
+                .lookup
+                .state
+                .at
+                + 1;
             let admitted = head.admit_live_head_equation(&proof, first, &physical, bat_round)?;
-            println!("FULL_SIZE_HEAD_REQ_HANDOFF group={} next_round={}", admitted.group, admitted.next_round);
+            println!(
+                "FULL_SIZE_HEAD_REQ_HANDOFF group={} next_round={}",
+                admitted.group, admitted.next_round
+            );
             let bat = admitted.batch_head(&proof, first)?;
-            println!("FULL_SIZE_HEAD_BAT_HANDOFF group={} next_round={}", bat.group, bat.next_round);
+            println!(
+                "FULL_SIZE_HEAD_BAT_HANDOFF group={} next_round={}",
+                bat.group, bat.next_round
+            );
             let folded = bat.reduce_head_fold(&proof, first)?;
-            println!("FULL_SIZE_HEAD_FOLD_HANDOFF next_round={} masks={}", folded.next_round, folded.single.masks);
+            println!(
+                "FULL_SIZE_HEAD_FOLD_HANDOFF next_round={} masks={}",
+                folded.next_round, folded.single.masks
+            );
             let loc = folded.read_head_loc_symbols(&proof, first)?;
             println!(
                 "FULL_SIZE_HEAD_LOC_HANDOFF seed={} loc={} draws={} symbols={}",
-                loc.seed_round, loc.loc_round, loc.draws.len(),
+                loc.seed_round,
+                loc.loc_round,
+                loc.draws.len(),
                 loc.symbols.iter().map(Vec::len).sum::<usize>(),
             );
             let initial = loc.admit_final_iopp(&proof, first)?;
@@ -3083,32 +3401,64 @@ fn run_audit_core(
                 return Err("LIN: live pending count differs from first query".into());
             }
             let batt = crate::model_weight_pending::reduce_batt(
-                &proof, first, &mut terminal_session, index_masks,
-                &lin_pending_rows_live, &lin_pending_masks, batt_round,
+                &proof,
+                first,
+                &mut terminal_session,
+                index_masks,
+                &lin_pending_rows_live,
+                &lin_pending_masks,
+                batt_round,
             )?;
-            println!("FULL_SIZE_BATT_HANDOFF claims={} next_round={}", lin_pending_rows_live.len(), batt.next_round);
+            println!(
+                "FULL_SIZE_BATT_HANDOFF claims={} next_round={}",
+                lin_pending_rows_live.len(),
+                batt.next_round
+            );
             let lin_first = crate::model_weight_pending::admit_lin_first(
-                &proof, first, &fp, &mut terminal_session, &mut terminal_book, batt,
+                &proof,
+                first,
+                &fp,
+                &mut terminal_session,
+                &mut terminal_book,
+                batt,
             )?;
             let lin_shared = crate::shared_chain::verify_shared_context(&proof, &w, &sp, &ss)?;
             verify_lin_public_binding(&fp, &fs_, &sp, &ss)?;
             lin_shared.statement.require_all_tested()?;
-            let shared_chain = w.chains.iter().find(|c| c.label == 0x46524d03)
+            let shared_chain = w
+                .chains
+                .iter()
+                .find(|c| c.label == 0x46524d03)
                 .ok_or("LIN: missing shared chain")?;
-            let second_chain = w.chains.iter().find(|c| c.label == 0x46524d04)
+            let second_chain = w
+                .chains
+                .iter()
+                .find(|c| c.label == 0x46524d04)
                 .ok_or("LIN: missing second chain")?;
             let lin_second = crate::model_weight_pending::admit_lin_second(
-                &mut terminal_session, &mut terminal_book, &lin_first, &lin_shared,
-                first, shared_chain, second_chain,
+                &mut terminal_session,
+                &mut terminal_book,
+                &lin_first,
+                &lin_shared,
+                first,
+                shared_chain,
+                second_chain,
             )?;
             crate::model_weight_pending::verify_lin_final_iopp(
-                &proof, &mut terminal_session, &mut terminal_book, &lin_first, &lin_second,
-                first, second_chain,
+                &proof,
+                &mut terminal_session,
+                &mut terminal_book,
+                &lin_first,
+                &lin_second,
+                first,
+                second_chain,
             )?;
             terminal_session.require_all_tested()?;
             println!("LIN_REQUEST_RELATIONS_DISCHARGED=PASS");
         } else if compare.contains_key("--reply") {
-            let client_reply = reply_bytes.clone().ok_or_else(|| "missing reply bytes".to_string())?;
+            let client_reply = reply_bytes
+                .clone()
+                .ok_or_else(|| "missing reply bytes".to_string())?;
 
             let before = a1_fold.single.target;
 
@@ -3410,19 +3760,13 @@ fn run_audit_core(
                 || head_weight.pending.first() != 57864
                 || head_weight.pending.last() != 58120
             {
-                return Err(
-                    "LIN: invalid H pending handoff".into()
-                );
+                return Err("LIN: invalid H pending handoff".into());
             }
 
-            lin_pending_rows_live.push(
-                head_weight.pending.clone()
-            );
+            lin_pending_rows_live.push(head_weight.pending.clone());
 
             lin_pending_masks.extend(head.session.take_masks(index_masks, 1)?);
             println!("LIN_PENDING_H_LIVE=PASS");
-
-
 
             if head_weight.merge.outgoing_slot != 2878
                 || head_weight.pending.matrix_rows() != 59392
@@ -3520,8 +3864,7 @@ fn run_audit_core(
 
             println!("H_LIVE_BAT_NATIVE=PASS");
 
-            let head_fold =
-                head_bat.reduce_head_fold(&proof, first)?;
+            let head_fold = head_bat.reduce_head_fold(&proof, first)?;
 
             if head_fold.next_round != 7994
                 || head_fold.single.gamma.len() != 8
@@ -3529,9 +3872,7 @@ fn run_audit_core(
                 || !head_fold.single.kept.is_empty()
                 || head_fold.single.d.len() != 2
             {
-                return Err(
-                    "H FOLD: invalid SEND handoff".into()
-                );
+                return Err("H FOLD: invalid SEND handoff".into());
             }
 
             println!(
@@ -3547,45 +3888,37 @@ fn run_audit_core(
 
             let before_loc = head_fold.single.target;
 
-            let head_loc =
-                head_fold.read_head_loc_symbols(
-                    &proof,
-                    first,
-                )?;
+            let head_loc = head_fold.read_head_loc_symbols(&proof, first)?;
 
             if head_loc.seed_round != 7994
                 || head_loc.loc_round != 7995
                 || head_loc.draws.is_empty()
-                || head_loc.draws.len()
-                    != head_loc.symbols.len()
-                || head_loc.symbols.iter()
-                    .any(|y| y.len() != 3)
-                || head_loc.folded.single.target
-                    != before_loc
+                || head_loc.draws.len() != head_loc.symbols.len()
+                || head_loc.symbols.iter().any(|y| y.len() != 3)
+                || head_loc.folded.single.target != before_loc
             {
-                return Err(
-                    "H LOC: invalid handoff".into()
-                );
+                return Err("H LOC: invalid handoff".into());
             }
 
             println!("H_LOC_TARGET_PRESERVED=PASS");
             println!("H_LIVE_LOC_SYMBOLS_NATIVE=PASS");
 
-            let iopp =
-                head_loc.admit_final_iopp(&proof, first)?;
+            let iopp = head_loc.admit_final_iopp(&proof, first)?;
 
             if iopp.group != 5
                 || iopp.carrying != 35
                 || iopp.fresh_mask != 36
                 || iopp.stage_index != 0
                 || iopp.next_round != 7996
-                || iopp.session.statement()
+                || iopp
+                    .session
+                    .statement()
                     .checked_group(iopp.group)?
-                    .rows.len() != 655
+                    .rows
+                    .len()
+                    != 655
             {
-                return Err(
-                    "IOPP LOC: invalid BAT handoff".into()
-                );
+                return Err("IOPP LOC: invalid BAT handoff".into());
             }
 
             println!(
@@ -3594,39 +3927,34 @@ fn run_audit_core(
                 iopp.carrying,
                 iopp.fresh_mask,
                 iopp.stage_index,
-                iopp.session.statement()
+                iopp.session
+                    .statement()
                     .checked_group(iopp.group)?
-                    .rows.len(),
+                    .rows
+                    .len(),
                 iopp.next_round,
             );
 
             println!("H_LIVE_FINAL_LOC_NATIVE=PASS");
 
-            let iopp_bat =
-                iopp.batch_iopp(&proof, first)?;
+            let iopp_bat = iopp.batch_iopp(&proof, first)?;
 
-            if iopp_bat.next_round != 7997
-                || iopp_bat.stage_index != 0
-            {
-                return Err(
-                    "IOPP BAT: invalid FOLD handoff".into()
-                );
+            if iopp_bat.next_round != 7997 || iopp_bat.stage_index != 0 {
+                return Err("IOPP BAT: invalid FOLD handoff".into());
             }
 
-            let iopp_fold =
-                iopp_bat.reduce_iopp_fold(&proof, first)?;
+            let iopp_fold = iopp_bat.reduce_iopp_fold(&proof, first)?;
 
             if iopp_fold.stage_index != 0
                 || iopp_fold.next_round != 7999
                 || iopp_fold.single.gamma.len() != 1
                 || iopp_fold.single.d.len() != 2
                 || iopp_fold.single.fresh != 36
-                || iopp_fold.single.d[0].iter()
+                || iopp_fold.single.d[0]
+                    .iter()
                     .any(|&x| x != flashprove_field::Ext3::ZERO)
             {
-                return Err(
-                    "IOPP FOLD: invalid stage-0 handoff".into()
-                );
+                return Err("IOPP FOLD: invalid stage-0 handoff".into());
             }
 
             println!("IOPP_STAGE0_NATIVE=PASS");
@@ -3634,27 +3962,21 @@ fn run_audit_core(
             let mut recursive = iopp_fold;
 
             for expected in 1..4 {
-                let bat =
-                    recursive.switch_iopp(&proof,first)?;
+                let bat = recursive.switch_iopp(&proof, first)?;
 
                 if bat.stage_index != expected {
-                    return Err(
-                        "IOPP: incorrect recursive stage".into()
-                    );
+                    return Err("IOPP: incorrect recursive stage".into());
                 }
 
-                recursive =
-                    bat.reduce_iopp_fold(&proof,first)?;
+                recursive = bat.reduce_iopp_fold(&proof, first)?;
 
                 println!(
                     "IOPP_RECURSIVE_STAGE index={} next_round={} status=PASS",
-                    expected,
-                    recursive.next_round,
+                    expected, recursive.next_round,
                 );
             }
 
-            let base =
-                recursive.switch_iopp(&proof,first)?;
+            let base = recursive.switch_iopp(&proof, first)?;
 
             if base.stage_index != 4
                 || base.next_round != 8020
@@ -3663,31 +3985,22 @@ fn run_audit_core(
                 || base.fold_shape.layout.k != 1
                 || base.fold_shape.layout.h != 0
             {
-                return Err(
-                    "IOPP: invalid BASE handoff".into()
-                );
+                return Err("IOPP: invalid BASE handoff".into());
             }
 
             println!(
                 "IOPP_BASE_HANDOFF stage={} group={} carrying={} mask={} next_round={}",
-                base.stage_index,
-                base.group,
-                base.carrying,
-                base.fresh_mask,
-                base.next_round,
+                base.stage_index, base.group, base.carrying, base.fresh_mask, base.next_round,
             );
 
             println!("IOPP_ALL_CS_NATIVE=PASS");
             println!("IOPP_ALL_FOLDS_NATIVE=PASS");
 
-            let (mut terminal_session,mut terminal_book) =
-                base.verify_iopp_base(&proof,first)?;
+            let (mut terminal_session, mut terminal_book) = base.verify_iopp_base(&proof, first)?;
 
             println!("IOPP_LIVE_BASE_NATIVE=PASS");
 
-            let index_mask_oracle =
-                terminal_session.statement()
-                    .checked_oracle(4)?;
+            let index_mask_oracle = terminal_session.statement().checked_oracle(4)?;
 
             if !index_mask_oracle.sampled
                 || index_mask_oracle.shape.main_rows != 0
@@ -3696,22 +4009,15 @@ fn run_audit_core(
                 || !index_mask_oracle.groups.is_empty()
                 || index_mask_oracle.spent_as_mask
             {
-                return Err(
-                    "LIN: invalid index-mask handoff".into()
-                );
+                return Err("LIN: invalid index-mask handoff".into());
             }
 
-            let index_place =
-                terminal_book.place(4)
-                    .ok_or("LIN: missing index-mask placement")?;
+            let index_place = terminal_book
+                .place(4)
+                .ok_or("LIN: missing index-mask placement")?;
 
-            if index_place.tree != 1
-                || index_place.part != 0
-                || terminal_book.trees() != 21
-            {
-                return Err(
-                    "LIN: incorrect first context book".into()
-                );
+            if index_place.tree != 1 || index_place.part != 0 || terminal_book.trees() != 21 {
+                return Err("LIN: incorrect first context book".into());
             }
 
             println!(
@@ -3728,20 +4034,12 @@ fn run_audit_core(
             let pending_count = pending_lin_count(&fp)?;
 
             if pending_count != 3 {
-                return Err(format!(
-                    "LIN: unexpected pending count {}",
-                    pending_count,
-                ));
+                return Err(format!("LIN: unexpected pending count {}", pending_count,));
             }
 
-            println!(
-                "LIN_BOUND_PENDING_ROWS={}",
-                pending_count,
-            );
+            println!("LIN_BOUND_PENDING_ROWS={}", pending_count,);
 
-            println!(
-                "LIN_BOUND_PENDING_CANONICAL=PASS"
-            );
+            println!("LIN_BOUND_PENDING_CANONICAL=PASS");
 
             // The real PscSession is not cloneable.
             // Construct an independent allocator over
@@ -3750,186 +4048,125 @@ fn run_audit_core(
             // This is a capacity/provenance probe,
             // not a mutation of the live context.
             {
-                let mut ledger_probe =
-                    flashprove_iop::psc_session::PscSession::new(
-                        terminal_session.statement().clone()
-                    );
-
-                let capacity =
-                    ledger_probe.admit_masks(4)?;
-
-                if capacity != 255 {
-                    return Err(format!(
-                        "LIN: incorrect index-mask capacity {}",
-                        capacity,
-                    ));
-                }
-
-                println!(
-                    "LIN_INDEX_MASK_CAPACITY={}",
-                    capacity,
+                let mut ledger_probe = flashprove_iop::psc_session::PscSession::new(
+                    terminal_session.statement().clone(),
                 );
 
-                let claims =
-                    ledger_probe.take_masks(
-                        4,
-                        pending_count as usize,
-                    )?;
+                let capacity = ledger_probe.admit_masks(4)?;
 
-                let batt_count = 1+2*11;
+                if capacity != 255 {
+                    return Err(format!("LIN: incorrect index-mask capacity {}", capacity,));
+                }
 
-                let hiding =
-                    ledger_probe.take_masks(
-                        4,
-                        batt_count,
-                    )?;
+                println!("LIN_INDEX_MASK_CAPACITY={}", capacity,);
 
-                for (i,m) in claims.iter().enumerate() {
-                    if m.oracle != 4
-                        || m.index != i as u32
-                    {
-                        return Err(
-                            "LIN: claim-mask provenance".into()
-                        );
+                let claims = ledger_probe.take_masks(4, pending_count as usize)?;
+
+                let batt_count = 1 + 2 * 11;
+
+                let hiding = ledger_probe.take_masks(4, batt_count)?;
+
+                for (i, m) in claims.iter().enumerate() {
+                    if m.oracle != 4 || m.index != i as u32 {
+                        return Err("LIN: claim-mask provenance".into());
                     }
 
                     println!(
                         "LIN_CLAIM_MASK claim={} oracle={} index={}",
-                        i,m.oracle,m.index,
+                        i, m.oracle, m.index,
                     );
                 }
 
-                for (i,m) in hiding.iter().enumerate() {
-                    if m.oracle != 4
-                        || m.index != (i+claims.len()) as u32
-                    {
-                        return Err(
-                            "LIN: BATT-mask provenance".into()
-                        );
+                for (i, m) in hiding.iter().enumerate() {
+                    if m.oracle != 4 || m.index != (i + claims.len()) as u32 {
+                        return Err("LIN: BATT-mask provenance".into());
                     }
 
                     println!(
                         "LIN_BATT_MASK coefficient={} oracle={} index={}",
-                        i,m.oracle,m.index,
+                        i, m.oracle, m.index,
                     );
                 }
 
                 let before = ledger_probe.left(4)?;
 
                 if before != 229 {
-                    return Err(
-                        "LIN: incorrect remaining capacity".into()
-                    );
+                    return Err("LIN: incorrect remaining capacity".into());
                 }
 
-                if ledger_probe.take_masks(
-                    4,
-                    before as usize+1,
-                ).is_ok() {
-                    return Err(
-                        "LIN: mask overflow accepted".into()
-                    );
+                if ledger_probe.take_masks(4, before as usize + 1).is_ok() {
+                    return Err("LIN: mask overflow accepted".into());
                 }
 
                 if ledger_probe.left(4)? != before {
-                    return Err(
-                        "LIN: failed allocation changed ledger".into()
-                    );
+                    return Err("LIN: failed allocation changed ledger".into());
                 }
 
-                println!(
-                    "LIN_INDEX_MASK_OVERFLOW_REJECTED=PASS"
-                );
+                println!("LIN_INDEX_MASK_OVERFLOW_REJECTED=PASS");
 
-                let rest = ledger_probe.take_masks(
-                    4,
-                    before as usize,
-                )?;
+                let rest = ledger_probe.take_masks(4, before as usize)?;
 
                 if rest.len() != 229
-                    || rest.first().map(|m|m.index) != Some(26)
-                    || rest.last().map(|m|m.index) != Some(254)
+                    || rest.first().map(|m| m.index) != Some(26)
+                    || rest.last().map(|m| m.index) != Some(254)
                     || ledger_probe.left(4)? != 0
                 {
-                    return Err(
-                        "LIN: remaining mask geometry".into()
-                    );
+                    return Err("LIN: remaining mask geometry".into());
                 }
 
-                if ledger_probe.take_masks(4,1).is_ok() {
-                    return Err(
-                        "LIN: SEND pad allocated".into()
-                    );
+                if ledger_probe.take_masks(4, 1).is_ok() {
+                    return Err("LIN: SEND pad allocated".into());
                 }
 
                 if ledger_probe.left(4)? != 0 {
-                    return Err(
-                        "LIN: exhausted ledger changed".into()
-                    );
+                    return Err("LIN: exhausted ledger changed".into());
                 }
 
-                println!(
-                    "LIN_INDEX_MASK_PAD_EXCLUDED=PASS"
-                );
+                println!("LIN_INDEX_MASK_PAD_EXCLUDED=PASS");
 
-                println!(
-                    "LIN_INDEX_MASK_TRANSACTIONAL=PASS"
-                );
+                println!("LIN_INDEX_MASK_TRANSACTIONAL=PASS");
 
                 println!("LIN_CLAIM_MASKS=3/3");
                 println!("LIN_BATT_MASKS=23/23");
 
-                println!(
-                    "LIN_INDEX_MASK_ALLOCATION_PROBE=PASS"
-                );
+                println!("LIN_INDEX_MASK_ALLOCATION_PROBE=PASS");
             }
 
-
-
             for round in 8022_usize..=8037 {
-                let rec = first.rounds.get(round-1)
+                let rec = first
+                    .rounds
+                    .get(round - 1)
                     .ok_or("LIN: missing first-chain round")?;
 
                 if rec.round != round as u64 {
-                    return Err(
-                        "LIN: incorrect round index".into()
-                    );
+                    return Err("LIN: incorrect round index".into());
                 }
 
                 println!(
                     "LIN_BATT_ROUND round={} name={} kind={:?} bytes={} offset={}",
-                    round,
-                    rec.name,
-                    rec.kind,
-                    rec.message_bytes,
-                    rec.message_offset,
+                    round, rec.name, rec.kind, rec.message_bytes, rec.message_offset,
                 );
             }
 
             println!("LIN_BATT_ROUND_INVENTORY=PASS");
 
-            let index_oracle =
-                terminal_session.statement()
-                    .checked_oracle(4)?;
+            let index_oracle = terminal_session.statement().checked_oracle(4)?;
 
-            let index_code_id =
-                index_oracle.shape.mask_code
-                    .ok_or("LIN: missing index-mask code")?;
+            let index_code_id = index_oracle
+                .shape
+                .mask_code
+                .ok_or("LIN: missing index-mask code")?;
 
-            let index_code =
-                terminal_session.statement()
-                    .codes()
-                    .mask
-                    .get(index_code_id as usize)
-                    .ok_or("LIN: invalid index-mask code")?;
+            let index_code = terminal_session
+                .statement()
+                .codes()
+                .mask
+                .get(index_code_id as usize)
+                .ok_or("LIN: invalid index-mask code")?;
 
             println!(
                 "LIN_INDEX_MASK_CODE id={} ell={} r={} log_n={} pads={:?}",
-                index_code_id,
-                index_code.ell,
-                index_code.r,
-                index_code.log_n,
-                index_oracle.pad,
+                index_code_id, index_code.ell, index_code.r, index_code.log_n, index_oracle.pad,
             );
 
             println!(
@@ -3937,42 +4174,28 @@ fn run_audit_core(
                 index_oracle.sample_rows[0].target,
             );
 
-
-
-
-
             match terminal_session.require_all_tested() {
                 Ok(()) => {
                     println!("MAIN_REQ_GROUP_INVENTORY=PASS");
                 }
                 Err(e) => {
-                    println!(
-                        "MAIN_REQ_GROUP_INVENTORY=PENDING reason={}",
-                        e,
-                    );
+                    println!("MAIN_REQ_GROUP_INVENTORY=PENDING reason={}", e,);
                 }
             }
 
-
-
-            if lin_pending_rows_live.len()
-                != pending_count as usize
-            {
-                return Err(
-                    "LIN: incomplete live pending rows".into()
-                );
+            if lin_pending_rows_live.len() != pending_count as usize {
+                return Err("LIN: incomplete live pending rows".into());
             }
 
-            let lin_batt =
-                crate::model_weight_pending::reduce_batt(
-                    &proof,
-                    first,
-                    &mut terminal_session,
-                    index_masks,
-                    &lin_pending_rows_live,
-                    &lin_pending_masks,
-                    8022,
-                )?;
+            let lin_batt = crate::model_weight_pending::reduce_batt(
+                &proof,
+                first,
+                &mut terminal_session,
+                index_masks,
+                &lin_pending_rows_live,
+                &lin_pending_masks,
+                8022,
+            )?;
 
             if lin_batt.next_round != 8035
                 || lin_batt.weights.len() != 59392
@@ -3980,35 +4203,30 @@ fn run_audit_core(
                 || lin_batt.masks.len() != 26
                 || terminal_session.left(4)? != 229
             {
-                return Err(
-                    "LIN: BATT handoff geometry".into()
-                );
+                return Err("LIN: BATT handoff geometry".into());
             }
 
             println!("LIN_ALL_PENDING_ROWS_LIVE=3/3");
             println!("LIN_BATT_HANDOFF=PASS");
 
-            let lin_first =
-                crate::model_weight_pending::admit_lin_first(
-                    &proof,
-                    first,
-                    &fp,
-                    &mut terminal_session,
-                    &mut terminal_book,
-                    lin_batt,
-                )?;
+            let lin_first = crate::model_weight_pending::admit_lin_first(
+                &proof,
+                first,
+                &fp,
+                &mut terminal_session,
+                &mut terminal_book,
+                lin_batt,
+            )?;
 
-            let lin_group =
-                terminal_session.statement()
-                    .checked_group(lin_first.group)?;
+            let lin_group = terminal_session
+                .statement()
+                .checked_group(lin_first.group)?;
 
             if lin_group.in_run
                 || !lin_group.members.contains(&4)
                 || !lin_group.members.contains(&lin_first.w)
             {
-                return Err(
-                    "LIN: incorrect first-chain handoff".into()
-                );
+                return Err("LIN: incorrect first-chain handoff".into());
             }
 
             // No sampled oracle may remain
@@ -4018,11 +4236,9 @@ fn run_audit_core(
             let mut pending_groups = Vec::new();
 
             for id in 0_u32.. {
-                let o = match terminal_session.statement()
-                    .checked_oracle(id)
-                {
-                    Ok(o)=>o,
-                    Err(_)=>break,
+                let o = match terminal_session.statement().checked_oracle(id) {
+                    Ok(o) => o,
+                    Err(_) => break,
                 };
 
                 if o.sampled {
@@ -4035,11 +4251,9 @@ fn run_audit_core(
             }
 
             for id in 0_u32.. {
-                let g = match terminal_session.statement()
-                    .checked_group(id)
-                {
-                    Ok(g)=>g,
-                    Err(_)=>break,
+                let g = match terminal_session.statement().checked_group(id) {
+                    Ok(g) => g,
+                    Err(_) => break,
                 };
 
                 if !g.in_run {
@@ -4047,46 +4261,25 @@ fn run_audit_core(
                 }
             }
 
-            if !ungrouped.is_empty()
-                || pending_groups != vec![lin_first.group]
-            {
-                return Err(
-                    "LIN: unexpected first-chain lifecycle".into()
-                );
+            if !ungrouped.is_empty() || pending_groups != vec![lin_first.group] {
+                return Err("LIN: unexpected first-chain lifecycle".into());
             }
 
-            println!(
-                "LIN_FIRST_SAMPLED_ORACLES={}",
-                sampled,
-            );
+            println!("LIN_FIRST_SAMPLED_ORACLES={}", sampled,);
 
-            println!(
-                "LIN_FIRST_UNGROUPED_SAMPLED_IDS={:?}",
-                ungrouped,
-            );
+            println!("LIN_FIRST_UNGROUPED_SAMPLED_IDS={:?}", ungrouped,);
 
-            println!(
-                "LIN_FIRST_PENDING_GROUPS={:?}",
-                pending_groups,
-            );
+            println!("LIN_FIRST_PENDING_GROUPS={:?}", pending_groups,);
 
             if terminal_session.require_all_tested().is_ok() {
-                return Err(
-                    "LIN: premature global settlement".into()
-                );
+                return Err("LIN: premature global settlement".into());
             }
 
             println!("LIN_PREMATURE_SETTLEMENT_REJECTED=PASS");
             println!("LIN_W_ADMISSION=PASS");
             println!("LIN_FIRST_LIVE_HANDOFF=PASS");
 
-            let lin_shared =
-                crate::shared_chain::verify_shared_context(
-                    &proof,
-                    &w,
-                    &sp,
-                    &ss,
-                )?;
+            let lin_shared = crate::shared_chain::verify_shared_context(&proof, &w, &sp, &ss)?;
 
             if lin_first.shape.to_bytes() != lin_shared.shape.to_bytes() {
                 return Err("LIN: first/shared shape mismatch".into());
@@ -4094,17 +4287,10 @@ fn run_audit_core(
             verify_lin_public_binding(&fp, &fs_, &sp, &ss)?;
             lin_shared.statement.require_all_tested()?;
 
-            let omega =
-                lin_shared.statement
-                    .checked_oracle(lin_shared.omega)?;
+            let omega = lin_shared.statement.checked_oracle(lin_shared.omega)?;
 
-            if !omega.sampled
-                || lin_shared.psi.len()
-                    != lin_first.shape.k_col() as usize
-            {
-                return Err(
-                    "LIN: shared context geometry".into()
-                );
+            if !omega.sampled || lin_shared.psi.len() != lin_first.shape.k_col() as usize {
+                return Err("LIN: shared context geometry".into());
             }
 
             println!(
@@ -4114,38 +4300,33 @@ fn run_audit_core(
                 lin_shared.notes.len(),
             );
 
-            println!(
-                "LIN_FIRST_SHARED_PUBLIC_MATCH=PASS"
-            );
+            println!("LIN_FIRST_SHARED_PUBLIC_MATCH=PASS");
 
-            println!(
-                "LIN_FIRST_SHARED_TABLE_MATCH=PASS"
-            );
+            println!("LIN_FIRST_SHARED_TABLE_MATCH=PASS");
 
-            println!(
-                "LIN_SHARED_CONTEXT_INTEGRATION=PASS"
-            );
+            println!("LIN_SHARED_CONTEXT_INTEGRATION=PASS");
 
-
-            let shared_chain = w.chains.iter()
-                .find(|c|c.label==0x46524d03)
+            let shared_chain = w
+                .chains
+                .iter()
+                .find(|c| c.label == 0x46524d03)
                 .ok_or("LIN: missing shared chain")?;
 
-            let second_chain = w.chains.iter()
-                .find(|c|c.label==0x46524d04)
+            let second_chain = w
+                .chains
+                .iter()
+                .find(|c| c.label == 0x46524d04)
                 .ok_or("LIN: missing second chain")?;
 
-            let lin_second =
-                crate::model_weight_pending
-                    ::admit_lin_second(
-                        &mut terminal_session,
-                        &mut terminal_book,
-                        &lin_first,
-                        &lin_shared,
-                        first,
-                        shared_chain,
-                        second_chain,
-                    )?;
+            let lin_second = crate::model_weight_pending::admit_lin_second(
+                &mut terminal_session,
+                &mut terminal_book,
+                &lin_first,
+                &lin_shared,
+                first,
+                shared_chain,
+                second_chain,
+            )?;
 
             if lin_second.omega != 47
                 || lin_second.group != 10
@@ -4153,18 +4334,13 @@ fn run_audit_core(
                 || lin_second.origin.local_tree != 22
                 || terminal_book.trees() != 23
             {
-                return Err(
-                    "LIN: unexpected second-chain geometry".into()
-                );
+                return Err("LIN: unexpected second-chain geometry".into());
             }
 
             for rec in &second_chain.rounds {
                 println!(
                     "LIN_SECOND_ROUND round={} name={} kind={:?} bytes={}",
-                    rec.round,
-                    rec.name,
-                    rec.kind,
-                    rec.message_bytes,
+                    rec.round, rec.name, rec.kind, rec.message_bytes,
                 );
             }
 
@@ -4188,8 +4364,8 @@ fn run_audit_core(
             // Verify the exact three origin bindings
             // of the first CS opening set.
             let expected = [
-                (1_u32,first.roots[1],first.run),
-                (21_u32,first.roots[21],first.run),
+                (1_u32, first.roots[1], first.run),
+                (21_u32, first.roots[21], first.run),
                 (
                     lin_second.origin.tree,
                     lin_second.origin.root,
@@ -4197,96 +4373,74 @@ fn run_audit_core(
                 ),
             ];
 
-            for (tree,root,run) in expected {
-                let count = second_chain.openings.iter()
-                    .filter(|o|
-                        o.after_round==7
-                        && o.tree==tree
-                        && o.root==root
-                        && o.run==run
-                    )
+            for (tree, root, run) in expected {
+                let count = second_chain
+                    .openings
+                    .iter()
+                    .filter(|o| {
+                        o.after_round == 7 && o.tree == tree && o.root == root && o.run == run
+                    })
                     .count();
 
-                if count!=1 {
-                    return Err(
-                        "LIN: first CS provenance mismatch".into()
-                    );
+                if count != 1 {
+                    return Err("LIN: first CS provenance mismatch".into());
                 }
             }
 
-            for (round,tree,root_index) in [
-                (14_u64,23_u32,0_usize),
-                (16_u64,24_u32,1_usize),
-            ] {
-                let root = second_chain.roots
+            for (round, tree, root_index) in [(14_u64, 23_u32, 0_usize), (16_u64, 24_u32, 1_usize)]
+            {
+                let root = second_chain
+                    .roots
                     .get(root_index)
                     .ok_or("LIN: missing second root")?;
 
-                let count = second_chain.openings.iter()
-                    .filter(|o|
-                        o.after_round==round
-                        && o.tree==tree
-                        && o.root==*root
-                        && o.run==second_chain.run
-                    )
+                let count = second_chain
+                    .openings
+                    .iter()
+                    .filter(|o| {
+                        o.after_round == round
+                            && o.tree == tree
+                            && o.root == *root
+                            && o.run == second_chain.run
+                    })
                     .count();
 
-                if count!=1 {
-                    return Err(
-                        "LIN: new commitment provenance".into()
-                    );
+                if count != 1 {
+                    return Err("LIN: new commitment provenance".into());
                 }
             }
 
-            if second_chain.openings.len()!=5 {
-                return Err(
-                    "LIN: unexpected opening inventory".into()
-                );
+            if second_chain.openings.len() != 5 {
+                return Err("LIN: unexpected opening inventory".into());
             }
 
             if terminal_session.require_all_tested().is_ok() {
-                return Err(
-                    "LIN: premature final acceptance".into()
-                );
+                return Err("LIN: premature final acceptance".into());
             }
 
             println!("LIN_SECOND_OPENING_PROVENANCE=5/5");
             println!("LIN_SECOND_NATIVE_HANDOFF=PASS");
 
-            crate::model_weight_pending
-                ::verify_lin_final_iopp(
-                    &proof,
-                    &mut terminal_session,
-                    &mut terminal_book,
-                    &lin_first,
-                    &lin_second,
-                    first,
-                    second_chain,
-                )?;
+            crate::model_weight_pending::verify_lin_final_iopp(
+                &proof,
+                &mut terminal_session,
+                &mut terminal_book,
+                &lin_first,
+                &lin_second,
+                first,
+                second_chain,
+            )?;
 
             terminal_session.require_all_tested()?;
 
-            println!(
-                "LIN_SECOND_IOPP_AUTHENTICATION=PASS"
-            );
+            println!("LIN_SECOND_IOPP_AUTHENTICATION=PASS");
 
-            println!(
-                "LIN_REQUEST_RELATIONS_DISCHARGED=PASS"
-            );
-
+            println!("LIN_REQUEST_RELATIONS_DISCHARGED=PASS");
 
             println!("LIN_SECOND_CHAIN_ALGEBRA=PASS");
 
-
-
             println!("MAIN_REQ_LIFECYCLE_AUDIT=PENDING");
             println!("MAIN_REQ_CPP_DIFFERENTIAL=PENDING");
-
-
-
-
-
-
 
             println!("H_CPP_DIFFERENTIAL=PENDING");
             println!("H_BAT_DISCHARGE=PENDING");
@@ -4457,7 +4611,6 @@ fn run_audit_core(
     Ok(())
 }
 
-
 /// Explicit in-memory inputs to the native request audit.
 ///
 /// The externally supplied first-query inputs and
@@ -4485,21 +4638,16 @@ pub struct RequestAuditCompleted {
 
 /// Executes all mandatory native request checks.
 /// Callers cannot disable algebraic verification.
-pub fn audit_request(
-    input: RequestAuditInputs<'_>,
-) -> Result<RequestAuditCompleted,String> {
-
+pub fn audit_request(input: RequestAuditInputs<'_>) -> Result<RequestAuditCompleted, String> {
     if input.reply.len() != 4 {
-        return Err(
-            "request audit: reply must contain exactly four bytes".into()
-        );
+        return Err("request audit: reply must contain exactly four bytes".into());
     }
 
     let compare = BTreeMap::from([
-        ("--request-start".to_string(),"yes".to_string()),
-        ("--lookup-tie".to_string(),"yes".to_string()),
-        ("--psc-inventory".to_string(),"yes".to_string()),
-        ("--reply".to_string(),"<in-memory>".to_string()),
+        ("--request-start".to_string(), "yes".to_string()),
+        ("--lookup-tie".to_string(), "yes".to_string()),
+        ("--psc-inventory".to_string(), "yes".to_string()),
+        ("--reply".to_string(), "<in-memory>".to_string()),
     ]);
 
     run_audit_core(
@@ -4519,9 +4667,7 @@ pub fn audit_request(
         compare,
     )?;
 
-    Ok(RequestAuditCompleted {
-        _private: (),
-    })
+    Ok(RequestAuditCompleted { _private: () })
 }
 
 /// Request audit inputs with internally derived
@@ -4549,27 +4695,24 @@ pub struct NativeLinkedRequestAuditInputs<'a> {
 pub fn audit_native_linked_request(
     input: NativeLinkedRequestAuditInputs<'_>,
 ) -> Result<RequestAuditCompleted, String> {
-
-    audit_request(
-        RequestAuditInputs {
-            proof: input.proof,
-            request: input.request,
-            reply: input.reply,
-            policy: input.policy,
-            layout: input.layout,
-            scales: input.scales,
-            first: input.first,
-            shared: FirstQueryBytes {
-                parameters: input.shared_parameters,
-                statement: &[],
-            },
-            second: FirstQueryBytes {
-                parameters: input.second_parameters,
-                statement: &[],
-            },
-            schedule: input.schedule,
-        }
-    )
+    audit_request(RequestAuditInputs {
+        proof: input.proof,
+        request: input.request,
+        reply: input.reply,
+        policy: input.policy,
+        layout: input.layout,
+        scales: input.scales,
+        first: input.first,
+        shared: FirstQueryBytes {
+            parameters: input.shared_parameters,
+            statement: &[],
+        },
+        second: FirstQueryBytes {
+            parameters: input.second_parameters,
+            statement: &[],
+        },
+        schedule: input.schedule,
+    })
 }
 
 /// An inference audit bound to a cryptographically authenticated
@@ -4580,29 +4723,21 @@ pub struct AuthenticatedRequestAuditInputs<'a> {
     pub request: NativeLinkedRequestAuditInputs<'a>,
 }
 
-fn check_authenticated_table(
-    statement: &[u8],
-    expected_table: &[u8],
-) -> Result<(), String> {
-    let items = crate::parse_items(statement)
-        .map_err(|e| e.to_string())?;
+fn check_authenticated_table(statement: &[u8], expected_table: &[u8]) -> Result<(), String> {
+    let items = crate::parse_items(statement).map_err(|e| e.to_string())?;
 
-    let mut tables = items.iter()
-        .filter(|item| item.name == "table");
+    let mut tables = items.iter().filter(|item| item.name == "table");
 
-    let table = tables.next()
+    let table = tables
+        .next()
         .ok_or("authenticated request: missing table")?;
 
     if tables.next().is_some() {
-        return Err(
-            "authenticated request: duplicate table".into()
-        );
+        return Err("authenticated request: duplicate table".into());
     }
 
     if table.value.as_slice() != expected_table {
-        return Err(
-            "authenticated request: table mismatch".into()
-        );
+        return Err("authenticated request: table mismatch".into());
     }
 
     Ok(())
@@ -4620,30 +4755,18 @@ pub fn audit_authenticated_request(
     let leaf = input.leaf;
 
     let configuration =
-        crate::native_model_identity::configuration(
-            req.policy,
-            req.layout,
-            req.scales,
-        )?;
+        crate::native_model_identity::configuration(req.policy, req.layout, req.scales)?;
 
     if configuration != leaf.configuration() {
-        return Err(
-            "authenticated request: configuration mismatch".into()
-        );
+        return Err("authenticated request: configuration mismatch".into());
     }
 
-    check_authenticated_table(
-        req.first.statement,
-        leaf.table_item(),
-    )?;
+    check_authenticated_table(req.first.statement, leaf.table_item())?;
 
-    let root = crate::table_root(leaf.table_item())
-        .map_err(|e| e.to_string())?;
+    let root = crate::table_root(leaf.table_item()).map_err(|e| e.to_string())?;
 
     if root != leaf.root() {
-        return Err(
-            "authenticated request: root mismatch".into()
-        );
+        return Err("authenticated request: root mismatch".into());
     }
 
     audit_native_linked_request(req)
@@ -4656,14 +4779,10 @@ mod authenticated_request_binding_tests {
     fn encode_item(name: &str, value: &[u8]) -> Vec<u8> {
         let mut bytes = Vec::new();
 
-        bytes.extend_from_slice(
-            &(name.len() as u64).to_le_bytes()
-        );
+        bytes.extend_from_slice(&(name.len() as u64).to_le_bytes());
         bytes.extend_from_slice(name.as_bytes());
 
-        bytes.extend_from_slice(
-            &(value.len() as u64).to_le_bytes()
-        );
+        bytes.extend_from_slice(&(value.len() as u64).to_le_bytes());
         bytes.extend_from_slice(value);
 
         bytes
@@ -4674,11 +4793,7 @@ mod authenticated_request_binding_tests {
         let table = [7u8; 80];
         let statement = encode_item("table", &table);
 
-        assert!(
-            check_authenticated_table(
-                &statement, &table
-            ).is_ok()
-        );
+        assert!(check_authenticated_table(&statement, &table).is_ok());
     }
 
     #[test]
@@ -4687,12 +4802,7 @@ mod authenticated_request_binding_tests {
         let mut changed = table;
         changed[8] ^= 1;
 
-        assert!(
-            check_authenticated_table(
-                &encode_item("table", &changed),
-                &table
-            ).is_err()
-        );
+        assert!(check_authenticated_table(&encode_item("table", &changed), &table).is_err());
     }
 
     #[test]
@@ -4701,12 +4811,7 @@ mod authenticated_request_binding_tests {
         let mut changed = table;
         changed[40] ^= 1;
 
-        assert!(
-            check_authenticated_table(
-                &encode_item("table", &changed),
-                &table
-            ).is_err()
-        );
+        assert!(check_authenticated_table(&encode_item("table", &changed), &table).is_err());
     }
 
     #[test]
@@ -4714,25 +4819,14 @@ mod authenticated_request_binding_tests {
         let table = [7u8; 80];
         let mut statement = encode_item("table", &table);
 
-        statement.extend(
-            encode_item("table", &table)
-        );
+        statement.extend(encode_item("table", &table));
 
-        assert!(
-            check_authenticated_table(
-                &statement, &table
-            ).is_err()
-        );
+        assert!(check_authenticated_table(&statement, &table).is_err());
     }
 
     #[test]
     fn missing_table_rejected() {
-        assert!(
-            check_authenticated_table(
-                &encode_item("other", &[7u8; 80]),
-                &[7u8; 80]
-            ).is_err()
-        );
+        assert!(check_authenticated_table(&encode_item("other", &[7u8; 80]), &[7u8; 80]).is_err());
     }
 
     #[test]
@@ -4741,11 +4835,7 @@ mod authenticated_request_binding_tests {
         let mut statement = encode_item("table", &table);
         statement.pop();
 
-        assert!(
-            check_authenticated_table(
-                &statement, &table
-            ).is_err()
-        );
+        assert!(check_authenticated_table(&statement, &table).is_err());
     }
 
     #[test]
@@ -4754,11 +4844,7 @@ mod authenticated_request_binding_tests {
         let mut statement = encode_item("table", &table);
         statement.push(0);
 
-        assert!(
-            check_authenticated_table(
-                &statement, &table
-            ).is_err()
-        );
+        assert!(check_authenticated_table(&statement, &table).is_err());
     }
 }
 
@@ -4786,59 +4872,43 @@ pub struct NativeFirstAuthenticatedInputs<'a> {
 pub fn audit_native_first_authenticated(
     input: NativeFirstAuthenticatedInputs<'_>,
 ) -> Result<RequestAuditCompleted, String> {
-
-    let token_bytes: [u8; 4] = input.reply
+    let token_bytes: [u8; 4] = input
+        .reply
         .try_into()
         .map_err(|_| "native request: invalid reply length")?;
 
     let token = u32::from_le_bytes(token_bytes);
 
     let config =
-        crate::native_model_identity::configuration(
-            input.policy,
-            input.layout,
-            input.scales,
-        )?;
+        crate::native_model_identity::configuration(input.policy, input.layout, input.scales)?;
 
     if config != input.leaf.configuration() {
-        return Err(
-            "native request: configuration mismatch".into()
-        );
+        return Err("native request: configuration mismatch".into());
     }
 
-    check_authenticated_table(
-        input.first_statement,
-        input.leaf.table_item(),
-    )?;
+    check_authenticated_table(input.first_statement, input.leaf.table_item())?;
 
     let native =
-        crate::native_first_parameters::generate(
-            input.policy,
-            input.layout,
-            input.scales,
-            token,
-        )?;
+        crate::native_first_parameters::generate(input.policy, input.layout, input.scales, token)?;
 
-    audit_authenticated_request(
-        AuthenticatedRequestAuditInputs {
-            leaf: input.leaf,
-            request: NativeLinkedRequestAuditInputs {
-                proof: input.proof,
-                request: input.request,
-                reply: input.reply,
-                policy: input.policy,
-                layout: input.layout,
-                scales: input.scales,
-                first: FirstQueryBytes {
-                    parameters: &native.bytes,
-                    statement: input.first_statement,
-                },
-                shared_parameters: input.shared_parameters,
-                second_parameters: input.second_parameters,
-                schedule: input.schedule,
+    audit_authenticated_request(AuthenticatedRequestAuditInputs {
+        leaf: input.leaf,
+        request: NativeLinkedRequestAuditInputs {
+            proof: input.proof,
+            request: input.request,
+            reply: input.reply,
+            policy: input.policy,
+            layout: input.layout,
+            scales: input.scales,
+            first: FirstQueryBytes {
+                parameters: &native.bytes,
+                statement: input.first_statement,
             },
-        }
-    )
+            shared_parameters: input.shared_parameters,
+            second_parameters: input.second_parameters,
+            schedule: input.schedule,
+        },
+    })
 }
 
 /// Authenticated inference with all transcript parameters
@@ -4861,58 +4931,47 @@ pub struct NativeAllParametersInputs<'a> {
 pub fn audit_native_all_parameters(
     input: NativeAllParametersInputs<'_>,
 ) -> Result<RequestAuditCompleted, String> {
-
     let token = u32::from_le_bytes(
-        input.reply.try_into()
-            .map_err(|_| "native request: invalid reply length")?
+        input
+            .reply
+            .try_into()
+            .map_err(|_| "native request: invalid reply length")?,
     );
 
     let configuration =
-        crate::native_model_identity::configuration(
-            input.policy,
-            input.layout,
-            input.scales,
-        )?;
+        crate::native_model_identity::configuration(input.policy, input.layout, input.scales)?;
 
     if configuration != input.leaf.configuration() {
-        return Err(
-            "native request: configuration mismatch".into()
-        );
+        return Err("native request: configuration mismatch".into());
     }
 
-    check_authenticated_table(
-        input.first_statement,
-        input.leaf.table_item(),
+    check_authenticated_table(input.first_statement, input.leaf.table_item())?;
+
+    let native = crate::native_first_parameters::generate_all(
+        input.policy,
+        input.layout,
+        input.scales,
+        token,
     )?;
 
-    let native =
-        crate::native_first_parameters::generate_all(
-            input.policy,
-            input.layout,
-            input.scales,
-            token,
-        )?;
-
-    audit_authenticated_request(
-        AuthenticatedRequestAuditInputs {
-            leaf: input.leaf,
-            request: NativeLinkedRequestAuditInputs {
-                proof: input.proof,
-                request: input.request,
-                reply: input.reply,
-                policy: input.policy,
-                layout: input.layout,
-                scales: input.scales,
-                first: FirstQueryBytes {
-                    parameters: &native.first,
-                    statement: input.first_statement,
-                },
-                shared_parameters: &native.shared,
-                second_parameters: &native.second,
-                schedule: input.schedule,
+    audit_authenticated_request(AuthenticatedRequestAuditInputs {
+        leaf: input.leaf,
+        request: NativeLinkedRequestAuditInputs {
+            proof: input.proof,
+            request: input.request,
+            reply: input.reply,
+            policy: input.policy,
+            layout: input.layout,
+            scales: input.scales,
+            first: FirstQueryBytes {
+                parameters: &native.first,
+                statement: input.first_statement,
             },
-        }
-    )
+            shared_parameters: &native.shared,
+            second_parameters: &native.second,
+            schedule: input.schedule,
+        },
+    })
 }
 
 /// Authenticated inference with native statements
@@ -4936,49 +4995,37 @@ pub struct NativeStatementAuditInputs<'a> {
 pub fn audit_native_statement(
     input: NativeStatementAuditInputs<'_>,
 ) -> Result<RequestAuditCompleted, String> {
-
     if input.reply.len() != 4 {
-        return Err(
-            "native request: invalid reply length".into()
-        );
+        return Err("native request: invalid reply length".into());
     }
 
     let configuration =
-        crate::native_model_identity::configuration(
-            input.policy,
-            input.layout,
-            input.scales,
-        )?;
+        crate::native_model_identity::configuration(input.policy, input.layout, input.scales)?;
 
     if configuration != input.leaf.configuration() {
-        return Err(
-            "native request: configuration mismatch".into()
-        );
+        return Err("native request: configuration mismatch".into());
     }
 
-    let statement =
-        crate::native_statement::derive_first(
-            input.leaf,
-            input.authorized_copy,
-            input.proof,
-            input.policy,
-            input.scales,
-            input.request,
-        )?;
+    let statement = crate::native_statement::derive_first(
+        input.leaf,
+        input.authorized_copy,
+        input.proof,
+        input.policy,
+        input.scales,
+        input.request,
+    )?;
 
-    audit_native_all_parameters(
-        NativeAllParametersInputs {
-            leaf: input.leaf,
-            proof: input.proof,
-            request: input.request,
-            reply: input.reply,
-            policy: input.policy,
-            layout: input.layout,
-            scales: input.scales,
-            first_statement: &statement,
-            schedule: input.schedule,
-        }
-    )
+    audit_native_all_parameters(NativeAllParametersInputs {
+        leaf: input.leaf,
+        proof: input.proof,
+        request: input.request,
+        reply: input.reply,
+        policy: input.policy,
+        layout: input.layout,
+        scales: input.scales,
+        first_statement: &statement,
+        schedule: input.schedule,
+    })
 }
 
 /// Authenticated inference without externally supplied
@@ -5000,66 +5047,54 @@ pub struct AutonomousInferenceInputs<'a> {
 pub fn audit_autonomous_inference(
     input: AutonomousInferenceInputs<'_>,
 ) -> Result<RequestAuditCompleted, String> {
-
     let token = u32::from_le_bytes(
-        input.reply.try_into()
-            .map_err(|_| "native request: invalid reply length")?
+        input
+            .reply
+            .try_into()
+            .map_err(|_| "native request: invalid reply length")?,
     );
 
     let configuration =
-        crate::native_model_identity::configuration(
-            input.policy,
-            input.layout,
-            input.scales,
-        )?;
+        crate::native_model_identity::configuration(input.policy, input.layout, input.scales)?;
 
     if configuration != input.leaf.configuration() {
-        return Err(
-            "native request: configuration mismatch".into()
-        );
+        return Err("native request: configuration mismatch".into());
     }
 
-    let statement =
-        crate::native_statement::derive_first(
-            input.leaf,
-            input.authorized_copy,
-            input.proof,
-            input.policy,
-            input.scales,
-            input.request,
-        )?;
+    let statement = crate::native_statement::derive_first(
+        input.leaf,
+        input.authorized_copy,
+        input.proof,
+        input.policy,
+        input.scales,
+        input.request,
+    )?;
 
-    let native =
-        crate::native_first_parameters::generate_all(
-            input.policy,
-            input.layout,
-            input.scales,
-            token,
-        )?;
+    let native = crate::native_first_parameters::generate_all(
+        input.policy,
+        input.layout,
+        input.scales,
+        token,
+    )?;
 
-    let schedule =
-        crate::native_request_schedule::derive_all(
-            &native
-        )?;
+    let schedule = crate::native_request_schedule::derive_all(&native)?;
 
-    audit_authenticated_request(
-        AuthenticatedRequestAuditInputs {
-            leaf: input.leaf,
-            request: NativeLinkedRequestAuditInputs {
-                proof: input.proof,
-                request: input.request,
-                reply: input.reply,
-                policy: input.policy,
-                layout: input.layout,
-                scales: input.scales,
-                first: FirstQueryBytes {
-                    parameters: &native.first,
-                    statement: &statement,
-                },
-                shared_parameters: &native.shared,
-                second_parameters: &native.second,
-                schedule,
+    audit_authenticated_request(AuthenticatedRequestAuditInputs {
+        leaf: input.leaf,
+        request: NativeLinkedRequestAuditInputs {
+            proof: input.proof,
+            request: input.request,
+            reply: input.reply,
+            policy: input.policy,
+            layout: input.layout,
+            scales: input.scales,
+            first: FirstQueryBytes {
+                parameters: &native.first,
+                statement: &statement,
             },
-        }
-    )
+            shared_parameters: &native.shared,
+            second_parameters: &native.second,
+            schedule,
+        },
+    })
 }

@@ -207,7 +207,6 @@ impl PscSession {
         Ok(ids)
     }
 
-
     /// Import already authenticated sample claims.
     /// No new mask capacity is admitted here.
     pub fn sampled_elsewhere(
@@ -216,11 +215,7 @@ impl PscSession {
         from: &crate::relation::Statement,
         theirs: u32,
     ) -> Result<(), &'static str> {
-        self.statement.sampled_elsewhere(
-            mine,
-            from,
-            theirs,
-        )
+        self.statement.sampled_elsewhere(mine, from, theirs)
     }
 
     pub fn statement(&self) -> &Statement {
@@ -367,12 +362,8 @@ impl PscSession {
         Ok(run)
     }
 
-
     /// One-time consumption of a FOLD or BASE rider.
-    pub fn spend_as_mask(
-        &mut self,
-        oracle: OracleId,
-    ) -> Result<(), &'static str> {
+    pub fn spend_as_mask(&mut self, oracle: OracleId) -> Result<(), &'static str> {
         self.statement.spend_as_mask(oracle)
     }
 

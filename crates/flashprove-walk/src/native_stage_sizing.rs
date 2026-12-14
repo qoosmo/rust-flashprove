@@ -12,42 +12,19 @@
 //! candidates; final bounds are interval
 //! certified. No production authorization.
 
-use flashprove_iop::{
-    code::Code,
-    shapes::IoppStage,
-};
+use flashprove_iop::{code::Code, shapes::IoppStage};
 
 use crate::native_shape_plan::StageGeometry;
 
 use crate::native_security_sizing::{
-    Settings,
-    Load,
-    Word,
-    largest_m,
-    johnson,
-    size_group,
-    positions,
-    sample_error,
-    powers_error,
-    field_error,
-    subsequent_load,
-    Analysis,
-    cs_positions,
-    base_positions,
+    base_positions, cs_positions, field_error, johnson, largest_m, positions, powers_error,
+    sample_error, size_group, subsequent_load, Analysis, Load, Settings, Word,
 };
 
-use crate::native_interval::{
-    Interval,
-    Decision,
-    error_goal,
-    query_decision,
-};
+use crate::native_interval::{error_goal, query_decision, Decision, Interval};
 
 use crate::native_proximity_certificate::{
-    analyse as interval_analyse,
-    group_errors,
-    group_decisions,
-    cs_extra,
+    analyse as interval_analyse, cs_extra, group_decisions, group_errors,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -58,23 +35,17 @@ pub struct StageChoice {
 }
 
 impl StageChoice {
-
-    pub fn from_geometry(
-        g: &StageGeometry,
-    ) -> Self {
-
+    pub fn from_geometry(g: &StageGeometry) -> Self {
         Self {
             stage: g.stage,
             main_log_n: g.main.log_n,
             mask_log_n: g.mask.log_n,
         }
-
     }
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct StageIteration {
-
     pub turn: usize,
 
     pub old_tail: u64,
@@ -82,12 +53,10 @@ pub struct StageIteration {
     pub next_tail: u64,
 
     pub fallback: bool,
-
 }
 
 #[derive(Debug, Clone)]
 pub struct SizedStage {
-
     pub geometry: StageGeometry,
 
     pub positions: u64,
@@ -97,356 +66,214 @@ pub struct SizedStage {
     pub m: u64,
 
     pub iterations: Vec<StageIteration>,
-
 }
 
 #[derive(Debug, Clone)]
 pub struct SizedTest {
-
     pub stages: Vec<SizedStage>,
 
     // Actual planned query counts.
     // These need not equal the reserved
     // randomness capacities in general.
-
     pub queries: Vec<u64>,
-
 }
 
-fn add(a:u64,b:u64)->Result<u64,String> {
-
+fn add(a: u64, b: u64) -> Result<u64, String> {
     a.checked_add(b)
-        .ok_or_else(
-            ||"stage addition overflow".into()
-        )
-
+        .ok_or_else(|| "stage addition overflow".into())
 }
 
-fn mul(a:u64,b:u64)->Result<u64,String> {
-
+fn mul(a: u64, b: u64) -> Result<u64, String> {
     a.checked_mul(b)
-        .ok_or_else(
-            ||"stage multiplication overflow".into()
-        )
-
+        .ok_or_else(|| "stage multiplication overflow".into())
 }
 
-fn pow2(k:u32)->Result<u64,String> {
-
-    1_u64.checked_shl(k)
-        .ok_or_else(
-            ||"stage shift overflow".into()
-        )
-
+fn pow2(k: u32) -> Result<u64, String> {
+    1_u64
+        .checked_shl(k)
+        .ok_or_else(|| "stage shift overflow".into())
 }
 
 pub fn derive_geometry(
-    previous:&StageGeometry,
-    choice:StageChoice,
-    samples:u64,
-)->Result<(StageGeometry,u64),String> {
+    previous: &StageGeometry,
+    choice: StageChoice,
+    samples: u64,
+) -> Result<(StageGeometry, u64), String> {
+    let k = choice.stage.k;
+    let h = choice.stage.h;
 
-    let k=choice.stage.k;
-    let h=choice.stage.h;
-
-    if previous.stage.k==0
-        ||samples==0
-        ||h>k
-        ||k>32
-        ||choice.main_log_n>32
-        ||choice.mask_log_n>choice.main_log_n
+    if previous.stage.k == 0
+        || samples == 0
+        || h > k
+        || k > 32
+        || choice.main_log_n > 32
+        || choice.mask_log_n > choice.main_log_n
     {
-
-        return Err(
-            "invalid subsequent stage choice".into()
-        );
-
+        return Err("invalid subsequent stage choice".into());
     }
 
-    let split=pow2(k)?;
+    let split = pow2(k)?;
 
-    if previous.main.ell%split!=0 {
-
-        return Err(
-            "folded main row cannot be split exactly".into()
-        );
-
+    if previous.main.ell % split != 0 {
+        return Err("folded main row cannot be split exactly".into());
     }
 
-    let main_ell=previous.main.ell/split;
+    let main_ell = previous.main.ell / split;
 
-    let carried=add(
-        add(
-            mul(2,previous.mask.ell)?,
-            previous.main.r,
-        )?,
-        mul(2,previous.mask.r)?,
+    let carried = add(
+        add(mul(2, previous.mask.ell)?, previous.main.r)?,
+        mul(2, previous.mask.r)?,
     )?;
 
-    let mask_rows=pow2(h)?;
+    let mask_rows = pow2(h)?;
 
-    let required=add(carried,samples)?;
+    let required = add(carried, samples)?;
 
-    let ceil_div=add(
-        required,
-        mask_rows-1,
-    )?/mask_rows;
+    let ceil_div = add(required, mask_rows - 1)? / mask_rows;
 
-    let own_fold=if k==0 {
+    let own_fold = if k == 0 {
         1
     } else {
-        2*u64::from(k)+1-u64::from(h)
+        2 * u64::from(k) + 1 - u64::from(h)
     };
 
-    let mask_ell=ceil_div.max(own_fold)
+    let mask_ell = ceil_div
+        .max(own_fold)
         .checked_next_power_of_two()
         .ok_or("mask message dimension overflow")?;
 
-    let r_ood=mul(mask_rows,mask_ell)?
+    let r_ood = mul(mask_rows, mask_ell)?
         .checked_sub(carried)
         .ok_or("insufficient mask coordinates")?;
 
-    if r_ood<samples {
-
-        return Err(
-            "insufficient sample pads".into()
-        );
-
+    if r_ood < samples {
+        return Err("insufficient sample pads".into());
     }
 
-    let g=StageGeometry {
+    let g = StageGeometry {
+        stage: choice.stage,
 
-        stage:choice.stage,
-
-        main:Code {
-            log_n:choice.main_log_n,
-            ell:main_ell,
-            r:0,
+        main: Code {
+            log_n: choice.main_log_n,
+            ell: main_ell,
+            r: 0,
         },
 
-        mask:Code {
-            log_n:choice.mask_log_n,
-            ell:mask_ell,
-            r:0,
+        mask: Code {
+            log_n: choice.mask_log_n,
+            ell: mask_ell,
+            r: 0,
         },
-
     };
 
-    if !g.main.ok()
-        ||!g.mask.ok()
-    {
-
-        return Err(
-            "derived message exceeds code domain".into()
-        );
-
+    if !g.main.ok() || !g.mask.ok() {
+        return Err("derived message exceeds code domain".into());
     }
 
-    Ok((g,r_ood))
-
+    Ok((g, r_ood))
 }
 
-fn goal(
-    s:&Settings,
-    work:u32,
-)->f64 {
-
-    2_f64.powi(
-        work as i32-s.target as i32
-    )/s.instances as f64
-
+fn goal(s: &Settings, work: u32) -> f64 {
+    2_f64.powi(work as i32 - s.target as i32) / s.instances as f64
 }
 
-fn margin(
-    s:&Settings,
-)->f64 {
-
-    2_f64.powi(
-        -(s.target as i32)-30
-    )
-
+fn margin(s: &Settings) -> f64 {
+    2_f64.powi(-(s.target as i32) - 30)
 }
 
-fn shape_fault(
-    g:&StageGeometry,
-)->Result<bool,String> {
+fn shape_fault(g: &StageGeometry) -> Result<bool, String> {
+    let a = Word::from_code(&g.main)?;
+    let z = Word::from_code(&g.mask)?;
 
-    let a=Word::from_code(&g.main)?;
-    let z=Word::from_code(&g.mask)?;
-
-    Ok(
-        g.stage.k>0
-        &&g.stage.h==0
-        &&u128::from(z.k)*u128::from(a.n)
-            >
-          u128::from(a.k)*u128::from(z.n)
-    )
-
+    Ok(g.stage.k > 0
+        && g.stage.h == 0
+        && u128::from(z.k) * u128::from(a.n) > u128::from(a.k) * u128::from(z.n))
 }
 
-fn main_only_positions(
-    s:&Settings,
-    g:&StageGeometry,
-    load:&Load,
-)->Result<u64,String> {
+fn main_only_positions(s: &Settings, g: &StageGeometry, load: &Load) -> Result<u64, String> {
+    let word = Word::from_code(&g.main)?;
 
-    let word=Word::from_code(&g.main)?;
-
-    let good=|m:u64| {
-
-        let Some(a)=johnson(word,m) else {
+    let good = |m: u64| {
+        let Some(a) = johnson(word, m) else {
             return false;
         };
 
-        let q=
-            (18446744069414584321_u64 as f64)
-                .powi(3);
+        let q = (18446744069414584321_u64 as f64).powi(3);
 
-        let degree=if g.stage.k==0 {
-            1.0
-        } else {
-            2.0
-        };
+        let degree = if g.stage.k == 0 { 1.0 } else { 2.0 };
 
-        let close=
-            (a.count+degree*a.list)/q;
+        let close = (a.count + degree * a.list) / q;
 
-        let sample=
-            load.messages as f64
-            *sample_error(
-                a.list,
-                load.cube_bits,
-                s.samples,
-            );
+        let sample = load.messages as f64 * sample_error(a.list, load.cube_bits, s.samples);
 
-        let field=a.list*(
-            powers_error(load.batched_rows)
-            +field_error(1)
-        );
+        let field = a.list * (powers_error(load.batched_rows) + field_error(1));
 
-        close<=goal(s,s.closeness_work)
-            &&sample<=goal(s,s.sample_work)
-            &&field<=goal(s,s.field_work)
-
+        close <= goal(s, s.closeness_work)
+            && sample <= goal(s, s.sample_work)
+            && field <= goal(s, s.field_work)
     };
 
-    let m=largest_m(good)
-        .ok_or("main-only stage sizing failed")?;
+    let m = largest_m(good).ok_or("main-only stage sizing failed")?;
 
-    let a=johnson(word,m)
-        .ok_or("invalid main-only proximity")?;
+    let a = johnson(word, m).ok_or("invalid main-only proximity")?;
 
-    positions(
-        a.agree,
-        goal(s,s.query_work),
-        margin(s),
-    ).ok_or_else(
-        ||"main-only positions failed".into()
-    )
-
+    positions(a.agree, goal(s, s.query_work), margin(s))
+        .ok_or_else(|| "main-only positions failed".into())
 }
 
 fn certify_group(
-    s:&Settings,
-    g:&StageGeometry,
-    load:&Load,
-    numerical:&Analysis,
-)->Result<(),String> {
+    s: &Settings,
+    g: &StageGeometry,
+    load: &Load,
+    numerical: &Analysis,
+) -> Result<(), String> {
+    let a = interval_analyse(g, numerical.m)?;
 
-    let a=interval_analyse(
-        g,numerical.m,
-    )?;
+    let e = group_errors(s, g, load, &a)?;
 
-    let e=group_errors(
-        s,g,load,&a,
-    )?;
+    let d = group_decisions(s, e)?;
 
-    let d=group_decisions(s,e)?;
-
-    if d.iter()
-        .any(|x|*x!=Decision::Proven)
-    {
-
-        return Err(format!(
-            "stage group bounds unresolved: {d:?}"
-        ));
-
+    if d.iter().any(|x| *x != Decision::Proven) {
+        return Err(format!("stage group bounds unresolved: {d:?}"));
     }
 
-    let next_m=numerical.m
+    let next_m = numerical
+        .m
         .checked_add(1)
         .ok_or("Johnson parameter overflow")?;
 
-    let b=interval_analyse(
-        g,next_m,
-    )?;
+    let b = interval_analyse(g, next_m)?;
 
-    let next=group_decisions(
-        s,
-        group_errors(
-            s,g,load,&b,
-        )?,
-    )?;
+    let next = group_decisions(s, group_errors(s, g, load, &b)?)?;
 
-    if !next.contains(
-        &Decision::Disproven
-    ) {
-
-        return Err(
-            "adjacent Johnson rejection unresolved".into()
-        );
-
+    if !next.contains(&Decision::Disproven) {
+        return Err("adjacent Johnson rejection unresolved".into());
     }
 
     Ok(())
-
 }
 
 fn certify_reserved_positions(
-    s:&Settings,
-    g:&StageGeometry,
-    load:&Load,
-    numerical:&Analysis,
-    t:u64,
-)->Result<(),String> {
+    s: &Settings,
+    g: &StageGeometry,
+    load: &Load,
+    numerical: &Analysis,
+    t: u64,
+) -> Result<(), String> {
+    certify_group(s, g, load, numerical)?;
 
-    certify_group(
-        s,g,load,numerical,
-    )?;
+    let a = interval_analyse(g, numerical.m)?;
 
-    let a=interval_analyse(
-        g,numerical.m,
-    )?;
+    let extra = Interval::pow2(-(s.target as i32) - 30)?;
 
-    let extra=Interval::pow2(
-        -(s.target as i32)-30
-    )?;
+    let target = error_goal(s.target, s.query_work, s.instances)?;
 
-    let target=error_goal(
-        s.target,
-        s.query_work,
-        s.instances,
-    )?;
-
-    if t==0 || t>1_000_000 {
-
-        return Err(
-            "invalid reserved position count".into()
-        );
-
+    if t == 0 || t > 1_000_000 {
+        return Err("invalid reserved position count".into());
     }
 
-    if query_decision(
-        a.main.agree,
-        t,
-        extra,
-        target,
-    )?!=Decision::Proven {
-
-        return Err(
-            "reserved position bound unresolved".into()
-        );
-
+    if query_decision(a.main.agree, t, extra, target)? != Decision::Proven {
+        return Err("reserved position bound unresolved".into());
     }
 
     // The reference keeps the maximum
@@ -455,368 +282,207 @@ fn certify_reserved_positions(
     // a reserved tail must always be minimal.
 
     Ok(())
-
 }
 
 pub fn solve_stage(
-    s:&Settings,
-    previous:&StageGeometry,
-    choice:StageChoice,
-)->Result<SizedStage,String> {
-
+    s: &Settings,
+    previous: &StageGeometry,
+    choice: StageChoice,
+) -> Result<SizedStage, String> {
     s.validate()?;
 
-    let (mut g,r_ood)=derive_geometry(
-        previous,
-        choice,
-        s.samples,
-    )?;
+    let (mut g, r_ood) = derive_geometry(previous, choice, s.samples)?;
 
-    let mut t=0_u64;
+    let mut t = 0_u64;
 
-    let mut iterations=Vec::new();
+    let mut iterations = Vec::new();
 
     for turn in 0..32 {
+        g.main.r = t;
+        g.mask.r = t;
 
-        g.main.r=t;
-        g.mask.r=t;
-
-        if !g.main.ok()
-            ||!g.mask.ok()
-        {
-
-            return Err(
-                "stage randomness exceeds domain".into()
-            );
-
+        if !g.main.ok() || !g.mask.ok() {
+            return Err("stage randomness exceeds domain".into());
         }
 
-        let load=subsequent_load(
-            previous,&g,
-        )?;
+        let load = subsequent_load(previous, &g)?;
 
-        let candidate=size_group(
-            s,&g,&load,
-        );
+        let candidate = size_group(s, &g, &load);
 
-        let (t2,fallback)=match &candidate {
+        let (t2, fallback) = match &candidate {
+            Ok(a) => {
+                let t2 = positions(a.main.agree, goal(s, s.query_work), margin(s))
+                    .ok_or("subsequent position sizing failed")?;
 
-            Ok(a)=>{
-
-                let t2=positions(
-                    a.main.agree,
-                    goal(s,s.query_work),
-                    margin(s),
-                ).ok_or(
-                    "subsequent position sizing failed"
-                )?;
-
-                (t2,false)
-
+                (t2, false)
             }
 
-            Err(e)=>{
-
+            Err(e) => {
                 if !shape_fault(&g)? {
-
-                    return Err(format!(
-                        "stage sizing failed: {e}"
-                    ));
-
+                    return Err(format!("stage sizing failed: {e}"));
                 }
 
-                (
-                    main_only_positions(
-                        s,&g,&load,
-                    )?,
-                    true,
-                )
-
+                (main_only_positions(s, &g, &load)?, true)
             }
-
         };
 
-        let next=t.max(t2);
+        let next = t.max(t2);
 
         iterations.push(StageIteration {
-
             turn,
-            old_tail:t,
-            next_tail:next,
+            old_tail: t,
+            next_tail: next,
             fallback,
-
         });
 
-        if next==t {
-
+        if next == t {
             if fallback {
-
-                return Err(
-                    "fixed point still requires fallback".into()
-                );
-
+                return Err("fixed point still requires fallback".into());
             }
 
-            let a=candidate?;
+            let a = candidate?;
 
-            certify_reserved_positions(
-                s,&g,&load,&a,t,
-            )?;
+            certify_reserved_positions(s, &g, &load, &a, t)?;
 
             return Ok(SizedStage {
-
-                geometry:g,
-                positions:t,
+                geometry: g,
+                positions: t,
                 r_ood,
-                m:a.m,
+                m: a.m,
                 iterations,
-
             });
-
         }
 
-        t=next;
-
+        t = next;
     }
 
-    Err(
-        "subsequent stage did not settle".into()
-    )
-
+    Err("subsequent stage did not settle".into())
 }
 
 /// Construct all subsequent stage geometries
 /// using only the initial solved geometry
 /// and the later structural choices.
 pub fn solve_test(
-    s:&Settings,
-    initial:StageGeometry,
-    initial_positions:u64,
-    initial_m:u64,
-    choices:&[StageChoice],
-)->Result<SizedTest,String> {
-
-    if choices.is_empty()
-        ||initial.stage.k==0
-        ||initial_positions==0
-    {
-
-        return Err(
-            "invalid initial IOPP stage".into()
-        );
-
+    s: &Settings,
+    initial: StageGeometry,
+    initial_positions: u64,
+    initial_m: u64,
+    choices: &[StageChoice],
+) -> Result<SizedTest, String> {
+    if choices.is_empty() || initial.stage.k == 0 || initial_positions == 0 {
+        return Err("invalid initial IOPP stage".into());
     }
 
-    let mut stages=vec![
-        SizedStage {
+    let mut stages = vec![SizedStage {
+        geometry: initial,
 
-            geometry:initial,
+        positions: initial_positions,
 
-            positions:initial_positions,
+        r_ood: 0,
 
-            r_ood:0,
+        m: initial_m,
 
-            m:initial_m,
+        iterations: Vec::new(),
+    }];
 
-            iterations:Vec::new(),
+    for (i, choice) in choices.iter().enumerate() {
+        let final_stage = i + 1 == choices.len();
 
-        }
-    ];
-
-    for (i,choice) in choices.iter()
-        .enumerate()
-    {
-
-        let final_stage=i+1==choices.len();
-
-        if final_stage!=(choice.stage.k==0) {
-
-            return Err(
-                "invalid terminal stage placement".into()
-            );
-
+        if final_stage != (choice.stage.k == 0) {
+            return Err("invalid terminal stage placement".into());
         }
 
-        let previous=&stages.last()
-            .ok_or("missing previous stage")?
-            .geometry;
+        let previous = &stages.last().ok_or("missing previous stage")?.geometry;
 
-        let next=solve_stage(
-            s,previous,*choice,
-        )?;
+        let next = solve_stage(s, previous, *choice)?;
 
         stages.push(next);
-
     }
 
     // Derive actual CS and BASE query counts
     // again from their full round errors.
 
-    let analyses=stages.iter()
+    let analyses = stages
+        .iter()
         .map(|stage| {
-
-            crate::native_security_sizing::analyse(
-                &stage.geometry,
-                stage.m,
-            ).ok_or(
-                "invalid solved analysis"
-            )
-
+            crate::native_security_sizing::analyse(&stage.geometry, stage.m)
+                .ok_or("invalid solved analysis")
         })
-        .collect::<Result<Vec<_>,_>>()?;
+        .collect::<Result<Vec<_>, _>>()?;
 
-    let intervals=stages.iter()
-        .map(|stage| {
+    let intervals = stages
+        .iter()
+        .map(|stage| interval_analyse(&stage.geometry, stage.m))
+        .collect::<Result<Vec<_>, _>>()?;
 
-            interval_analyse(
-                &stage.geometry,
-                stage.m,
-            )
+    let target = error_goal(s.target, s.query_work, s.instances)?;
 
-        })
-        .collect::<Result<Vec<_>,_>>()?;
-
-    let target=error_goal(
-        s.target,
-        s.query_work,
-        s.instances,
-    )?;
-
-    let mut queries=Vec::new();
+    let mut queries = Vec::new();
 
     for i in 0..stages.len() {
+        let last = i + 1 == stages.len();
 
-        let last=i+1==stages.len();
-
-        let t=if last {
-
-            base_positions(
-                s,&analyses[i],
-            )?
-
+        let t = if last {
+            base_positions(s, &analyses[i])?
         } else {
-
-            cs_positions(
-                s,
-                &analyses[i],
-                &analyses[i+1],
-                1,
-                3,
-            )?
-
+            cs_positions(s, &analyses[i], &analyses[i + 1], 1, 3)?
         };
 
-        if t==0
-            ||t>1_000_000
-            ||t>stages[i].positions
-            ||t>stages[i].geometry.main.r
-            ||t>stages[i].geometry.mask.r
+        if t == 0
+            || t > 1_000_000
+            || t > stages[i].positions
+            || t > stages[i].geometry.main.r
+            || t > stages[i].geometry.mask.r
         {
-
             return Err(format!(
                 "stage {i}: query count exceeds reserved randomness"
             ));
-
         }
 
-        let extra=|j:u64|
-            ->Result<Interval,String>
-        {
-
+        let extra = |j: u64| -> Result<Interval, String> {
             if last {
-
                 Interval::exact(0.0)
-
             } else {
-
-                cs_extra(
-                    s,
-                    intervals[i+1].list,
-                    j,1,3,
-                )
-
+                cs_extra(s, intervals[i + 1].list, j, 1, 3)
             }
-
         };
 
-        if query_decision(
-            intervals[i].main.agree,
-            t,
-            extra(t)?,
-            target,
-        )?!=Decision::Proven {
-
-            return Err(format!(
-                "stage {i}: actual query bound unresolved"
-            ));
-
+        if query_decision(intervals[i].main.agree, t, extra(t)?, target)? != Decision::Proven {
+            return Err(format!("stage {i}: actual query bound unresolved"));
         }
 
         for j in 1..t {
-
-            if query_decision(
-                intervals[i].main.agree,
-                j,
-                extra(j)?,
-                target,
-            )?!=Decision::Disproven {
-
-                return Err(format!(
-                    "stage {i}: smaller query {j} not excluded"
-                ));
-
+            if query_decision(intervals[i].main.agree, j, extra(j)?, target)? != Decision::Disproven
+            {
+                return Err(format!("stage {i}: smaller query {j} not excluded"));
             }
-
         }
 
         queries.push(t);
-
     }
 
-    Ok(SizedTest {
-        stages,
-        queries,
-    })
-
+    Ok(SizedTest { stages, queries })
 }
 
-pub fn compare_test(
-    derived:&SizedTest,
-    reference:&[StageGeometry],
-)->Result<(),String> {
-
-    if derived.stages.len()
-        !=reference.len()
-    {
-
-        return Err(
-            "stage inventory mismatch".into()
-        );
-
+pub fn compare_test(derived: &SizedTest, reference: &[StageGeometry]) -> Result<(), String> {
+    if derived.stages.len() != reference.len() {
+        return Err("stage inventory mismatch".into());
     }
 
-    for (i,(a,b)) in derived.stages.iter()
-        .zip(reference)
-        .enumerate()
-    {
-
-        if a.geometry.main!=b.main
-            ||a.geometry.mask!=b.mask
-            ||a.geometry.stage.k!=b.stage.k
-            ||a.geometry.stage.h!=b.stage.h
+    for (i, (a, b)) in derived.stages.iter().zip(reference).enumerate() {
+        if a.geometry.main != b.main
+            || a.geometry.mask != b.mask
+            || a.geometry.stage.k != b.stage.k
+            || a.geometry.stage.h != b.stage.h
         {
-
             return Err(format!(
                 "stage {i} mismatch: derived={:?} reference={b:?}",
                 a.geometry
             ));
-
         }
-
     }
 
     Ok(())
-
 }
 
 #[cfg(test)]
@@ -824,170 +490,106 @@ mod tests {
 
     use super::*;
 
-    fn previous()->StageGeometry {
-
+    fn previous() -> StageGeometry {
         StageGeometry {
-
-            stage:IoppStage {
-                code:7,
-                mask_code:10,
-                k:3,
-                h:0,
+            stage: IoppStage {
+                code: 7,
+                mask_code: 10,
+                k: 3,
+                h: 0,
             },
 
-            main:Code {
-                log_n:18,
-                ell:16384,
-                r:3831,
+            main: Code {
+                log_n: 18,
+                ell: 16384,
+                r: 3831,
             },
 
-            mask:Code {
-                log_n:13,
-                ell:256,
-                r:59,
+            mask: Code {
+                log_n: 13,
+                ell: 256,
+                r: 59,
             },
-
         }
-
     }
 
-    fn next_choice()->StageChoice {
-
+    fn next_choice() -> StageChoice {
         StageChoice {
-
-            stage:IoppStage {
-                code:10,
-                mask_code:11,
-                k:4,
-                h:3,
+            stage: IoppStage {
+                code: 10,
+                mask_code: 11,
+                k: 4,
+                h: 3,
             },
 
-            main_log_n:14,
-            mask_log_n:13,
-
+            main_log_n: 14,
+            mask_log_n: 13,
         }
-
     }
 
     #[test]
     fn main_dimension_derived() {
+        let (g, _) = derive_geometry(&previous(), next_choice(), 1).unwrap();
 
-        let (g,_)=derive_geometry(
-            &previous(),
-            next_choice(),
-            1,
-        ).unwrap();
-
-        assert_eq!(g.main.ell,1024);
-
+        assert_eq!(g.main.ell, 1024);
     }
 
     #[test]
     fn mask_dimension_derived() {
+        let (g, _) = derive_geometry(&previous(), next_choice(), 1).unwrap();
 
-        let (g,_)=derive_geometry(
-            &previous(),
-            next_choice(),
-            1,
-        ).unwrap();
-
-        assert_eq!(g.mask.ell,1024);
-
+        assert_eq!(g.mask.ell, 1024);
     }
 
     #[test]
     fn sample_pad_capacity_derived() {
+        let (_, pad) = derive_geometry(&previous(), next_choice(), 1).unwrap();
 
-        let (_,pad)=derive_geometry(
-            &previous(),
-            next_choice(),
-            1,
-        ).unwrap();
-
-        assert_eq!(
-            pad,
-            8192-512-3831-118,
-        );
-
+        assert_eq!(pad, 8192 - 512 - 3831 - 118,);
     }
 
     #[test]
     fn reference_tails_not_consumed() {
+        let (g, _) = derive_geometry(&previous(), next_choice(), 1).unwrap();
 
-        let (g,_)=derive_geometry(
-            &previous(),
-            next_choice(),
-            1,
-        ).unwrap();
+        assert_eq!(g.main.r, 0);
 
-        assert_eq!(g.main.r,0);
-
-        assert_eq!(g.mask.r,0);
-
+        assert_eq!(g.mask.r, 0);
     }
 
     #[test]
     fn excessive_mask_rows_rejected() {
+        let mut c = next_choice();
 
-        let mut c=next_choice();
+        c.stage.h = 5;
 
-        c.stage.h=5;
-
-        assert!(
-            derive_geometry(
-                &previous(),c,1,
-            ).is_err()
-        );
-
+        assert!(derive_geometry(&previous(), c, 1,).is_err());
     }
 
     #[test]
     fn invalid_code_length_rejected() {
+        let mut c = next_choice();
 
-        let mut c=next_choice();
+        c.main_log_n = 10;
 
-        c.main_log_n=10;
+        c.mask_log_n = 13;
 
-        c.mask_log_n=13;
-
-        assert!(
-            derive_geometry(
-                &previous(),c,1,
-            ).is_err()
-        );
-
+        assert!(derive_geometry(&previous(), c, 1,).is_err());
     }
 
     #[test]
     fn missing_samples_rejected() {
-
-        assert!(
-            derive_geometry(
-                &previous(),
-                next_choice(),
-                0,
-            ).is_err()
-        );
-
+        assert!(derive_geometry(&previous(), next_choice(), 0,).is_err());
     }
 
     #[test]
     fn inexact_main_split_rejected() {
+        let mut p = previous();
 
-        let mut p=previous();
+        p.main.ell = 16383;
 
-        p.main.ell=16383;
-
-        assert!(
-            derive_geometry(
-                &p,
-                next_choice(),
-                1,
-            ).is_err()
-        );
-
+        assert!(derive_geometry(&p, next_choice(), 1,).is_err());
     }
-
 }
 
 /// Construct an IOPP structural plan directly
@@ -1004,226 +606,129 @@ pub fn spec_from_sized_test(
     sized: &SizedTest,
     settings: &Settings,
     initial_rows: u64,
-) -> Result<
-    crate::native_iopp_plan::IoppPlanSpec,
-    String,
-> {
+) -> Result<crate::native_iopp_plan::IoppPlanSpec, String> {
+    use crate::native_iopp_plan::{BaseStage, FoldStage, IoppPlanSpec};
 
-    use crate::native_iopp_plan::{
-        BaseStage,
-        FoldStage,
-        IoppPlanSpec,
-    };
-
-    use crate::native_shape_plan::{
-        QueryBudget,
-        check_transition,
-    };
+    use crate::native_shape_plan::{check_transition, QueryBudget};
 
     settings.validate()?;
 
     let n = sized.stages.len();
 
-    if n < 2
-        || sized.queries.len() != n
-        || initial_rows == 0
-    {
-
-        return Err(
-            "invalid sized-test inventory".into()
-        );
-
+    if n < 2 || sized.queries.len() != n || initial_rows == 0 {
+        return Err("invalid sized-test inventory".into());
     }
 
-    for (i,stage) in
-        sized.stages.iter().enumerate()
-    {
-
+    for (i, stage) in sized.stages.iter().enumerate() {
         let g = &stage.geometry;
 
         let t = sized.queries[i];
 
-        if t == 0
-            || t > stage.positions
-        {
-
-            return Err(format!(
-                "stage {i}: invalid query reservation"
-            ));
-
+        if t == 0 || t > stage.positions {
+            return Err(format!("stage {i}: invalid query reservation"));
         }
 
-        if !g.main.ok()
-            || !g.mask.ok()
-            || g.stage.h > g.stage.k
-        {
-
-            return Err(format!(
-                "stage {i}: invalid code geometry"
-            ));
-
+        if !g.main.ok() || !g.mask.ok() || g.stage.h > g.stage.k {
+            return Err(format!("stage {i}: invalid code geometry"));
         }
 
-        let terminal = i+1 == n;
+        let terminal = i + 1 == n;
 
         if terminal != (g.stage.k == 0) {
-
-            return Err(
-                "invalid terminal stage placement".into()
-            );
-
+            return Err("invalid terminal stage placement".into());
         }
 
-        g.check_budget(
-            QueryBudget {
-                positions: t,
-                work: u64::from(
-                    settings.query_work
-                ),
-            }
-        )?;
+        g.check_budget(QueryBudget {
+            positions: t,
+            work: u64::from(settings.query_work),
+        })?;
 
         if i > 0 {
-
             if g.main.r != stage.positions
                 || g.mask.r != stage.positions
                 || stage.r_ood < settings.samples
             {
-
-                return Err(format!(
-                    "stage {i}: invalid sized randomness"
-                ));
-
+                return Err(format!("stage {i}: invalid sized randomness"));
             }
 
-            check_transition(
-                &sized.stages[i-1].geometry,
-                g,
-                settings.samples,
-            )?;
-
+            check_transition(&sized.stages[i - 1].geometry, g, settings.samples)?;
         }
-
     }
 
     let mut folds = Vec::new();
 
-    for i in 0..n-1 {
+    for i in 0..n - 1 {
+        let from = &sized.stages[i].geometry;
 
-        let from =
-            &sized.stages[i].geometry;
+        let next = &sized.stages[i + 1].geometry;
 
-        let next =
-            &sized.stages[i+1].geometry;
+        folds.push(FoldStage {
+            k: from.stage.k,
+            h: from.stage.h,
 
-        folds.push(
-            FoldStage {
+            fresh_mask_roots: 0,
 
-                k: from.stage.k,
-                h: from.stage.h,
+            next_cube_bits: next.cube_bits()?,
 
-                fresh_mask_roots: 0,
+            switch_roots: 1,
 
-                next_cube_bits:
-                    next.cube_bits()?,
+            switch_answers: settings.samples,
 
-                switch_roots: 1,
+            switched_symbols: 3,
 
-                switch_answers:
-                    settings.samples,
+            carried_rows: 1,
 
-                switched_symbols: 3,
+            positions: sized.queries[i],
 
-                carried_rows: 1,
+            log_n: from.main.log_n,
 
-                positions:
-                    sized.queries[i],
-
-                log_n:
-                    from.main.log_n,
-
-                work: u64::from(
-                    settings.query_work
-                ),
-
-            }
-        );
-
+            work: u64::from(settings.query_work),
+        });
     }
 
-    let last =
-        &sized.stages[n-1].geometry;
+    let last = &sized.stages[n - 1].geometry;
 
     last.base_elements()?;
 
     Ok(IoppPlanSpec {
-
         initial_rows,
 
-        samples:
-            settings.samples,
+        samples: settings.samples,
 
         folds,
 
         base: BaseStage {
-
             fresh_mask_roots: 0,
 
-            main_ell:
-                last.main.ell,
+            main_ell: last.main.ell,
 
-            mask_ell:
-                last.mask.ell,
+            mask_ell: last.mask.ell,
 
-            main_tail:
-                last.main.r,
+            main_tail: last.main.r,
 
-            mask_tail:
-                last.mask.r,
+            mask_tail: last.mask.r,
 
-            positions:
-                sized.queries[n-1],
+            positions: sized.queries[n - 1],
 
-            log_n:
-                last.main.log_n,
+            log_n: last.main.log_n,
 
-            work: u64::from(
-                settings.query_work
-            ),
-
+            work: u64::from(settings.query_work),
         },
-
     })
-
 }
 
 /// Serialize second-chain parameters using the
 /// independently sized own-request IOPP test.
 pub fn second_bytes_from_sized_test(
-    configuration: [u8;32],
+    configuration: [u8; 32],
     settings: &Settings,
     sized: &SizedTest,
-) -> Result<Vec<u8>,String> {
+) -> Result<Vec<u8>, String> {
+    let rows = crate::native_security_sizing::own_lin_batched_rows(settings.samples)?;
 
-    let rows =
-        crate::native_security_sizing
-            ::own_lin_batched_rows(
-                settings.samples
-            )?;
+    let spec = spec_from_sized_test(sized, settings, rows)?;
 
-    let spec =
-        spec_from_sized_test(
-            sized,
-            settings,
-            rows,
-        )?;
-
-    crate::native_iopp_plan
-        ::second_parameter_bytes(
-            configuration,
-            &spec,
-        )
-
+    crate::native_iopp_plan::second_parameter_bytes(configuration, &spec)
 }
 
 #[cfg(test)]
@@ -1231,76 +736,49 @@ mod sized_plan_tests {
 
     use super::*;
 
-    fn settings()->Settings {
-
+    fn settings() -> Settings {
         Settings {
-            target:128,
-            samples:1,
-            instances:1,
-            field_work:0,
-            sample_work:0,
-            closeness_work:0,
-            query_work:20,
+            target: 128,
+            samples: 1,
+            instances: 1,
+            field_work: 0,
+            sample_work: 0,
+            closeness_work: 0,
+            query_work: 20,
         }
-
     }
 
     #[test]
     fn empty_sized_test_rejected() {
-
-        let test=SizedTest {
-            stages:Vec::new(),
-            queries:Vec::new(),
+        let test = SizedTest {
+            stages: Vec::new(),
+            queries: Vec::new(),
         };
 
-        assert!(
-            second_bytes_from_sized_test(
-                [0;32],
-                &settings(),
-                &test,
-            ).is_err()
-        );
-
+        assert!(second_bytes_from_sized_test([0; 32], &settings(), &test,).is_err());
     }
 
     #[test]
     fn missing_initial_rows_rejected() {
-
-        let test=SizedTest {
-            stages:Vec::new(),
-            queries:vec![1,1],
+        let test = SizedTest {
+            stages: Vec::new(),
+            queries: vec![1, 1],
         };
 
-        assert!(
-            spec_from_sized_test(
-                &test,
-                &settings(),
-                0,
-            ).is_err()
-        );
-
+        assert!(spec_from_sized_test(&test, &settings(), 0,).is_err());
     }
 
     #[test]
     fn invalid_security_setting_rejected() {
+        let mut s = settings();
 
-        let mut s=settings();
+        s.samples = 0;
 
-        s.samples=0;
-
-        let test=SizedTest {
-            stages:Vec::new(),
-            queries:Vec::new(),
+        let test = SizedTest {
+            stages: Vec::new(),
+            queries: Vec::new(),
         };
 
-        assert!(
-            second_bytes_from_sized_test(
-                [0;32],
-                &s,
-                &test,
-            ).is_err()
-        );
-
+        assert!(second_bytes_from_sized_test([0; 32], &s, &test,).is_err());
     }
-
 }

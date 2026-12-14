@@ -299,10 +299,10 @@ pub fn reconstruct(policy: &[u8], scales: &[u8], group: usize) -> Result<PublicA
     // Deliberately restricted to the known H821
     // policy family until general policy validation
     // is independently implemented.
-    let full = match (get("lt")?,get("L")?,get("H")?) {
-        (6,8,4)=>false,
-        (10,48,40)=>true,
-        _=>return Err("A0: unsupported model geometry".into()),
+    let full = match (get("lt")?, get("L")?, get("H")?) {
+        (6, 8, 4) => false,
+        (10, 48, 40) => true,
+        _ => return Err("A0: unsupported model geometry".into()),
     };
     for (key, expected) in [
         ("lt", if full { 10 } else { 6 }),
@@ -391,19 +391,20 @@ pub fn reconstruct(policy: &[u8], scales: &[u8], group: usize) -> Result<PublicA
 
     let real: u64 = calls.iter().map(|c| c.total).sum();
 
-    if calls.len()!=4 || get("iotaA_0")? != 32+u64::from(forest.dt) {
+    if calls.len() != 4 || get("iotaA_0")? != 32 + u64::from(forest.dt) {
         return Err("A0: call or iota inventory mismatch".into());
     }
     forest.plane_columns(lmb)?;
-    if !full && (forest.nt != 4
-        || forest.dt != 20
-        || forest.rk != 2
-        || forest.key_variables() != 22
-        || forest.table_variables() != 18
-        || forest.plane_columns(lmb)? != 1024
-        || forest.empty_keys() != 0
-        || real != 492544
-        || forest.padding_count()? != 3701760)
+    if !full
+        && (forest.nt != 4
+            || forest.dt != 20
+            || forest.rk != 2
+            || forest.key_variables() != 22
+            || forest.table_variables() != 18
+            || forest.plane_columns(lmb)? != 1024
+            || forest.empty_keys() != 0
+            || real != 492544
+            || forest.padding_count()? != 3701760)
     {
         return Err("A0: reference forest mismatch".into());
     }
@@ -474,12 +475,18 @@ impl AttentionContext {
         use crate::native_first_metadata::{SegmentKind, SegmentTopology};
 
         let topology = SegmentTopology::from_policy(policy)?;
-        let segment = topology.segments.get(request_group)
+        let segment = topology
+            .segments
+            .get(request_group)
             .ok_or("attention: live segment outside policy topology")?;
         if segment.kind != SegmentKind::Attention || first_round < 1667 {
             return Err("attention: invalid live segment".into());
         }
-        Ok(Self { request_group, model_group: segment.group, first_round })
+        Ok(Self {
+            request_group,
+            model_group: segment.group,
+            first_round,
+        })
     }
 
     pub fn request_group(self) -> usize {
@@ -715,8 +722,13 @@ pub fn run_group(
         let f = &public.forest;
         println!(
             "{name}_FOREST_GEOMETRY {} {} {} {} {} {d} {} {}",
-            state.at + 1, public.calls.len(), f.dt, f.rk, f.nt,
-            state.next_slot, state.equations.len(),
+            state.at + 1,
+            public.calls.len(),
+            f.dt,
+            f.rk,
+            f.nt,
+            state.next_slot,
+            state.equations.len(),
         );
         let emit = |kind: &str, row, j, value: E| {
             let [a, b, c] = value.0.map(Fp::value);
@@ -988,8 +1000,7 @@ impl A0Lookup {
         let v = self.public.forest.key_variables() as usize;
         let d = self.public.forest.table_variables() as usize;
         let table_slots = 187 + v * (v + 4) + d * (d + 14);
-        if self.state.next_slot as usize != table_slots
-            || self.state.equations.len() != 31 + v + d
+        if self.state.next_slot as usize != table_slots || self.state.equations.len() != 31 + v + d
         {
             return Err("A0 LEAVES: invalid entry state".into());
         }
@@ -1010,7 +1021,7 @@ impl A0Lookup {
         let leaves =
             crate::lookup_leaves::run_generic(proof, chain, &mut self.state, &self.table, d)?;
 
-        if self.state.next_slot as usize != table_slots + 4*d + 20
+        if self.state.next_slot as usize != table_slots + 4 * d + 20
             || self.state.equations.len() != 32 + v + d
             || leaves.bit_slot + 1 != self.state.next_slot
         {
@@ -1104,7 +1115,7 @@ impl A0Lookup {
 
         let real_keys = real_key_count(f.key_variables(), f.padding_count()?)?;
 
-        if real_keys != self.public.calls.iter().map(|c|c.total).sum::<u64>() {
+        if real_keys != self.public.calls.iter().map(|c| c.total).sum::<u64>() {
             return Err("A0 PLANES: real key count".into());
         }
 
@@ -1205,7 +1216,14 @@ impl A0Lookup {
             }
         }
 
-        if total_pieces != self.public.calls.iter().map(|c|c.pieces.len()).sum::<usize>() {
+        if total_pieces
+            != self
+                .public
+                .calls
+                .iter()
+                .map(|c| c.pieces.len())
+                .sum::<usize>()
+        {
             return Err("A0 POINTS: reference piece inventory".into());
         }
 
@@ -1223,7 +1241,12 @@ impl A0Lookup {
         );
 
         println!("{}_PUBLIC_MLE_DIFFERENTIAL=4/4", context.name());
-        println!("{}_PIECE_WEIGHTS={}/{}", context.name(),total_pieces,total_pieces);
+        println!(
+            "{}_PIECE_WEIGHTS={}/{}",
+            context.name(),
+            total_pieces,
+            total_pieces
+        );
         println!("{}_PADDING_WEIGHT_DIFFERENTIAL=4/4", context.name());
         println!("{}_TABLE_LEAVES_NATIVE=PASS", context.name());
         println!("{}_MULTIPLICITY_BITS_NATIVE=PASS", context.name());

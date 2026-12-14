@@ -532,7 +532,10 @@ pub fn run(proof: &[u8], chain: &ChainWalk, mut scores: A0Scores) -> Result<A0Va
     // maximum-attainment / index-bit protocol.
     let expected_rounds = output.point.len() + vpm.point.len() + vpd.point.len() + 10;
     let expected_slots = initial_slots
-        + 5 + lt + 2 + 2
+        + 5
+        + lt
+        + 2
+        + 2
         + flashprove_iop::attention_sc::sc3_slots(lgk + lt, np)?
         + flashprove_iop::attention_sc::sc3_slots(lgk + 2 * lnt - 1 + lb, np)?
         + flashprove_iop::attention_sc::sc3_slots(lgk + lnt + lb, np)?;

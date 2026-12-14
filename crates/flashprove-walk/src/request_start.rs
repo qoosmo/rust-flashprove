@@ -269,7 +269,12 @@ pub fn inspect(proof: &[u8], chain: &ChainWalk, parameters: &[u8]) -> Result<Req
         return Err("REQ START: initial SEND inventory".into());
     }
 
-    println!("REQ_START_SEND_OK oracles={} trees={} sample_rows={}",ids.len(),book.trees(),answers.len());
+    println!(
+        "REQ_START_SEND_OK oracles={} trees={} sample_rows={}",
+        ids.len(),
+        book.trees(),
+        answers.len()
+    );
 
     println!("REQ_START_SCOPE=NATIVE_SAMPLE_EQUATION_RECONSTRUCTION_NOT_A_VERDICT");
 
@@ -325,7 +330,7 @@ fn batch_g0(
     proof: &[u8],
     chain: &ChainWalk,
     fresh_mask: flashprove_iop::relation::OracleId,
-    bat_round:usize,
+    bat_round: usize,
 ) -> Result<
     (
         flashprove_iop::fold::FoldShape,
@@ -605,33 +610,44 @@ impl RequestState {
         chain: &ChainWalk,
         equation: &ReqEquation,
     ) -> Result<G0Bat, String> {
-        self.admit_g0_impl(proof,chain,equation,None,3204)
+        self.admit_g0_impl(proof, chain, equation, None, 3204)
     }
 
     pub fn admit_g0_sized(
-        self, proof:&[u8], chain:&ChainWalk, equation:&ReqEquation,
-        policy:&[u8], expected_masks:usize,
-    )->Result<G0Bat,String>{
-        self.admit_g0_impl(proof,chain,equation,Some(policy),expected_masks)
+        self,
+        proof: &[u8],
+        chain: &ChainWalk,
+        equation: &ReqEquation,
+        policy: &[u8],
+        expected_masks: usize,
+    ) -> Result<G0Bat, String> {
+        self.admit_g0_impl(proof, chain, equation, Some(policy), expected_masks)
     }
 
     fn admit_g0_impl(
-        mut self, proof:&[u8], chain:&ChainWalk, equation:&ReqEquation,
-        policy:Option<&[u8]>, expected_masks:usize,
-    )->Result<G0Bat,String>{
-        crate::model_physical_req::validate_g0_handoff_sized(equation,expected_masks)?;
-        let context = policy.map(|p| crate::native_model_smallness::policy_number(p,"lt")).transpose()?.unwrap_or(6);
+        mut self,
+        proof: &[u8],
+        chain: &ChainWalk,
+        equation: &ReqEquation,
+        policy: Option<&[u8]>,
+        expected_masks: usize,
+    ) -> Result<G0Bat, String> {
+        crate::model_physical_req::validate_g0_handoff_sized(equation, expected_masks)?;
+        let context = policy
+            .map(|p| crate::native_model_smallness::policy_number(p, "lt"))
+            .transpose()?
+            .unwrap_or(6);
         // Explicit audit-profile boundaries; dynamic round planner integration remains separate.
-        let (u3_round,digit_round,bat_round) = match context {
-            6=>(989,992,1654),
-            10=>(1219,1222,1971),
-            _=>return Err("G0 ADMISSION: unsupported context".into()),
+        let (u3_round, digit_round, bat_round) = match context {
+            6 => (989, 992, 1654),
+            10 => (1219, 1222, 1971),
+            _ => return Err("G0 ADMISSION: unsupported context".into()),
         };
 
         let send_rounds: Vec<_> = chain
             .rounds
             .iter()
-            .take(bat_round-1)
+            .take(bat_round - 1)
             .filter(|r| r.name == "SEND seed")
             .map(|r| r.round)
             .collect();
@@ -658,21 +674,43 @@ impl RequestState {
         self.layout
             .validate(&self.request.request, self.statement.codes())?;
 
-        let expected:Vec<(String,u64,u64,u32)> = if let Some(policy)=policy {
-            let model=flashprove_iop::model_plan::ModelPlan::reference(policy,0)?;
-            let b=usize::try_from(model.table("b-bits-0")?.len).map_err(|_|"G0 ADMISSION: plane width")?;
-            let (plan,_)=crate::model_smallness::geometry(&model,policy,b)?;
-            let mut v=vec![("U3".into(),1,model.total,1),("ZZ".into(),plan.tau as u64,plan.zz_columns() as u64,2),("BZ".into(),32,2048,2)];
-            for (i,m) in plan.matrices.iter().enumerate() {
-                v.push((format!("M{i}"),m.rows.div_ceil(3) as u64,m.columns as u64,0));
+        let expected: Vec<(String, u64, u64, u32)> = if let Some(policy) = policy {
+            let model = flashprove_iop::model_plan::ModelPlan::reference(policy, 0)?;
+            let b = usize::try_from(model.table("b-bits-0")?.len)
+                .map_err(|_| "G0 ADMISSION: plane width")?;
+            let (plan, _) = crate::model_smallness::geometry(&model, policy, b)?;
+            let mut v = vec![
+                ("U3".into(), 1, model.total, 1),
+                ("ZZ".into(), plan.tau as u64, plan.zz_columns() as u64, 2),
+                ("BZ".into(), 32, 2048, 2),
+            ];
+            for (i, m) in plan.matrices.iter().enumerate() {
+                v.push((
+                    format!("M{i}"),
+                    m.rows.div_ceil(3) as u64,
+                    m.columns as u64,
+                    0,
+                ));
             }
             v
         } else {
-            vec![("U3",1,167328,1),("ZZ",128,131072,2),("BZ",32,2048,2),
-                ("M0",2731,247,0),("M1",2731,247,0),("M2",2731,247,0),
-                ("M3",1366,160,0),("M4",1366,14,0),("M5",2731,2048,0),
-                ("M6",2731,96,0),("M7",2731,20,0),("M8",2731,20,0)]
-                .into_iter().map(|(n,r,c,m)|(n.to_string(),r,c,m)).collect()
+            vec![
+                ("U3", 1, 167328, 1),
+                ("ZZ", 128, 131072, 2),
+                ("BZ", 32, 2048, 2),
+                ("M0", 2731, 247, 0),
+                ("M1", 2731, 247, 0),
+                ("M2", 2731, 247, 0),
+                ("M3", 1366, 160, 0),
+                ("M4", 1366, 14, 0),
+                ("M5", 2731, 2048, 0),
+                ("M6", 2731, 96, 0),
+                ("M7", 2731, 20, 0),
+                ("M8", 2731, 20, 0),
+            ]
+            .into_iter()
+            .map(|(n, r, c, m)| (n.to_string(), r, c, m))
+            .collect()
         };
 
         if self.layout.links[0].len() != expected.len() {
@@ -874,7 +912,7 @@ impl RequestState {
             fold_shape,
             row,
             fresh_mask,
-            next_round: bat_round+1,
+            next_round: bat_round + 1,
         })
     }
 }
@@ -1406,7 +1444,8 @@ impl G0Fold {
         let st = self.session.statement();
         let layout = &self.single.layout;
 
-        if layout.k == 0 || layout.k > 20
+        if layout.k == 0
+            || layout.k > 20
             || layout.h != 0
             || self.single.gamma.len() != layout.k as usize
             || self.single.kept_rows == 0
@@ -1579,7 +1618,11 @@ impl G0Fold {
 
         println!("G0_CS_UNKNOWN_ORACLE_REJECTED=PASS");
 
-        for (name, j) in [("MAIN", 0_usize), ("OLD_MASK", per_draw-2), ("FRESH_MASK", per_draw-1)] {
+        for (name, j) in [
+            ("MAIN", 0_usize),
+            ("OLD_MASK", per_draw - 2),
+            ("FRESH_MASK", per_draw - 1),
+        ] {
             let v = symbols[0][j];
 
             println!(
@@ -1655,7 +1698,7 @@ impl G0CsSymbols {
             return Err("G1 CS: invalid boundary".into());
         }
         let per_draw = 3 + single.kept_rows as usize;
-        if symbols.len()!=draws.len() || symbols.iter().any(|y| y.len()!=per_draw) {
+        if symbols.len() != draws.len() || symbols.iter().any(|y| y.len() != per_draw) {
             return Err("G1 CS: symbol inventory".into());
         }
 
@@ -2239,11 +2282,20 @@ impl G1Start {
                 return Err("A0 REQ: invalid reference entry state".into());
             }
         }
-        let rounds = chain.rounds.get(self.next_round - 1..).ok_or("A0 REQ: missing rounds")?;
-        let bat = rounds.iter().position(|r| r.name == "BAT").ok_or("A0 REQ: missing BAT")?;
+        let rounds = chain
+            .rounds
+            .get(self.next_round - 1..)
+            .ok_or("A0 REQ: missing rounds")?;
+        let bat = rounds
+            .iter()
+            .position(|r| r.name == "BAT")
+            .ok_or("A0 REQ: missing BAT")?;
         let bat_round = self.next_round + bat;
-        let send_rounds = rounds[..bat].iter().filter(|r| r.name == "SEND seed")
-            .map(|r| r.round as usize).collect::<Vec<_>>();
+        let send_rounds = rounds[..bat]
+            .iter()
+            .filter(|r| r.name == "SEND seed")
+            .map(|r| r.round as usize)
+            .collect::<Vec<_>>();
         let [u3_send, digit_send] = send_rounds.as_slice() else {
             return Err(format!("A0 REQ: unexpected SEND rounds {send_rounds:?}"));
         };
@@ -2446,7 +2498,9 @@ impl G1Start {
 
         let after = self.session.left(mask_oracle)?;
 
-        if before.checked_sub(after).map(|n| n as usize) != Some(equation.on_masks.len()) || (reference && after != 5115) {
+        if before.checked_sub(after).map(|n| n as usize) != Some(equation.on_masks.len())
+            || (reference && after != 5115)
+        {
             return Err("A0 REQ: mask accounting".into());
         }
 
@@ -3927,7 +3981,10 @@ impl Group2Start {
 
         let trace = std::env::var_os("FP_MIG01_REQ_ADMISSION_TRACE").is_some();
         if trace {
-            println!("{label}_ADMIT_SEND {moment} {seed_round} {tree_count} {}", answers.len());
+            println!(
+                "{label}_ADMIT_SEND {moment} {seed_round} {tree_count} {}",
+                answers.len()
+            );
         }
         for ((m, shape), id) in own.into_iter().zip(ids) {
             self.session.join(self.group, id, shape.life > 0)?;
@@ -3941,7 +3998,10 @@ impl Group2Start {
             let place = self.book.place(id).ok_or("G1 SEND: missing placement")?;
 
             if trace {
-                println!("{label}_ADMIT_ORACLE {moment} {m} {id} {} {}", place.tree, place.part);
+                println!(
+                    "{label}_ADMIT_ORACLE {moment} {m} {id} {} {}",
+                    place.tree, place.part
+                );
             }
             println!(
                 "{label}_SEND_BINDING moment={} message={} oracle={} tree={} part={}",
@@ -3976,7 +4036,8 @@ impl Group2Start {
         let link = self.group as usize;
         let label = format!("G{}", link / 2);
         let group = self.session.statement().checked_group(self.group)?;
-        if link < 2 || link % 2 != 0
+        if link < 2
+            || link % 2 != 0
             || self.next_round == 0
             || self.next_round >= bat_round
             || group.in_run
@@ -3987,20 +4048,34 @@ impl Group2Start {
             return Err("G1 REQ: invalid entry state".into());
         }
 
-        crate::model_physical_req::validate_body_handoff(equation, &self.layout, link, used, outgoing)?;
+        crate::model_physical_req::validate_body_handoff(
+            equation,
+            &self.layout,
+            link,
+            used,
+            outgoing,
+        )?;
 
         if !message(proof, chain, bat_round, "BAT", RoundKind::Algebraic)?.is_empty() {
             return Err("G1 REQ: invalid BAT boundary".into());
         }
 
-        let interval = chain.rounds.get(self.next_round - 1..bat_round - 1)
+        let interval = chain
+            .rounds
+            .get(self.next_round - 1..bat_round - 1)
             .ok_or("G1 REQ: SEND interval outside chain")?;
-        let send_rounds: Vec<_> = interval.iter()
+        let send_rounds: Vec<_> = interval
+            .iter()
             .filter(|round| round.name == "SEND seed")
             .map(|round| round.round as usize)
             .collect();
-        let moments: std::collections::BTreeSet<_> = self.request.request.links[self.group as usize]
-            .messages.iter().map(|m| m.moment).filter(|&moment| moment != 0).collect();
+        let moments: std::collections::BTreeSet<_> = self.request.request.links
+            [self.group as usize]
+            .messages
+            .iter()
+            .map(|m| m.moment)
+            .filter(|&moment| moment != 0)
+            .collect();
         if send_rounds.len() != moments.len()
             || interval.iter().filter(|r| r.name == "SEND answer").count() != moments.len()
             || send_rounds.iter().any(|&seed| seed + 1 >= bat_round)
@@ -4016,11 +4091,19 @@ impl Group2Start {
         self.layout
             .validate(&self.request.request, self.session.statement().codes())?;
 
-        let arrays: std::collections::BTreeSet<_> = equation.terms.iter()
-            .map(|term| (term.born, term.array.as_str())).collect();
+        let arrays: std::collections::BTreeSet<_> = equation
+            .terms
+            .iter()
+            .map(|term| (term.born, term.array.as_str()))
+            .collect();
         for (born, name) in arrays {
-            let array = self.layout.find(born, name).ok_or("G1 REQ: missing array")?;
-            let oracle = self.bindings.resolve(&self.request.request, link, born, array.message)?;
+            let array = self
+                .layout
+                .find(born, name)
+                .ok_or("G1 REQ: missing array")?;
+            let oracle = self
+                .bindings
+                .resolve(&self.request.request, link, born, array.message)?;
             let place = self.book.place(oracle).ok_or("G1 REQ: missing placement")?;
             let group = self.session.statement().checked_group(self.group)?;
             if !group.members.contains(&oracle) {
@@ -4112,7 +4195,15 @@ impl Group2Start {
 
         inherited.born = link;
 
-        if crate::model_physical_req::validate_body_handoff(&bad, &self.layout, link, used, outgoing).is_ok() {
+        if crate::model_physical_req::validate_body_handoff(
+            &bad,
+            &self.layout,
+            link,
+            used,
+            outgoing,
+        )
+        .is_ok()
+        {
             return Err("G1 REQ: wrong stream origin accepted".into());
         }
 
@@ -4174,13 +4265,19 @@ impl Group2Start {
             after,
         );
 
-        if !row.runs.is_empty() || row.units.len() != equation.on_masks.len()
-            || row.units.iter().zip(&equation.on_masks).enumerate().any(|(i, (unit, &value))| {
-                unit.oracle != mask_oracle
-                    || unit.part != flashprove_iop::relation::Part::Mask
-                    || unit.index != i as u64
-                    || unit.coeff != value
-            })
+        if !row.runs.is_empty()
+            || row.units.len() != equation.on_masks.len()
+            || row
+                .units
+                .iter()
+                .zip(&equation.on_masks)
+                .enumerate()
+                .any(|(i, (unit, &value))| {
+                    unit.oracle != mask_oracle
+                        || unit.part != flashprove_iop::relation::Part::Mask
+                        || unit.index != i as u64
+                        || unit.coeff != value
+                })
         {
             return Err("G1 REQ: mask prefix mismatch".into());
         }
@@ -4195,7 +4292,11 @@ impl Group2Start {
             };
             emit("target", 0, row.target);
             for form in &row.forms {
-                println!("{label}_ADMIT_FORM {} {}", form.oracle, form.c.tensors.len());
+                println!(
+                    "{label}_ADMIT_FORM {} {}",
+                    form.oracle,
+                    form.c.tensors.len()
+                );
             }
             println!("{label}_ADMIT_RUN {mask_oracle} 0 1 {}", row.units.len());
             for unit in &row.units {
@@ -4269,7 +4370,10 @@ impl Group2Start {
         let link = self.group as usize;
         let label = format!("G{}", link / 2);
         let group = self.session.statement().checked_group(self.group)?;
-        if link < 2 || link % 2 != 0 || self.next_round == 0 || group.in_run
+        if link < 2
+            || link % 2 != 0
+            || self.next_round == 0
+            || group.in_run
             || !group.members.contains(&self.carrying)
             || group.members.contains(&self.fresh_mask)
         {
@@ -4277,15 +4381,30 @@ impl Group2Start {
         }
 
         let ordered = |r: &Row| (r.kind, r.target);
-        let mut expected: Vec<_> = group.rows.iter()
-            .filter(|r| r.kind != RowKind::Generator).map(ordered).collect();
+        let mut expected: Vec<_> = group
+            .rows
+            .iter()
+            .filter(|r| r.kind != RowKind::Generator)
+            .map(ordered)
+            .collect();
         let carried_and_req = expected.len();
         expected.extend(group.members.iter().flat_map(|&id| {
-            self.session.statement().oracle(id).sample_rows.iter().map(ordered)
+            self.session
+                .statement()
+                .oracle(id)
+                .sample_rows
+                .iter()
+                .map(ordered)
         }));
         let sample_count = expected.len() - carried_and_req;
         let non_generators = expected.len();
-        expected.extend(group.rows.iter().filter(|r| r.kind == RowKind::Generator).map(ordered));
+        expected.extend(
+            group
+                .rows
+                .iter()
+                .filter(|r| r.kind == RowKind::Generator)
+                .map(ordered),
+        );
         let generator_count = expected.len() - non_generators;
 
         let bat_round = self.next_round;
@@ -4308,8 +4427,11 @@ impl Group2Start {
 
         let members = &input.layout.members;
 
-        let kept_ids: Vec<_> = members.iter().zip(&input.layout.kept)
-            .filter_map(|(&id, &kept)| kept.then_some(id)).collect();
+        let kept_ids: Vec<_> = members
+            .iter()
+            .zip(&input.layout.kept)
+            .filter_map(|(&id, &kept)| kept.then_some(id))
+            .collect();
         if !input.rows.iter().map(ordered).eq(expected) {
             return Err("G1 BAT: row ordering".into());
         }
@@ -4352,13 +4474,17 @@ impl Group2Start {
         if trace {
             println!(
                 "{label}_BAT_TRACE_LAYOUT {bat_round} {} {} {} {} {}",
-                input.layout.k, input.layout.h, input.layout.log_ell,
-                input.layout.log_ell_zk, input.rows.len(),
+                input.layout.k,
+                input.layout.h,
+                input.layout.log_ell,
+                input.layout.log_ell_zk,
+                input.rows.len(),
             );
             for (i, &id) in members.iter().enumerate() {
                 println!(
                     "{label}_BAT_TRACE_MEMBER {id} {} {} {}",
-                    u8::from(input.layout.kept[i]), input.layout.main_first[i],
+                    u8::from(input.layout.kept[i]),
+                    input.layout.main_first[i],
                     input.layout.mask_first[i],
                 );
             }
@@ -4464,14 +4590,21 @@ impl Group2Start {
                 println!("{label}_BAT_TRACE_FORM {id} {vars}");
                 for j in 0..2 {
                     let point: Vec<_> = (0..vars)
-                        .map(|v| E::from_base(Fp::from_canonical((j + 1) * u64::from(v + 2) + 3).unwrap()))
+                        .map(|v| {
+                            E::from_base(
+                                Fp::from_canonical((j + 1) * u64::from(v + 2) + 3).unwrap(),
+                            )
+                        })
                         .collect();
                     emit("mle", id, j as usize, c.mle(&point, vars));
                 }
             };
             form(0, &row.c, fold_shape.layout.k + fold_shape.layout.log_ell);
             for kept in &row.kept {
-                let vars = self.session.statement().table_bits(kept.oracle, flashprove_iop::relation::Part::Main);
+                let vars = self
+                    .session
+                    .statement()
+                    .table_bits(kept.oracle, flashprove_iop::relation::Part::Main);
                 form(kept.oracle as usize, &kept.c, vars);
             }
         }
@@ -4507,7 +4640,11 @@ pub struct Group2Fold {
 }
 
 impl Group2Bat {
-    pub fn reduce_group2_fold(mut self, proof: &[u8], chain: &ChainWalk) -> Result<Group2Fold, String> {
+    pub fn reduce_group2_fold(
+        mut self,
+        proof: &[u8],
+        chain: &ChainWalk,
+    ) -> Result<Group2Fold, String> {
         use flashprove_iop::fold;
 
         let label = format!("G{}", self.group / 2);
@@ -4661,7 +4798,11 @@ impl Group2Bat {
 
         let kept_before = self.row.kept.clone();
 
-        let kept_rows: u64 = self.fold_shape.layout.members.iter()
+        let kept_rows: u64 = self
+            .fold_shape
+            .layout
+            .members
+            .iter()
             .zip(&self.fold_shape.layout.kept)
             .filter(|&(_, &kept)| kept)
             .map(|(&id, _)| st.oracle(id).shape.main_rows)
@@ -4872,7 +5013,10 @@ impl Group2Bat {
         if trace {
             println!(
                 "{label}_FOLD_TRACE_CARRY {next} {} {} {} {}",
-                single.fresh, single.masks, single.kept.len(), single.kept_rows,
+                single.fresh,
+                single.masks,
+                single.kept.len(),
+                single.kept_rows,
             );
             emit("final", 0, 0, single.target);
             for (row, values) in single.d.iter().enumerate() {
@@ -4887,9 +5031,13 @@ impl Group2Bat {
                     emit("coefficient", id, j as usize, c.at(j));
                 }
                 for j in 0..2 {
-                    let point: Vec<_> = (0..vars).map(|v| {
-                        E::from_base(Fp::from_canonical((j + 1) * u64::from(v + 2) + 3).unwrap())
-                    }).collect();
+                    let point: Vec<_> = (0..vars)
+                        .map(|v| {
+                            E::from_base(
+                                Fp::from_canonical((j + 1) * u64::from(v + 2) + 3).unwrap(),
+                            )
+                        })
+                        .collect();
                     emit("mle", id, j as usize, c.mle(&point, vars));
                 }
             };
@@ -4981,8 +5129,12 @@ impl Group2Fold {
             .filter_map(|(&id, &keep)| keep.then_some(id))
             .collect();
 
-        if !retained.iter().copied().eq(self.single.kept.iter().map(|f| f.oracle))
-            || layout.members.contains(&self.single.fresh) {
+        if !retained
+            .iter()
+            .copied()
+            .eq(self.single.kept.iter().map(|f| f.oracle))
+            || layout.members.contains(&self.single.fresh)
+        {
             return Err("G1 CS: incorrect retained or fresh identity".into());
         }
 
@@ -5185,7 +5337,9 @@ impl Group2Fold {
 
         println!(
             "G1_CS_SYMBOL_INVENTORY draws={} distinct={} per_draw={per_draw} total={}",
-            draws.len(), distinct.len(), per_draw * draws.len(),
+            draws.len(),
+            distinct.len(),
+            per_draw * draws.len(),
         );
 
         println!("G1_CS_SYMBOL_RECONSTRUCTION=PASS");
@@ -5256,7 +5410,11 @@ impl Group2CsSymbols {
 
         let plan = groups.get(target_link).ok_or("A1 CS: missing group plan")?;
 
-        let link = request.request.links.get(target_link).ok_or("A1 CS: missing link")?;
+        let link = request
+            .request
+            .links
+            .get(target_link)
+            .ok_or("A1 CS: missing link")?;
 
         if link.plain != 0 {
             return Err("A1 CS: unsupported plain prefix".into());
@@ -5264,7 +5422,10 @@ impl Group2CsSymbols {
 
         let carrying_shape = plan.carrying.ok_or("A1 CS: missing carrying shape")?;
 
-        if carrying_shape.main_rows != 2 || carrying_shape.mask_rows != 0 || plan.kept.len() != single.kept.len() {
+        if carrying_shape.main_rows != 2
+            || carrying_shape.mask_rows != 0
+            || plan.kept.len() != single.kept.len()
+        {
             return Err("A1 CS: unexpected target geometry".into());
         }
 
@@ -5287,8 +5448,10 @@ impl Group2CsSymbols {
         };
 
         let per_draw = 1 + single.kept_rows as usize + single.masks as usize;
-        if draws.is_empty() || symbols.len() != draws.len()
-            || symbols.iter().any(|y| y.len() != per_draw) {
+        if draws.is_empty()
+            || symbols.len() != draws.len()
+            || symbols.iter().any(|y| y.len() != per_draw)
+        {
             return Err("A1 CS: source symbol inventory".into());
         }
 
@@ -5314,7 +5477,12 @@ impl Group2CsSymbols {
         let mut planned_old = Vec::new();
 
         for k in &plan.kept {
-            let id = old_bindings.resolve(&request.request, target_link - 1, k.origin.link, k.origin.message)?;
+            let id = old_bindings.resolve(
+                &request.request,
+                target_link - 1,
+                k.origin.link,
+                k.origin.message,
+            )?;
 
             planned_old.push(id);
         }
@@ -5492,8 +5660,12 @@ impl Group2CsSymbols {
 
             bindings.bind(k.origin.link, k.origin.message, new)?;
 
-            let resolved =
-                bindings.resolve(&request.request, target_link, k.origin.link, k.origin.message)?;
+            let resolved = bindings.resolve(
+                &request.request,
+                target_link,
+                k.origin.link,
+                k.origin.message,
+            )?;
 
             if resolved != new || old == new {
                 return Err("A1 CS: invalid rebinding".into());
@@ -5550,7 +5722,10 @@ impl Group2CsSymbols {
 
         let members = &session.statement().checked_group(group)?.members;
 
-        if members.iter().any(|id| single.layout.members.contains(id) || *id == single.fresh) {
+        if members
+            .iter()
+            .any(|id| single.layout.members.contains(id) || *id == single.fresh)
+        {
             return Err("A1 CS: old oracle leaked into new group".into());
         }
 
@@ -5726,15 +5901,19 @@ impl Group2CsSymbols {
             }
             println!(
                 "{trace_group}_CS_TRACE_HANDOFF {} {group} {carrying} {fresh_mask} {}",
-                loc_round + 1, gr.rows.len(),
+                loc_round + 1,
+                gr.rows.len(),
             );
             for (i, &id) in ids.iter().enumerate() {
                 let place = book.place(id).ok_or("A1 SEND: missing placement")?;
                 let oracle = session.statement().checked_oracle(id)?;
                 println!(
                     "{trace_group}_CS_TRACE_ORACLE {i} {id} {} {} {} {} {}",
-                    place.tree, place.part, oracle.shape.main_rows,
-                    oracle.shape.mask_rows, oracle.sample_rows.len(),
+                    place.tree,
+                    place.part,
+                    oracle.shape.main_rows,
+                    oracle.shape.mask_rows,
+                    oracle.sample_rows.len(),
                 );
             }
         }
@@ -5880,7 +6059,10 @@ impl Group3Start {
 
             let place = self.book.place(id).ok_or("A1 SEND: missing placement")?;
             if trace {
-                println!("{label}_ADMIT_ORACLE {moment} {m} {id} {} {}", place.tree, place.part);
+                println!(
+                    "{label}_ADMIT_ORACLE {moment} {m} {id} {} {}",
+                    place.tree, place.part
+                );
             }
 
             println!(
@@ -5890,7 +6072,10 @@ impl Group3Start {
         }
 
         if trace {
-            println!("{label}_ADMIT_SEND {moment} {seed_round} {tree_count} {}", answers.len());
+            println!(
+                "{label}_ADMIT_SEND {moment} {seed_round} {tree_count} {}",
+                answers.len()
+            );
         }
 
         println!(
@@ -5923,11 +6108,20 @@ impl Group3Start {
             }
         }
 
-        let rounds = chain.rounds.get(self.next_round - 1..).ok_or("A1 REQ: missing rounds")?;
-        let bat = rounds.iter().position(|round| round.name == "BAT").ok_or("A1 REQ: missing BAT")?;
+        let rounds = chain
+            .rounds
+            .get(self.next_round - 1..)
+            .ok_or("A1 REQ: missing rounds")?;
+        let bat = rounds
+            .iter()
+            .position(|round| round.name == "BAT")
+            .ok_or("A1 REQ: missing BAT")?;
         let bat_round = self.next_round + bat;
-        let sends: Vec<_> = rounds[..bat].iter().filter(|round| round.name == "SEND seed")
-            .map(|round| round.round as usize).collect();
+        let sends: Vec<_> = rounds[..bat]
+            .iter()
+            .filter(|round| round.name == "SEND seed")
+            .map(|round| round.round as usize)
+            .collect();
         let [u3_send, digit_send] = sends.as_slice() else {
             return Err(format!("A1 REQ: unexpected SEND schedule {sends:?}"));
         };
@@ -6131,7 +6325,8 @@ impl Group3Start {
         let after = self.session.left(mask_oracle)?;
 
         if before.checked_sub(after).map(|used| used as usize) != Some(equation.on_masks.len())
-            || (reference && after != 5115) {
+            || (reference && after != 5115)
+        {
             return Err("A1 REQ: mask accounting".into());
         }
 
@@ -6158,7 +6353,11 @@ impl Group3Start {
             };
             emit("target", 0, row.target);
             for form in &row.forms {
-                println!("{label}_ADMIT_FORM {} {}", form.oracle, form.c.tensors.len());
+                println!(
+                    "{label}_ADMIT_FORM {} {}",
+                    form.oracle,
+                    form.c.tensors.len()
+                );
             }
             println!("{label}_ADMIT_RUN {mask_oracle} 0 1 {}", row.units.len());
             for unit in &row.units {
@@ -6250,7 +6449,10 @@ impl Group3Start {
         let link = self.group as usize;
         let label = format!("A{}", link / 2);
         let group = self.session.statement().checked_group(self.group)?;
-        if link < 3 || link % 2 == 0 || self.next_round == 0 || group.in_run
+        if link < 3
+            || link % 2 == 0
+            || self.next_round == 0
+            || group.in_run
             || !group.members.contains(&self.carrying)
             || group.members.contains(&self.fresh_mask)
         {
@@ -6258,15 +6460,30 @@ impl Group3Start {
         }
 
         let ordered = |r: &Row| (r.kind, r.target);
-        let mut expected: Vec<_> = group.rows.iter()
-            .filter(|r| r.kind != RowKind::Generator).map(ordered).collect();
+        let mut expected: Vec<_> = group
+            .rows
+            .iter()
+            .filter(|r| r.kind != RowKind::Generator)
+            .map(ordered)
+            .collect();
         let carried_and_req = expected.len();
         expected.extend(group.members.iter().flat_map(|&id| {
-            self.session.statement().oracle(id).sample_rows.iter().map(ordered)
+            self.session
+                .statement()
+                .oracle(id)
+                .sample_rows
+                .iter()
+                .map(ordered)
         }));
         let sample_count = expected.len() - carried_and_req;
         let non_generators = expected.len();
-        expected.extend(group.rows.iter().filter(|r| r.kind == RowKind::Generator).map(ordered));
+        expected.extend(
+            group
+                .rows
+                .iter()
+                .filter(|r| r.kind == RowKind::Generator)
+                .map(ordered),
+        );
         let generator_count = expected.len() - non_generators;
 
         let bat_round = self.next_round;
@@ -6329,13 +6546,17 @@ impl Group3Start {
         if trace {
             println!(
                 "{label}_BAT_TRACE_LAYOUT {bat_round} {} {} {} {} {}",
-                input.layout.k, input.layout.h, input.layout.log_ell,
-                input.layout.log_ell_zk, input.rows.len(),
+                input.layout.k,
+                input.layout.h,
+                input.layout.log_ell,
+                input.layout.log_ell_zk,
+                input.rows.len(),
             );
             for (i, &id) in members.iter().enumerate() {
                 println!(
                     "{label}_BAT_TRACE_MEMBER {id} {} {} {}",
-                    u8::from(input.layout.kept[i]), input.layout.main_first[i],
+                    u8::from(input.layout.kept[i]),
+                    input.layout.main_first[i],
                     input.layout.mask_first[i],
                 );
             }
@@ -6433,14 +6654,21 @@ impl Group3Start {
                 println!("{label}_BAT_TRACE_FORM {id} {vars}");
                 for j in 0..2 {
                     let point: Vec<_> = (0..vars)
-                        .map(|v| E::from_base(Fp::from_canonical((j + 1) * u64::from(v + 2) + 3).unwrap()))
+                        .map(|v| {
+                            E::from_base(
+                                Fp::from_canonical((j + 1) * u64::from(v + 2) + 3).unwrap(),
+                            )
+                        })
                         .collect();
                     emit("mle", id, j as usize, c.mle(&point, vars));
                 }
             };
             form(0, &row.c, fold_shape.layout.k + fold_shape.layout.log_ell);
             for kept in &row.kept {
-                let vars = self.session.statement().table_bits(kept.oracle, flashprove_iop::relation::Part::Main);
+                let vars = self
+                    .session
+                    .statement()
+                    .table_bits(kept.oracle, flashprove_iop::relation::Part::Main);
                 form(kept.oracle as usize, &kept.c, vars);
             }
         }
@@ -6635,7 +6863,11 @@ impl A1Bat {
 
         let kept_before = self.row.kept.clone();
 
-        let kept_rows: u64 = self.fold_shape.layout.members.iter()
+        let kept_rows: u64 = self
+            .fold_shape
+            .layout
+            .members
+            .iter()
             .zip(&self.fold_shape.layout.kept)
             .filter(|&(_, &kept)| kept)
             .map(|(&id, _)| st.oracle(id).shape.main_rows)
@@ -6846,7 +7078,10 @@ impl A1Bat {
         if trace {
             println!(
                 "{label}_FOLD_TRACE_CARRY {next} {} {} {} {}",
-                single.fresh, single.masks, single.kept.len(), single.kept_rows,
+                single.fresh,
+                single.masks,
+                single.kept.len(),
+                single.kept_rows,
             );
             emit("final", 0, 0, single.target);
             for (row, values) in single.d.iter().enumerate() {
@@ -6861,9 +7096,13 @@ impl A1Bat {
                     emit("coefficient", id, j as usize, c.at(j));
                 }
                 for j in 0..2 {
-                    let point: Vec<_> = (0..vars).map(|v| {
-                        E::from_base(Fp::from_canonical((j + 1) * u64::from(v + 2) + 3).unwrap())
-                    }).collect();
+                    let point: Vec<_> = (0..vars)
+                        .map(|v| {
+                            E::from_base(
+                                Fp::from_canonical((j + 1) * u64::from(v + 2) + 3).unwrap(),
+                            )
+                        })
+                        .collect();
                     emit("mle", id, j as usize, c.mle(&point, vars));
                 }
             };
@@ -6878,7 +7117,10 @@ impl A1Bat {
         println!("{label}_FOLD_COEFFICIENT_CHECKS=PASS");
         println!("{label}_FOLD_NATIVE=PASS");
         if reply {
-            println!("{label}_REPLY_BOUNDARY round={} bytes={}", next_record.round, next_record.message_bytes);
+            println!(
+                "{label}_REPLY_BOUNDARY round={} bytes={}",
+                next_record.round, next_record.message_bytes
+            );
             println!("{label}_REPLY=PENDING");
         }
         println!("{label}_CS_DISCHARGE=PENDING");
@@ -7006,7 +7248,8 @@ impl A1Fold {
             next_round: self.next_round,
         };
         let label = format!("A{}", source / 2);
-        carried.read_body_cs_symbols(proof, chain, &label)?
+        carried
+            .read_body_cs_symbols(proof, chain, &label)?
             .admit_body_group(proof, chain, source + 1, &label)
     }
 }
@@ -7110,14 +7353,55 @@ impl A1Reply {
         proof: &[u8],
         chain: &ChainWalk,
     ) -> Result<A1CsSymbols, String> {
-        let Self { folded, token, vocabulary } = self;
-        let A1Fold { session, book, request, layout, bindings, single, next_round } = folded;
-        let Group2CsSymbols { folded, draws, symbols, seed_round, loc_round } =
-            Group2Fold { session, book, request, layout, bindings, single, next_round }
-                .read_body_cs_symbols(proof, chain, "HEAD")?;
-        let Group2Fold { session, book, request, layout, bindings, single, next_round } = folded;
+        let Self {
+            folded,
+            token,
+            vocabulary,
+        } = self;
+        let A1Fold {
+            session,
+            book,
+            request,
+            layout,
+            bindings,
+            single,
+            next_round,
+        } = folded;
+        let Group2CsSymbols {
+            folded,
+            draws,
+            symbols,
+            seed_round,
+            loc_round,
+        } = Group2Fold {
+            session,
+            book,
+            request,
+            layout,
+            bindings,
+            single,
+            next_round,
+        }
+        .read_body_cs_symbols(proof, chain, "HEAD")?;
+        let Group2Fold {
+            session,
+            book,
+            request,
+            layout,
+            bindings,
+            single,
+            next_round,
+        } = folded;
         Ok(A1CsSymbols {
-            folded: A1Fold { session, book, request, layout, bindings, single, next_round },
+            folded: A1Fold {
+                session,
+                book,
+                request,
+                layout,
+                bindings,
+                single,
+                next_round,
+            },
             token,
             vocabulary,
             draws,
@@ -7462,7 +7746,11 @@ impl A1CsSymbols {
             ..
         } = folded;
 
-        let head_index = request.request.links.len().checked_sub(1)
+        let head_index = request
+            .request
+            .links
+            .len()
+            .checked_sub(1)
             .ok_or("HEAD CS: missing head link")?;
         let reference = head_index == 4;
         if reference && (seed_round != 6408 || loc_round != 6409) {
@@ -7471,7 +7759,9 @@ impl A1CsSymbols {
 
         let groups = request.groups().map_err(|e| e.to_string())?;
 
-        let plan = groups.get(head_index).ok_or("HEAD CS: missing group plan")?;
+        let plan = groups
+            .get(head_index)
+            .ok_or("HEAD CS: missing group plan")?;
 
         let link = request
             .request
@@ -7534,7 +7824,10 @@ impl A1CsSymbols {
 
         let old_kept = cs::switch_kept(&single);
 
-        if reference && (plan.kept.len() != 1 || plan.kept[0].origin.link != 2 || plan.kept[0].origin.message != 2)
+        if reference
+            && (plan.kept.len() != 1
+                || plan.kept[0].origin.link != 2
+                || plan.kept[0].origin.message != 2)
         {
             return Err("HEAD CS: retained origin mismatch".into());
         }
@@ -7543,7 +7836,12 @@ impl A1CsSymbols {
         let mut planned_old = Vec::new();
 
         for k in &plan.kept {
-            let id = old_bindings.resolve(&request.request, head_index - 1, k.origin.link, k.origin.message)?;
+            let id = old_bindings.resolve(
+                &request.request,
+                head_index - 1,
+                k.origin.link,
+                k.origin.message,
+            )?;
 
             planned_old.push(id);
         }
@@ -7725,8 +8023,12 @@ impl A1CsSymbols {
 
             bindings.bind(k.origin.link, k.origin.message, new)?;
 
-            let resolved =
-                bindings.resolve(&request.request, head_index, k.origin.link, k.origin.message)?;
+            let resolved = bindings.resolve(
+                &request.request,
+                head_index,
+                k.origin.link,
+                k.origin.message,
+            )?;
 
             if resolved != new || old == new {
                 return Err("HEAD CS: invalid rebinding".into());
@@ -7788,16 +8090,17 @@ impl A1CsSymbols {
         }
 
         // Negative test: missing kept transfer.
-        if !transfers.is_empty() && cs::switch_rows_kept(
-            session.statement(),
-            &single,
-            &target,
-            carrying,
-            &[],
-            &draws,
-            &symbols,
-        )
-        .is_ok()
+        if !transfers.is_empty()
+            && cs::switch_rows_kept(
+                session.statement(),
+                &single,
+                &target,
+                carrying,
+                &[],
+                &draws,
+                &symbols,
+            )
+            .is_ok()
         {
             return Err("HEAD CS: missing kept transfer accepted".into());
         }
@@ -7821,7 +8124,6 @@ impl A1CsSymbols {
             {
                 return Err("HEAD CS: old-oracle transfer accepted".into());
             }
-
         }
 
         println!("HEAD_CS_BAD_TRANSFERS_REJECTED=PASS");
@@ -7951,15 +8253,19 @@ impl A1CsSymbols {
             }
             println!(
                 "HEAD_CS_TRACE_HANDOFF {} {group} {carrying} {fresh_mask} {}",
-                loc_round + 1, gr.rows.len(),
+                loc_round + 1,
+                gr.rows.len(),
             );
             for (i, &id) in ids.iter().enumerate() {
                 let place = book.place(id).ok_or("HEAD SEND: missing placement")?;
                 let oracle = session.statement().checked_oracle(id)?;
                 println!(
                     "HEAD_CS_TRACE_ORACLE {i} {id} {} {} {} {} {}",
-                    place.tree, place.part, oracle.shape.main_rows,
-                    oracle.shape.mask_rows, oracle.sample_rows.len(),
+                    place.tree,
+                    place.part,
+                    oracle.shape.main_rows,
+                    oracle.shape.mask_rows,
+                    oracle.sample_rows.len(),
                 );
             }
         }
@@ -8213,7 +8519,10 @@ impl HeadStart {
 
         let trace = std::env::var_os("FP_MIG01_HEAD_REQ_TRACE").is_some();
         if trace {
-            println!("H_ADMIT_SEND {moment} {seed_round} {tree_count} {}", answers.len());
+            println!(
+                "H_ADMIT_SEND {moment} {seed_round} {tree_count} {}",
+                answers.len()
+            );
         }
 
         for ((m, shape), id) in own.into_iter().zip(ids) {
@@ -8228,7 +8537,10 @@ impl HeadStart {
             let place = self.book.place(id).ok_or("H SEND: missing placement")?;
 
             if trace {
-                println!("H_ADMIT_ORACLE {moment} {m} {id} {} {}", place.tree, place.part);
+                println!(
+                    "H_ADMIT_ORACLE {moment} {m} {id} {} {}",
+                    place.tree, place.part
+                );
             }
 
             println!(
@@ -8269,7 +8581,8 @@ impl HeadStart {
         let reference = link == 4;
         if link + 1 != self.request.request.links.len()
             || self.next_round >= bat_round
-            || (reference && (self.next_round != 6410 || self.carrying != 29 || self.fresh_mask != 32))
+            || (reference
+                && (self.next_round != 6410 || self.carrying != 29 || self.fresh_mask != 32))
         {
             return Err("H REQ: invalid entry state".into());
         }
@@ -8277,7 +8590,11 @@ impl HeadStart {
         let send_rounds: Vec<_> = chain
             .rounds
             .iter()
-            .filter(|r| r.round >= self.next_round as u64 && r.round < bat_round as u64 && r.name == "SEND seed")
+            .filter(|r| {
+                r.round >= self.next_round as u64
+                    && r.round < bat_round as u64
+                    && r.name == "SEND seed"
+            })
             .map(|r| r.round)
             .collect();
 
@@ -8312,12 +8629,19 @@ impl HeadStart {
         self.layout
             .validate(&self.request.request, self.session.statement().codes())?;
 
-        let arrays = equation.terms.iter().map(|term| (term.born, term.array.as_str()))
+        let arrays = equation
+            .terms
+            .iter()
+            .map(|term| (term.born, term.array.as_str()))
             .collect::<std::collections::BTreeSet<_>>();
         for (born, name) in arrays {
             let a = self.layout.find(born, name).ok_or("H REQ: missing array")?;
             let (nr, nc) = (a.matrix.size_i, a.matrix.size_c);
-            let moment = match name { "U3" => 1, "ZZ" | "BZ" => 2, _ => 0 };
+            let moment = match name {
+                "U3" => 1,
+                "ZZ" | "BZ" => 2,
+                _ => 0,
+            };
             let m = &self.request.request.links[born].messages[a.message];
 
             if m.moment != moment {
@@ -8465,7 +8789,8 @@ impl HeadStart {
         let after = self.session.left(mask_oracle)?;
 
         if before.checked_sub(after).map(|n| n as usize) != Some(equation.on_masks.len())
-            || (reference && after != 5312) {
+            || (reference && after != 5312)
+        {
             return Err("H REQ: mask accounting".into());
         }
 
@@ -8576,47 +8901,40 @@ pub struct HeadBat {
 }
 
 impl HeadStart {
-    pub fn batch_head(
-        mut self,
-        proof: &[u8],
-        chain: &ChainWalk,
-    ) -> Result<HeadBat, String> {
+    pub fn batch_head(mut self, proof: &[u8], chain: &ChainWalk) -> Result<HeadBat, String> {
         use flashprove_iop::relation::{Row, RowKind};
         use flashprove_iop::{bat, fold};
 
         let link = self.group as usize;
         let reference = link == 4;
         if link + 1 != self.request.request.links.len()
-            || (reference && (self.next_round != 7984
-            || self.carrying != 29
-            || self.fresh_mask != 32
-            || self.session.left(31)? != 5312
-            || self.session.statement()
-                .checked_group(self.group)?
-                .rows.len() != 875))
+            || (reference
+                && (self.next_round != 7984
+                    || self.carrying != 29
+                    || self.fresh_mask != 32
+                    || self.session.left(31)? != 5312
+                    || self
+                        .session
+                        .statement()
+                        .checked_group(self.group)?
+                        .rows
+                        .len()
+                        != 875))
         {
             return Err("H BAT: invalid entry state".into());
         }
 
         let bat_round = self.next_round;
 
-        let raw = message(
-            proof,
-            chain,
-            bat_round,
-            "BAT",
-            RoundKind::Algebraic,
-        )?;
+        let raw = message(proof, chain, bat_round, "BAT", RoundKind::Algebraic)?;
 
         if !raw.is_empty() {
             return Err("H BAT: unexpected message".into());
         }
 
-        let plans = self.request.groups()
-            .map_err(|e| e.to_string())?;
+        let plans = self.request.groups().map_err(|e| e.to_string())?;
 
-        let plan = plans.get(link)
-            .ok_or("H BAT: missing group plan")?;
+        let plan = plans.get(link).ok_or("H BAT: missing group plan")?;
 
         let input = self.session.begin_run(self.group)?;
 
@@ -8630,31 +8948,35 @@ impl HeadStart {
         let members = &input.layout.members;
 
         if reference && members != &[29, 30, 31, 33, 34] {
-            return Err(format!(
-                "H BAT: member inventory {members:?}"
-            ));
+            return Err(format!("H BAT: member inventory {members:?}"));
         }
 
-        let sample_count: usize = members.iter()
-            .map(|&id| {
-                self.session.statement()
-                    .oracle(id).sample_rows.len()
-            })
+        let sample_count: usize = members
+            .iter()
+            .map(|&id| self.session.statement().oracle(id).sample_rows.len())
             .sum();
 
-        let generators = input.rows.iter()
+        let generators = input
+            .rows
+            .iter()
             .filter(|r| r.kind == RowKind::Generator)
             .count();
 
-        let plain = input.rows.iter()
+        let plain = input
+            .rows
+            .iter()
             .filter(|r| r.kind == RowKind::Plain)
             .count();
 
         let non_generators = input.rows.len() - generators;
 
-        if non_generators != plain + sample_count || plain < 2
-            || (reference && (sample_count != 5 || generators != 872 || plain != 3
-                || input.rows.len() != 875 + sample_count))
+        if non_generators != plain + sample_count
+            || plain < 2
+            || (reference
+                && (sample_count != 5
+                    || generators != 872
+                    || plain != 3
+                    || input.rows.len() != 875 + sample_count))
         {
             return Err(format!(
                 "H BAT: row inventory total={} plain={} samples={} generators={}",
@@ -8668,11 +8990,12 @@ impl HeadStart {
         // CS carries one relation and one inherited
         // sample, both represented as Plain rows.
         // H REQ adds the third Plain row.
-        if input.rows[..plain].iter()
-                .any(|r| r.kind != RowKind::Plain)
-            || input.rows[plain..non_generators].iter()
+        if input.rows[..plain].iter().any(|r| r.kind != RowKind::Plain)
+            || input.rows[plain..non_generators]
+                .iter()
                 .any(|r| r.kind != RowKind::Sample)
-            || input.rows[non_generators..].iter()
+            || input.rows[non_generators..]
+                .iter()
                 .any(|r| r.kind != RowKind::Generator)
         {
             return Err("H BAT: row ordering".into());
@@ -8690,14 +9013,12 @@ impl HeadStart {
         for (i, &id) in members.iter().enumerate() {
             println!(
                 "H_GROUP_MEMBER oracle={} kept={} main_first={} mask_first={}",
-                id,
-                input.layout.kept[i],
-                input.layout.main_first[i],
-                input.layout.mask_first[i],
+                id, input.layout.kept[i], input.layout.main_first[i], input.layout.mask_first[i],
             );
         }
 
-        let theta = chain.draw(bat_round as u64)
+        let theta = chain
+            .draw(bat_round as u64)
             .ok_or("H BAT: missing challenge")?
             .extension()
             .map_err(|e| e.to_string())?;
@@ -8720,13 +9041,17 @@ impl HeadStart {
         if trace {
             println!(
                 "H_BAT_TRACE_LAYOUT {bat_round} {} {} {} {} {}",
-                input.layout.k, input.layout.h, input.layout.log_ell,
-                input.layout.log_ell_zk, input.rows.len(),
+                input.layout.k,
+                input.layout.h,
+                input.layout.log_ell,
+                input.layout.log_ell_zk,
+                input.rows.len(),
             );
             for (i, &id) in members.iter().enumerate() {
                 println!(
                     "H_BAT_TRACE_MEMBER {id} {} {} {}",
-                    u8::from(input.layout.kept[i]), input.layout.main_first[i],
+                    u8::from(input.layout.kept[i]),
+                    input.layout.main_first[i],
                     input.layout.mask_first[i],
                 );
             }
@@ -8739,9 +9064,7 @@ impl HeadStart {
         for (i, r) in input.rows.iter().enumerate() {
             println!(
                 "H_BAT_INPUT index={} kind={:?} target={:?}",
-                i,
-                r.kind,
-                r.target,
+                i, r.kind, r.target,
             );
 
             if trace {
@@ -8762,34 +9085,20 @@ impl HeadStart {
             layout: input.layout.clone(),
         };
 
-        let row = bat::combine(
-            self.session.statement(),
-            self.group,
-            input,
-            theta,
-        );
+        let row = bat::combine(self.session.statement(), self.group, input, theta);
 
         if row.target != target {
             return Err("H BAT: scalar recurrence".into());
         }
 
-        fold::fold_shape_check(
-            self.session.statement(),
-            &fold_shape,
-        )?;
+        fold::fold_shape_check(self.session.statement(), &fold_shape)?;
 
-        fold::fold_row_check(
-            self.session.statement(),
-            &fold_shape,
-            &row,
-        )?;
+        fold::fold_row_check(self.session.statement(), &fold_shape, &row)?;
 
-        let fresh = self.session.statement()
-            .checked_oracle(self.fresh_mask)?;
+        let fresh = self.session.statement().checked_oracle(self.fresh_mask)?;
 
         if fresh.shape.main_rows != 0
-            || fresh.shape.mask_rows !=
-                (1_u64 << fold_shape.layout.h)
+            || fresh.shape.mask_rows != (1_u64 << fold_shape.layout.h)
             || fresh.shape.mask_code != Some(fold_shape.mask_code)
             || fresh.shape.answers != 0
             || fold_shape.layout.members.contains(&self.fresh_mask)
@@ -8801,10 +9110,11 @@ impl HeadStart {
             return Err("H BAT: group reopened".into());
         }
 
-        if self.session.add_row(
-            self.group,
-            Row::new("late H equation", RowKind::Plain)
-        ).is_ok() {
+        if self
+            .session
+            .add_row(self.group, Row::new("late H equation", RowKind::Plain))
+            .is_ok()
+        {
             return Err("H BAT: late row accepted".into());
         }
 
@@ -8836,14 +9146,21 @@ impl HeadStart {
                 println!("H_BAT_TRACE_FORM {id} {vars}");
                 for j in 0..2 {
                     let point: Vec<_> = (0..vars)
-                        .map(|v| E::from_base(Fp::from_canonical((j + 1) * u64::from(v + 2) + 3).unwrap()))
+                        .map(|v| {
+                            E::from_base(
+                                Fp::from_canonical((j + 1) * u64::from(v + 2) + 3).unwrap(),
+                            )
+                        })
                         .collect();
                     emit("mle", id, j as usize, c.mle(&point, vars));
                 }
             };
             form(0, &row.c, fold_shape.layout.k + fold_shape.layout.log_ell);
             for kept in &row.kept {
-                let vars = self.session.statement().table_bits(kept.oracle, flashprove_iop::relation::Part::Main);
+                let vars = self
+                    .session
+                    .statement()
+                    .table_bits(kept.oracle, flashprove_iop::relation::Part::Main);
                 form(kept.oracle as usize, &kept.c, vars);
             }
         }
@@ -8880,11 +9197,7 @@ pub struct HeadFold {
 }
 
 impl HeadBat {
-    pub fn reduce_head_fold(
-        mut self,
-        proof: &[u8],
-        chain: &ChainWalk,
-    ) -> Result<HeadFold, String> {
+    pub fn reduce_head_fold(mut self, proof: &[u8], chain: &ChainWalk) -> Result<HeadFold, String> {
         use flashprove_iop::fold;
 
         let k = self.fold_shape.layout.k;
@@ -8892,45 +9205,33 @@ impl HeadBat {
         let first = self.next_round;
 
         let reference = self.group == 4;
-        let mask_columns = self.session.statement().codes().mask[self.fold_shape.mask_code as usize].ell;
-        if k == 0 || h != 0
+        let mask_columns =
+            self.session.statement().codes().mask[self.fold_shape.mask_code as usize].ell;
+        if k == 0
+            || h != 0
             || (reference && (k != 8 || first != 7985 || self.fresh_mask != 32))
             || !self.row.kept.is_empty()
             || self.row.d.len() as u64 != mask_columns
         {
-            return Err(
-                "H FOLD: invalid entry state".into()
-            );
+            return Err("H FOLD: invalid entry state".into());
         }
 
-        let raw = message(
-            proof,
-            chain,
-            first,
-            "FOLD epsilon",
-            RoundKind::Epsilon,
-        )?;
+        let raw = message(proof, chain, first, "FOLD epsilon", RoundKind::Epsilon)?;
 
         let sigma = extension(raw)?;
 
-        let eps = chain.draw(first as u64)
+        let eps = chain
+            .draw(first as u64)
             .ok_or("H FOLD: missing epsilon draw")?
             .extension()
             .map_err(|e| e.to_string())?;
 
-        let mut running =
-            fold::FoldVerifierRounds::new(
-                sigma,
-                eps,
-                self.row.target,
-            );
+        let mut running = fold::FoldVerifierRounds::new(sigma, eps, self.row.target);
 
         let mut direct = sigma + eps * self.row.target;
 
         if direct != running.claim() {
-            return Err(
-                "H FOLD: initial target mismatch".into()
-            );
+            return Err("H FOLD: initial target mismatch".into());
         }
 
         println!(
@@ -8957,24 +9258,17 @@ impl HeadBat {
         for j in 0..k as usize {
             let r = first + 1 + j;
 
-            let raw = message(
-                proof,
-                chain,
-                r,
-                "FOLD round",
-                RoundKind::Algebraic,
-            )?;
+            let raw = message(proof, chain, r, "FOLD round", RoundKind::Algebraic)?;
 
             if raw.len() != 48 {
-                return Err(
-                    "H FOLD: polynomial message length".into()
-                );
+                return Err("H FOLD: polynomial message length".into());
             }
 
             let c0 = extension(&raw[..24])?;
             let c2 = extension(&raw[24..])?;
 
-            let g = chain.draw(r as u64)
+            let g = chain
+                .draw(r as u64)
                 .ok_or("H FOLD: missing challenge")?
                 .extension()
                 .map_err(|e| e.to_string())?;
@@ -8983,9 +9277,7 @@ impl HeadBat {
             let c1 = before - two * c0 - c2;
 
             if c0 + (c0 + c1 + c2) != before {
-                return Err(
-                    "H FOLD: sumcheck identity".into()
-                );
+                return Err("H FOLD: sumcheck identity".into());
             }
 
             direct = c0 + c1 * g + c2 * g * g;
@@ -8993,9 +9285,7 @@ impl HeadBat {
             running.round(c0, c2, g);
 
             if running.claim() != direct {
-                return Err(
-                    "H FOLD: scalar recurrence".into()
-                );
+                return Err("H FOLD: scalar recurrence".into());
             }
 
             if trace {
@@ -9016,8 +9306,8 @@ impl HeadBat {
                 "H_FOLD_ROUND index={} round={} rows_before={} rows_after={} target={:?}",
                 j,
                 r,
-                1_u64 << (k as usize-j),
-                1_u64 << (k as usize-j-1),
+                1_u64 << (k as usize - j),
+                1_u64 << (k as usize - j - 1),
                 direct,
             );
         }
@@ -9025,12 +9315,11 @@ impl HeadBat {
         let next = first + k as usize + 1;
 
         if reference && next != 7994 {
-            return Err(
-                "H FOLD: incorrect SEND boundary".into()
-            );
+            return Err("H FOLD: incorrect SEND boundary".into());
         }
 
-        let next_record = chain.rounds
+        let next_record = chain
+            .rounds
             .get(next - 1)
             .ok_or("H FOLD: missing SEND boundary")?;
 
@@ -9038,26 +9327,18 @@ impl HeadBat {
             || next_record.name != "SEND seed"
             || next_record.message_bytes != 32
         {
-            return Err(
-                "H FOLD: invalid next SEND record".into()
-            );
+            return Err("H FOLD: invalid next SEND record".into());
         }
 
         spend_live_mask(&mut self.session, self.fresh_mask, "FOLD")?;
 
         let st = self.session.statement();
 
-        let mask_len = st.codes().mask[
-            self.fold_shape.mask_code as usize
-        ].ell;
+        let mask_len = st.codes().mask[self.fold_shape.mask_code as usize].ell;
 
-        let old_factor =
-            gamma.iter().fold(eps, |x,&g| x*g);
+        let old_factor = gamma.iter().fold(eps, |x, &g| x * g);
 
-        let expected_old: Vec<E> =
-            self.row.d.iter()
-                .map(|&x| x * old_factor)
-                .collect();
+        let expected_old: Vec<E> = self.row.d.iter().map(|&x| x * old_factor).collect();
 
         let single = fold::fold_output(
             st,
@@ -9077,52 +9358,36 @@ impl HeadBat {
             || !single.kept.is_empty()
             || single.kept_rows != 0
         {
-            return Err(
-                "H FOLD: invalid output metadata".into()
-            );
+            return Err("H FOLD: invalid output metadata".into());
         }
 
-        if !single.c.fits(
-            self.fold_shape.layout.log_ell
-        ) {
-            return Err(
-                "H FOLD: invalid main geometry".into()
-            );
+        if !single.c.fits(self.fold_shape.layout.log_ell) {
+            return Err("H FOLD: invalid main geometry".into());
         }
 
-        if single.d.iter().any(
-            |d| d.len() != mask_len as usize
-        ) {
-            return Err(
-                "H FOLD: invalid mask geometry".into()
-            );
+        if single.d.iter().any(|d| d.len() != mask_len as usize) {
+            return Err("H FOLD: invalid mask geometry".into());
         }
 
         if single.d[0] != expected_old {
-            return Err(
-                "H FOLD: old mask mismatch".into()
-            );
+            return Err("H FOLD: old mask mismatch".into());
         }
 
-        let mut fresh_expected =
-            vec![E::ZERO; mask_len as usize];
+        let mut fresh_expected = vec![E::ZERO; mask_len as usize];
 
-        fresh_expected[0] = gamma.iter()
-            .fold(E::ONE, |x,&g| x*g);
+        fresh_expected[0] = gamma.iter().fold(E::ONE, |x, &g| x * g);
 
         let mut col = 1_usize;
 
         for i in 0..gamma.len() {
-            let tail = gamma[i+1..].iter()
-                .fold(E::ONE, |x,&g| x*g);
+            let tail = gamma[i + 1..].iter().fold(E::ONE, |x, &g| x * g);
 
             if i != 0 {
-                fresh_expected[col] = gamma[i]*tail;
+                fresh_expected[col] = gamma[i] * tail;
                 col += 1;
             }
 
-            fresh_expected[col] =
-                gamma[i]*gamma[i]*tail;
+            fresh_expected[col] = gamma[i] * gamma[i] * tail;
 
             col += 1;
         }
@@ -9130,12 +9395,8 @@ impl HeadBat {
         fresh_expected[col] = E::ONE;
         col += 1;
 
-        if col as u64 != fold::fold_mask_columns(k,h)
-            || single.d[1] != fresh_expected
-        {
-            return Err(
-                "H FOLD: fresh mask mismatch".into()
-            );
+        if col as u64 != fold::fold_mask_columns(k, h) || single.d[1] != fresh_expected {
+            return Err("H FOLD: fresh mask mismatch".into());
         }
 
         println!(
@@ -9146,9 +9407,7 @@ impl HeadBat {
         );
 
         if self.session.require_all_tested().is_ok() {
-            return Err(
-                "H FOLD: premature acceptance".into()
-            );
+            return Err("H FOLD: premature acceptance".into());
         }
 
         println!(
@@ -9162,7 +9421,10 @@ impl HeadBat {
         if trace {
             println!(
                 "H_FOLD_TRACE_CARRY {next} {} {} {} {}",
-                single.fresh, single.masks, single.kept.len(), single.kept_rows,
+                single.fresh,
+                single.masks,
+                single.kept.len(),
+                single.kept_rows,
             );
             emit("final", 0, 0, single.target);
             for (row, values) in single.d.iter().enumerate() {
@@ -9177,9 +9439,13 @@ impl HeadBat {
                     emit("coefficient", id, j as usize, c.at(j));
                 }
                 for j in 0..2 {
-                    let point: Vec<_> = (0..vars).map(|v| {
-                        E::from_base(Fp::from_canonical((j + 1) * u64::from(v + 2) + 3).unwrap())
-                    }).collect();
+                    let point: Vec<_> = (0..vars)
+                        .map(|v| {
+                            E::from_base(
+                                Fp::from_canonical((j + 1) * u64::from(v + 2) + 3).unwrap(),
+                            )
+                        })
+                        .collect();
                     emit("mle", id, j as usize, c.mle(&point, vars));
                 }
             };
@@ -9232,38 +9498,23 @@ impl HeadFold {
         let loc_round = seed_round + 1;
 
         let reference = folded.request.request.links.len() == 5;
-        if reference && (seed_round != 7994 || loc_round != 7995)
-        {
-            return Err(
-                "H LOC: invalid boundary".into()
-            );
+        if reference && (seed_round != 7994 || loc_round != 7995) {
+            return Err("H LOC: invalid boundary".into());
         }
 
-        let seed = message(
-            proof,
-            chain,
-            seed_round,
-            "SEND seed",
-            RoundKind::Seed,
-        )?;
+        let seed = message(proof, chain, seed_round, "SEND seed", RoundKind::Seed)?;
 
         if seed.len() != 32 {
-            return Err(
-                "H LOC: commitment length".into()
-            );
+            return Err("H LOC: commitment length".into());
         }
 
-        let loc = chain.rounds
+        let loc = chain
+            .rounds
             .get(loc_round - 1)
             .ok_or("H LOC: missing round")?;
 
-        if loc.round != loc_round as u64
-            || loc.name != "LOC"
-            || loc.message_bytes != 24
-        {
-            return Err(
-                "H LOC: invalid transcript record".into()
-            );
+        if loc.round != loc_round as u64 || loc.name != "LOC" || loc.message_bytes != 24 {
+            return Err("H LOC: invalid transcript record".into());
         }
 
         let st = folded.session.statement();
@@ -9276,85 +9527,59 @@ impl HeadFold {
             || !folded.single.kept.is_empty()
             || folded.single.masks != 2
         {
-            return Err(
-                "H LOC: folded input geometry".into()
-            );
+            return Err("H LOC: folded input geometry".into());
         }
 
-        if (reference && layout.members != [29,30,31,33,34])
-            || layout.kept.iter().any(|&v| v)
-        {
-            return Err(
-                "H LOC: incorrect old members".into()
-            );
+        if (reference && layout.members != [29, 30, 31, 33, 34]) || layout.kept.iter().any(|&v| v) {
+            return Err("H LOC: incorrect old members".into());
         }
 
-        let mut trees =
-            std::collections::BTreeSet::new();
+        let mut trees = std::collections::BTreeSet::new();
 
-        for &id in layout.members.iter()
-            .chain(std::iter::once(
-                &folded.single.fresh
-            ))
+        for &id in layout
+            .members
+            .iter()
+            .chain(std::iter::once(&folded.single.fresh))
         {
-            let place = folded.book.place(id)
-                .ok_or("H LOC: missing placement")?;
+            let place = folded.book.place(id).ok_or("H LOC: missing placement")?;
 
             trees.insert(place.tree);
         }
 
-        if reference && trees.iter().copied()
-            .collect::<Vec<_>>() != [13,14,15]
-        {
-            return Err(
-                "H LOC: unexpected old trees".into()
-            );
+        if reference && trees.iter().copied().collect::<Vec<_>>() != [13, 14, 15] {
+            return Err("H LOC: unexpected old trees".into());
         }
 
-        let records: Vec<_> = chain.openings.iter()
-            .filter(|o| {
-                o.after_round == loc_round as u64
-            })
+        let records: Vec<_> = chain
+            .openings
+            .iter()
+            .filter(|o| o.after_round == loc_round as u64)
             .collect();
 
         if records.len() != trees.len() {
-            return Err(
-                "H LOC: opening inventory".into()
-            );
+            return Err("H LOC: opening inventory".into());
         }
 
-        let opened_trees:
-            std::collections::BTreeSet<_> =
-            records.iter()
-                .map(|o| o.tree)
-                .collect();
+        let opened_trees: std::collections::BTreeSet<_> = records.iter().map(|o| o.tree).collect();
 
         if opened_trees != trees {
-            return Err(
-                "H LOC: opening tree identities".into()
-            );
+            return Err("H LOC: opening tree identities".into());
         }
 
-        let draws = records.first()
+        let draws = records
+            .first()
             .ok_or("H LOC: missing openings")?
-            .draw_list.clone();
+            .draw_list
+            .clone();
 
         if draws.is_empty() {
-            return Err(
-                "H LOC: missing sampled positions".into()
-            );
+            return Err("H LOC: missing sampled positions".into());
         }
 
-        let code = st.codes().base[
-            folded.single.code as usize
-        ];
+        let code = st.codes().base[folded.single.code as usize];
 
-        if draws.iter().any(
-            |&x| x >= (1_u64 << code.log_n)
-        ) {
-            return Err(
-                "H LOC: position outside domain".into()
-            );
+        if draws.iter().any(|&x| x >= (1_u64 << code.log_n)) {
+            return Err("H LOC: position outside domain".into());
         }
 
         let mut distinct = draws.clone();
@@ -9362,13 +9587,8 @@ impl HeadFold {
         distinct.dedup();
 
         for rec in &records {
-            if rec.draw_list != draws
-                || rec.draws != draws.len()
-                || rec.list != distinct
-            {
-                return Err(
-                    "H LOC: inconsistent position lists".into()
-                );
+            if rec.draw_list != draws || rec.draws != draws.len() || rec.list != distinct {
+                return Err("H LOC: inconsistent position lists".into());
             }
 
             println!(
@@ -9380,92 +9600,49 @@ impl HeadFold {
             );
         }
 
-        let mut symbols =
-            Vec::with_capacity(draws.len());
+        let mut symbols = Vec::with_capacity(draws.len());
 
         let trace = std::env::var_os("FP_MIG01_HEAD_LOC_TRACE").is_some();
-        for (i,&x) in draws.iter().enumerate() {
+        for (i, &x) in draws.iter().enumerate() {
             if trace {
                 println!("H_LOC_TRACE_DRAW {i} {x}");
             }
-            let mut main =
-                vec![E::ZERO; 1 << layout.k];
+            let mut main = vec![E::ZERO; 1 << layout.k];
 
-            let mut mask =
-                vec![E::ZERO; 1 << layout.h];
+            let mut mask = vec![E::ZERO; 1 << layout.h];
 
-            let mut used_main =
-                vec![false; main.len()];
+            let mut used_main = vec![false; main.len()];
 
-            let mut used_mask =
-                vec![false; mask.len()];
+            let mut used_mask = vec![false; mask.len()];
 
-            for (w,&o) in layout.members
-                .iter().enumerate()
-            {
-                let (m,z) = cs_oracle_symbols(
-                    st,
-                    &folded.book,
-                    chain,
-                    loc_round as u64,
-                    o,
-                    x,
-                )?;
+            for (w, &o) in layout.members.iter().enumerate() {
+                let (m, z) = cs_oracle_symbols(st, &folded.book, chain, loc_round as u64, o, x)?;
 
-                cs_place_rows(
-                    &mut main,
-                    &mut used_main,
-                    layout.main_first[w],
-                    &m,
-                )?;
+                cs_place_rows(&mut main, &mut used_main, layout.main_first[w], &m)?;
 
-                cs_place_rows(
-                    &mut mask,
-                    &mut used_mask,
-                    layout.mask_first[w],
-                    &z,
-                )?;
+                cs_place_rows(&mut mask, &mut used_mask, layout.mask_first[w], &z)?;
             }
 
-            let (fresh_main,fresh_mask) =
-                cs_oracle_symbols(
-                    st,
-                    &folded.book,
-                    chain,
-                    loc_round as u64,
-                    folded.single.fresh,
-                    x,
-                )?;
+            let (fresh_main, fresh_mask) = cs_oracle_symbols(
+                st,
+                &folded.book,
+                chain,
+                loc_round as u64,
+                folded.single.fresh,
+                x,
+            )?;
 
-            if !fresh_main.is_empty()
-                || fresh_mask.len() != 1
-            {
-                return Err(
-                    "H LOC: fresh mask geometry".into()
-                );
+            if !fresh_main.is_empty() || fresh_mask.len() != 1 {
+                return Err("H LOC: fresh mask geometry".into());
             }
 
             let y = vec![
-                fold::fold_low(
-                    main,
-                    &folded.single.gamma,
-                    layout.k,
-                )[0],
-
-                fold::fold_low(
-                    mask,
-                    &folded.single.gamma,
-                    layout.h,
-                )[0],
-
-                fold::fold_low(
-                    fresh_mask,
-                    &folded.single.gamma,
-                    layout.h,
-                )[0],
+                fold::fold_low(main, &folded.single.gamma, layout.k)[0],
+                fold::fold_low(mask, &folded.single.gamma, layout.h)[0],
+                fold::fold_low(fresh_mask, &folded.single.gamma, layout.h)[0],
             ];
 
-            for (j,v) in y.iter().enumerate() {
+            for (j, v) in y.iter().enumerate() {
                 if trace {
                     let [a, b, c] = v.0.map(Fp::value);
                     println!("H_LOC_TRACE_VALUE symbol {i} {j} {a} {b} {c}");
@@ -9484,15 +9661,12 @@ impl HeadFold {
             symbols.push(y);
         }
 
-        let mut seen =
-            std::collections::BTreeMap::new();
+        let mut seen = std::collections::BTreeMap::new();
 
-        for (&x,y) in draws.iter().zip(&symbols) {
-            if let Some(old) = seen.insert(x,y) {
+        for (&x, y) in draws.iter().zip(&symbols) {
+            if let Some(old) = seen.insert(x, y) {
                 if old != y {
-                    return Err(
-                        "H LOC: repeated draw mismatch".into()
-                    );
+                    return Err("H LOC: repeated draw mismatch".into());
                 }
             }
         }
@@ -9504,10 +9678,10 @@ impl HeadFold {
             loc_round as u64,
             u32::MAX,
             draws[0],
-        ).is_ok() {
-            return Err(
-                "H LOC: unknown oracle accepted".into()
-            );
+        )
+        .is_ok()
+        {
+            return Err("H LOC: unknown oracle accepted".into());
         }
 
         if cs_oracle_symbols(
@@ -9517,17 +9691,13 @@ impl HeadFold {
             loc_round as u64,
             folded.single.fresh,
             1_u64 << code.log_n,
-        ).is_ok() {
-            return Err(
-                "H LOC: outside-domain draw accepted".into()
-            );
+        )
+        .is_ok()
+        {
+            return Err("H LOC: outside-domain draw accepted".into());
         }
 
-        for (j,name) in [
-            "MAIN",
-            "OLD_MASK",
-            "FRESH_MASK",
-        ].iter().enumerate() {
+        for (j, name) in ["MAIN", "OLD_MASK", "FRESH_MASK"].iter().enumerate() {
             let v = symbols[0][j];
 
             println!(
@@ -9543,24 +9713,15 @@ impl HeadFold {
             "H_LOC_SYMBOL_INVENTORY draws={} distinct={} per_draw=3 total={}",
             draws.len(),
             distinct.len(),
-            3*draws.len(),
+            3 * draws.len(),
         );
 
-        println!(
-            "H_IOPP_MASKS_RIDE={}",
-            folded.request.masks_ride,
-        );
+        println!("H_IOPP_MASKS_RIDE={}", folded.request.masks_ride,);
 
-        for (i,stage) in folded.request
-            .last.iter().enumerate()
-        {
-            let c = st.codes().base[
-                stage.code as usize
-            ];
+        for (i, stage) in folded.request.last.iter().enumerate() {
+            let c = st.codes().base[stage.code as usize];
 
-            let z = st.codes().mask[
-                stage.mask_code as usize
-            ];
+            let z = st.codes().mask[stage.mask_code as usize];
 
             println!(
                 "H_IOPP_STAGE index={} code={} mask_code={} k={} h={} n_bits={} ell={} r={} mask_n_bits={} mask_ell={} mask_r={}",
@@ -9579,9 +9740,7 @@ impl HeadFold {
         }
 
         if folded.session.require_all_tested().is_ok() {
-            return Err(
-                "H LOC: premature acceptance".into()
-            );
+            return Err("H LOC: premature acceptance".into());
         }
 
         println!("H_LOC_UNKNOWN_ORACLE_REJECTED=PASS");
@@ -9612,11 +9771,7 @@ pub struct IoppStart {
 }
 
 impl HeadLocSymbols {
-    pub fn admit_final_iopp(
-        self,
-        proof: &[u8],
-        chain: &ChainWalk,
-    ) -> Result<IoppStart, String> {
+    pub fn admit_final_iopp(self, proof: &[u8], chain: &ChainWalk) -> Result<IoppStart, String> {
         use flashprove_iop::cs;
         use flashprove_iop::relation::RowKind;
 
@@ -9638,48 +9793,39 @@ impl HeadLocSymbols {
 
         let reference = request.request.links.len() == 5;
         if (reference && (seed_round != 7994 || loc_round != 7995 || draws.len() != 218))
-            || loc_round != seed_round + 1 || draws.is_empty()
+            || loc_round != seed_round + 1
+            || draws.is_empty()
             || symbols.len() != draws.len()
             || symbols.iter().any(|y| y.len() != 3)
             || !single.kept.is_empty()
             || single.kept_rows != 0
         {
-            return Err(
-                "IOPP LOC: invalid input".into()
-            );
+            return Err("IOPP LOC: invalid input".into());
         }
 
-        let stage = request.last.first()
-            .ok_or("IOPP LOC: missing stage")?;
+        let stage = request.last.first().ok_or("IOPP LOC: missing stage")?;
 
         let code = stage.code;
         let mask_code = stage.mask_code;
         let k = stage.k;
         let h = stage.h;
 
-        if k != 1
-            || h != 0
-            || code != single.code
-            || mask_code != single.mask_code
-        {
-            return Err(
-                "IOPP LOC: unexpected stage geometry".into()
-            );
+        if k != 1 || h != 0 || code != single.code || mask_code != single.mask_code {
+            return Err("IOPP LOC: unexpected stage geometry".into());
         }
 
         // REQ::finish uses the final request-group
         // carrying target, not an internal IOPP
         // stage's switch_target_stage geometry.
-        let groups = request.groups()
-            .map_err(|e| e.to_string())?;
+        let groups = request.groups().map_err(|e| e.to_string())?;
 
-        let plan = groups.last()
+        let plan = groups
+            .last()
             .ok_or("IOPP LOC: missing final request group")?;
 
-        let carrying_shape = plan.carrying
-            .ok_or("IOPP LOC: missing carrying shape")?;
+        let carrying_shape = plan.carrying.ok_or("IOPP LOC: missing carrying shape")?;
 
-        if groups.len() != request.request.links.len()+1
+        if groups.len() != request.request.links.len() + 1
             || plan.k != k
             || plan.h != h
             || !plan.kept.is_empty()
@@ -9690,9 +9836,7 @@ impl HeadLocSymbols {
             || carrying_shape.mask_code.is_some()
             || carrying_shape.answers != request.request.answers
         {
-            return Err(
-                "IOPP LOC: invalid final request target".into()
-            );
+            return Err("IOPP LOC: invalid final request target".into());
         }
 
         let target = cs::SwitchTarget {
@@ -9711,15 +9855,9 @@ impl HeadLocSymbols {
 
         println!("H_FINAL_LOC_REQUEST_TARGET=PASS");
 
-        let parts = cs::switch_parts(
-            session.statement().codes(),
-            &single,
-        );
+        let parts = cs::switch_parts(session.statement().codes(), &single);
 
-        let rest = cs::SwitchPlaces::new(
-            session.statement().codes(),
-            &target,
-        )?;
+        let rest = cs::SwitchPlaces::new(session.statement().codes(), &target)?;
 
         if parts.length > rest.len() {
             return Err(format!(
@@ -9761,68 +9899,46 @@ impl HeadLocSymbols {
             },
         ];
 
-        let shapes: Vec<_> =
-            notices.iter().map(|n| n.shape).collect();
+        let shapes: Vec<_> = notices.iter().map(|n| n.shape).collect();
 
         let first_tree = book.trees();
 
-        let ids = session.enter_send(
-            &mut book,
-            &notices,
-        )?;
+        let ids = session.enter_send(&mut book, &notices)?;
 
         let tree_count = book.trees() - first_tree;
 
-        if ids.len() != 2
-            || (reference && first_tree != 16)
-            || tree_count != 1
-        {
-            return Err(
-                "IOPP LOC: SEND inventory".into()
-            );
+        if ids.len() != 2 || (reference && first_tree != 16) || tree_count != 1 {
+            return Err("IOPP LOC: SEND inventory".into());
         }
 
-        let roots = message(
-            proof,
-            chain,
-            seed_round,
-            "SEND seed",
-            RoundKind::Seed,
-        )?;
+        let roots = message(proof, chain, seed_round, "SEND seed", RoundKind::Seed)?;
 
         if roots.len() != 32 * tree_count {
-            return Err(
-                "IOPP LOC: commitment count".into()
-            );
+            return Err("IOPP LOC: commitment count".into());
         }
 
-        for (i,root) in roots
-            .chunks_exact(32).enumerate()
-        {
-            let committed = chain.roots
-                .get(first_tree+i)
+        for (i, root) in roots.chunks_exact(32).enumerate() {
+            let committed = chain
+                .roots
+                .get(first_tree + i)
                 .ok_or("IOPP LOC: missing root")?;
 
             if root != committed.as_slice() {
-                return Err(
-                    "IOPP LOC: root mismatch".into()
-                );
+                return Err("IOPP LOC: root mismatch".into());
             }
         }
 
-        let loc = chain.rounds
-            .get(loc_round-1)
+        let loc = chain
+            .rounds
+            .get(loc_round - 1)
             .ok_or("IOPP LOC: missing round")?;
 
-        if loc.name != "LOC"
-            || loc.round != loc_round as u64
-        {
-            return Err(
-                "IOPP LOC: incorrect boundary".into()
-            );
+        if loc.name != "LOC" || loc.round != loc_round as u64 {
+            return Err("IOPP LOC: incorrect boundary".into());
         }
 
-        let end = loc.message_offset
+        let end = loc
+            .message_offset
             .checked_add(loc.message_bytes)
             .ok_or("IOPP LOC: offset overflow")?;
 
@@ -9830,65 +9946,48 @@ impl HeadLocSymbols {
             .get(loc.message_offset..end)
             .ok_or("IOPP LOC: truncated answer")?;
 
-        let count: usize = shapes.iter()
-            .map(|s| s.answers as usize)
-            .sum();
+        let count: usize = shapes.iter().map(|s| s.answers as usize).sum();
 
-        if count != 1 || raw.len() != count*24 {
-            return Err(
-                "IOPP LOC: answer inventory".into()
-            );
+        if count != 1 || raw.len() != count * 24 {
+            return Err("IOPP LOC: answer inventory".into());
         }
 
-        let answers = raw.chunks_exact(24)
+        let answers = raw
+            .chunks_exact(24)
             .map(extension)
-            .collect::<Result<Vec<_>,_>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
 
-        let (bits,samples) = send::seed_shape(
-            session.statement().codes(),
-            &shapes,
-        );
+        let (bits, samples) = send::seed_shape(session.statement().codes(), &shapes);
 
-        let mut draw = chain.draw(seed_round as u64)
+        let mut draw = chain
+            .draw(seed_round as u64)
             .ok_or("IOPP LOC: missing seed draw")?;
 
         let mut seeds = Vec::new();
 
         for _ in 0..samples {
             let z = (0..bits)
-                .map(|_| {
-                    draw.extension()
-                        .map_err(|e| e.to_string())
-                })
-                .collect::<Result<Vec<E>,String>>()?;
+                .map(|_| draw.extension().map_err(|e| e.to_string()))
+                .collect::<Result<Vec<E>, String>>()?;
 
-            let beta = draw.extension_nonzero()
-                .map_err(|e| e.to_string())?;
+            let beta = draw.extension_nonzero().map_err(|e| e.to_string())?;
 
-            seeds.push(SampleSeed { z,beta });
+            seeds.push(SampleSeed { z, beta });
         }
 
-        session.admit_send(
-            &ids,
-            &seeds,
-            &answers,
-        )?;
+        session.admit_send(&ids, &seeds, &answers)?;
 
         let carrying = ids[0];
         let fresh_mask = ids[1];
 
         if reference && (carrying != 35 || fresh_mask != 36) {
-            return Err(
-                "IOPP LOC: unexpected oracle ids".into()
-            );
+            return Err("IOPP LOC: unexpected oracle ids".into());
         }
 
         for &id in &ids {
-            let place = book.place(id)
-                .ok_or("IOPP LOC: missing placement")?;
+            let place = book.place(id).ok_or("IOPP LOC: missing placement")?;
 
-            let oracle = session.statement()
-                .checked_oracle(id)?;
+            let oracle = session.statement().checked_oracle(id)?;
 
             println!(
                 "H_FINAL_LOC_ORACLE id={} tree={} part={} main_rows={} mask_rows={} samples={}",
@@ -9901,19 +10000,13 @@ impl HeadLocSymbols {
             );
         }
 
-        let group = session.new_group(
-            "request final IOPP",
-            code,
-            mask_code,
-        )?;
+        let group = session.new_group("request final IOPP", code, mask_code)?;
 
         if group as usize != request.request.links.len() {
-            return Err(
-                "IOPP LOC: destination group".into()
-            );
+            return Err("IOPP LOC: destination group".into());
         }
 
-        session.join(group,carrying,false)?;
+        session.join(group, carrying, false)?;
 
         let rows = cs::switch_rows_kept(
             session.statement(),
@@ -9925,67 +10018,55 @@ impl HeadLocSymbols {
             &symbols,
         )?;
 
-        let generator_count = draws.len()*3;
+        let generator_count = draws.len() * 3;
 
-        if rows.len() != 1+generator_count
+        if rows.len() != 1 + generator_count
             || rows[0].kind != RowKind::Plain
             || rows[0].target != single.target
-            || rows[1..].iter()
-                .any(|r| r.kind != RowKind::Generator)
+            || rows[1..].iter().any(|r| r.kind != RowKind::Generator)
         {
-            return Err(
-                "IOPP LOC: transferred row inventory".into()
-            );
+            return Err("IOPP LOC: transferred row inventory".into());
         }
 
-        for (i,y) in symbols.iter().enumerate() {
-            for (j,&v) in y.iter().enumerate() {
-                if rows[1+3*i+j].target != v {
-                    return Err(
-                        "IOPP LOC: generator target".into()
-                    );
+        for (i, y) in symbols.iter().enumerate() {
+            for (j, &v) in y.iter().enumerate() {
+                if rows[1 + 3 * i + j].target != v {
+                    return Err("IOPP LOC: generator target".into());
                 }
             }
         }
 
         for row in rows {
-            session.add_row(group,row)?;
+            session.add_row(group, row)?;
         }
 
-        let gr = session.statement()
-            .checked_group(group)?;
+        let gr = session.statement().checked_group(group)?;
 
-        if gr.members != [carrying]
-            || gr.rows.len() != 1 + generator_count
-            || gr.in_run
-        {
-            return Err(
-                "IOPP LOC: group inventory".into()
-            );
+        if gr.members != [carrying] || gr.rows.len() != 1 + generator_count || gr.in_run {
+            return Err("IOPP LOC: group inventory".into());
         }
 
-        if session.statement()
+        if session
+            .statement()
             .checked_oracle(carrying)?
-            .sample_rows.len() != 1
+            .sample_rows
+            .len()
+            != 1
         {
-            return Err(
-                "IOPP LOC: SEND sample inventory".into()
-            );
+            return Err("IOPP LOC: SEND sample inventory".into());
         }
 
-        if !session.statement()
+        if !session
+            .statement()
             .checked_oracle(fresh_mask)?
-            .sample_rows.is_empty()
+            .sample_rows
+            .is_empty()
         {
-            return Err(
-                "IOPP LOC: fresh mask sampled".into()
-            );
+            return Err("IOPP LOC: fresh mask sampled".into());
         }
 
         if session.require_all_tested().is_ok() {
-            return Err(
-                "IOPP LOC: outstanding group accepted".into()
-            );
+            return Err("IOPP LOC: outstanding group accepted".into());
         }
 
         println!(
@@ -10015,7 +10096,7 @@ impl HeadLocSymbols {
             carrying,
             fresh_mask,
             stage_index: 0,
-            next_round: loc_round+1,
+            next_round: loc_round + 1,
         })
     }
 }
@@ -10042,7 +10123,9 @@ pub struct NativeIoppConfig {
 impl NativeIoppConfig {
     pub fn from_request(r: &BoundRequest) -> Self {
         Self {
-            last: r.last.iter()
+            last: r
+                .last
+                .iter()
                 .map(|s| NativeIoppStage {
                     code: s.code,
                     mask_code: s.mask_code,
@@ -10081,44 +10164,33 @@ pub struct IoppFold {
 }
 
 impl IoppStart {
-    pub fn batch_iopp(
-        mut self,
-        proof: &[u8],
-        chain: &ChainWalk,
-    ) -> Result<IoppBat, String> {
-        use flashprove_iop::{bat, fold};
+    pub fn batch_iopp(mut self, proof: &[u8], chain: &ChainWalk) -> Result<IoppBat, String> {
         use flashprove_iop::relation::{Row, RowKind};
+        use flashprove_iop::{bat, fold};
 
         // Only the initial IOPP BAT is a separate
         // transcript round. Later BATs belong to CS.
         let reference = self.request.request.links.len() == 5;
         if self.stage_index != 0
             || self.group as usize != self.request.request.links.len()
-            || (reference && (self.next_round != 7996 || self.carrying != 35 || self.fresh_mask != 36))
+            || (reference
+                && (self.next_round != 7996 || self.carrying != 35 || self.fresh_mask != 36))
         {
-            return Err(
-                "IOPP BAT: invalid initial state".into()
-            );
+            return Err("IOPP BAT: invalid initial state".into());
         }
 
-        let stage = *self.request.last
+        let stage = *self
+            .request
+            .last
             .get(self.stage_index)
             .ok_or("IOPP BAT: missing stage")?;
 
         let round = self.next_round;
 
-        let raw = message(
-            proof,
-            chain,
-            round,
-            "BAT",
-            RoundKind::Algebraic,
-        )?;
+        let raw = message(proof, chain, round, "BAT", RoundKind::Algebraic)?;
 
         if !raw.is_empty() {
-            return Err(
-                "IOPP BAT: unexpected message".into()
-            );
+            return Err("IOPP BAT: unexpected message".into());
         }
 
         let input = self.session.begin_run(self.group)?;
@@ -10128,23 +10200,20 @@ impl IoppStart {
             || input.layout.members != [self.carrying]
             || input.layout.kept.iter().any(|&v| v)
         {
-            return Err(
-                "IOPP BAT: bound stage geometry".into()
-            );
+            return Err("IOPP BAT: bound stage geometry".into());
         }
 
-        if input.rows.len() < 3 || (reference && input.rows.len() != 656)
+        if input.rows.len() < 3
+            || (reference && input.rows.len() != 656)
             || input.rows[0].kind != RowKind::Plain
             || input.rows[1].kind != RowKind::Sample
-            || input.rows[2..].iter()
-                .any(|r| r.kind != RowKind::Generator)
+            || input.rows[2..].iter().any(|r| r.kind != RowKind::Generator)
         {
-            return Err(
-                "IOPP BAT: incorrect row inventory".into()
-            );
+            return Err("IOPP BAT: incorrect row inventory".into());
         }
 
-        let theta = chain.draw(round as u64)
+        let theta = chain
+            .draw(round as u64)
             .ok_or("IOPP BAT: missing challenge")?
             .extension()
             .map_err(|e| e.to_string())?;
@@ -10152,16 +10221,13 @@ impl IoppStart {
         let mut expected = E::ZERO;
         let mut power = E::ONE;
 
-        for (i,r) in input.rows.iter().enumerate() {
-            expected += power*r.target;
+        for (i, r) in input.rows.iter().enumerate() {
+            expected += power * r.target;
             power *= theta;
 
             println!(
                 "IOPP_BAT_INPUT stage={} index={} kind={:?} target={:?}",
-                self.stage_index,
-                i,
-                r.kind,
-                r.target,
+                self.stage_index, i, r.kind, r.target,
             );
         }
 
@@ -10171,62 +10237,39 @@ impl IoppStart {
             layout: input.layout.clone(),
         };
 
-        let row = bat::combine(
-            self.session.statement(),
-            self.group,
-            input,
-            theta,
-        );
+        let row = bat::combine(self.session.statement(), self.group, input, theta);
 
         if row.target != expected {
-            return Err(
-                "IOPP BAT: scalar recurrence".into()
-            );
+            return Err("IOPP BAT: scalar recurrence".into());
         }
 
-        fold::fold_shape_check(
-            self.session.statement(),
-            &fold_shape,
-        )?;
+        fold::fold_shape_check(self.session.statement(), &fold_shape)?;
 
-        fold::fold_row_check(
-            self.session.statement(),
-            &fold_shape,
-            &row,
-        )?;
+        fold::fold_row_check(self.session.statement(), &fold_shape, &row)?;
 
         if !row.kept.is_empty() {
-            return Err(
-                "IOPP BAT: unexpected kept forms".into()
-            );
+            return Err("IOPP BAT: unexpected kept forms".into());
         }
 
         // Initial REQ-finish oracle has only
         // main rows: old mask coefficients are zero.
         if row.d.iter().any(|&x| x != E::ZERO) {
-            return Err(
-                "IOPP BAT: nonzero absent mask".into()
-            );
+            return Err("IOPP BAT: nonzero absent mask".into());
         }
 
         if self.session.begin_run(self.group).is_ok() {
-            return Err(
-                "IOPP BAT: group reopened".into()
-            );
+            return Err("IOPP BAT: group reopened".into());
         }
 
-        if self.session.add_row(
-            self.group,
-            Row::new("late IOPP row", RowKind::Plain)
-        ).is_ok() {
-            return Err(
-                "IOPP BAT: late row accepted".into()
-            );
+        if self
+            .session
+            .add_row(self.group, Row::new("late IOPP row", RowKind::Plain))
+            .is_ok()
+        {
+            return Err("IOPP BAT: late row accepted".into());
         }
 
-        println!(
-            "IOPP_BAT_INVENTORY stage=0 plain=1 samples=1 generators=654 total=656"
-        );
+        println!("IOPP_BAT_INVENTORY stage=0 plain=1 samples=1 generators=654 total=656");
 
         println!(
             "IOPP_BAT_TARGET stage=0 value={},{},{}",
@@ -10251,20 +10294,18 @@ impl IoppStart {
             stage_index: self.stage_index,
             fold_shape,
             row,
-            next_round: round+1,
+            next_round: round + 1,
         })
     }
 }
 
 impl IoppBat {
-    pub fn reduce_iopp_fold(
-        mut self,
-        proof: &[u8],
-        chain: &ChainWalk,
-    ) -> Result<IoppFold, String> {
+    pub fn reduce_iopp_fold(mut self, proof: &[u8], chain: &ChainWalk) -> Result<IoppFold, String> {
         use flashprove_iop::fold;
 
-        let stage = self.request.last
+        let stage = self
+            .request
+            .last
             .get(self.stage_index)
             .ok_or("IOPP FOLD: missing stage")?;
 
@@ -10275,7 +10316,7 @@ impl IoppBat {
 
         if k == 0
             || h > k
-            || self.stage_index+1 >= self.request.last.len()
+            || self.stage_index + 1 >= self.request.last.len()
             || self.fold_shape.code != stage.code
             || self.fold_shape.mask_code != stage.mask_code
             || self.fold_shape.layout.k != k
@@ -10283,9 +10324,7 @@ impl IoppBat {
             || self.fold_shape.layout.members != [self.carrying]
             || !self.row.kept.is_empty()
         {
-            return Err(
-                "IOPP FOLD: inconsistent stage".into()
-            );
+            return Err("IOPP FOLD: inconsistent stage".into());
         }
 
         spend_live_mask(&mut self.session, self.fresh_mask, "FOLD")?;
@@ -10293,11 +10332,7 @@ impl IoppBat {
         let st = self.session.statement();
 
         fold::fold_shape_check(st, &self.fold_shape)?;
-        fold::fold_row_check(
-            st,
-            &self.fold_shape,
-            &self.row,
-        )?;
+        fold::fold_row_check(st, &self.fold_shape, &self.row)?;
 
         let fresh = st.checked_oracle(self.fresh_mask)?;
 
@@ -10306,135 +10341,99 @@ impl IoppBat {
             || fresh.shape.mask_code != Some(stage.mask_code)
             || fresh.shape.answers != 0
             || !fresh.sample_rows.is_empty()
-            || self.fold_shape.layout.members
-                .contains(&self.fresh_mask)
+            || self.fold_shape.layout.members.contains(&self.fresh_mask)
         {
-            return Err(
-                "IOPP FOLD: invalid fresh mask".into()
-            );
+            return Err("IOPP FOLD: invalid fresh mask".into());
         }
 
-        let raw = message(
-            proof,
-            chain,
-            first,
-            "FOLD epsilon",
-            RoundKind::Epsilon,
-        )?;
+        let raw = message(proof, chain, first, "FOLD epsilon", RoundKind::Epsilon)?;
 
         let sigma = extension(raw)?;
 
-        let eps = chain.draw(first as u64)
+        let eps = chain
+            .draw(first as u64)
             .ok_or("IOPP FOLD: missing epsilon")?
             .extension()
             .map_err(|e| e.to_string())?;
 
-        let mut running =
-            fold::FoldVerifierRounds::new(
-                sigma,
-                eps,
-                self.row.target,
-            );
+        let mut running = fold::FoldVerifierRounds::new(sigma, eps, self.row.target);
 
-        let mut direct = sigma+eps*self.row.target;
+        let mut direct = sigma + eps * self.row.target;
 
         if running.claim() != direct {
-            return Err(
-                "IOPP FOLD: initial recurrence".into()
-            );
+            return Err("IOPP FOLD: initial recurrence".into());
         }
 
         let mut gamma = Vec::with_capacity(k as usize);
-        let two = E::ONE+E::ONE;
+        let two = E::ONE + E::ONE;
 
         for j in 0..k as usize {
-            let r = first+1+j;
+            let r = first + 1 + j;
 
-            let raw = message(
-                proof,
-                chain,
-                r,
-                "FOLD round",
-                RoundKind::Algebraic,
-            )?;
+            let raw = message(proof, chain, r, "FOLD round", RoundKind::Algebraic)?;
 
             if raw.len() != 48 {
-                return Err(
-                    "IOPP FOLD: polynomial length".into()
-                );
+                return Err("IOPP FOLD: polynomial length".into());
             }
 
             let c0 = extension(&raw[..24])?;
             let c2 = extension(&raw[24..])?;
 
-            let g = chain.draw(r as u64)
+            let g = chain
+                .draw(r as u64)
                 .ok_or("IOPP FOLD: missing gamma")?
                 .extension()
                 .map_err(|e| e.to_string())?;
 
-            let c1 = direct-two*c0-c2;
+            let c1 = direct - two * c0 - c2;
 
-            direct = c0+c1*g+c2*g*g;
+            direct = c0 + c1 * g + c2 * g * g;
 
-            running.round(c0,c2,g);
+            running.round(c0, c2, g);
 
             if running.claim() != direct {
-                return Err(
-                    "IOPP FOLD: recurrence mismatch".into()
-                );
+                return Err("IOPP FOLD: recurrence mismatch".into());
             }
 
             gamma.push(g);
 
             println!(
                 "IOPP_FOLD_ROUND stage={} index={} round={} target={:?}",
-                self.stage_index,
-                j,
-                r,
-                direct,
+                self.stage_index, j, r, direct,
             );
         }
 
-        let mask_len = st.codes().mask[
-            stage.mask_code as usize
-        ].ell as usize;
+        let mask_len = st.codes().mask[stage.mask_code as usize].ell as usize;
 
         let rows = 1_usize << h;
 
-        if self.row.d.len() != rows*mask_len {
-            return Err(
-                "IOPP FOLD: mask input length".into()
-            );
+        if self.row.d.len() != rows * mask_len {
+            return Err("IOPP FOLD: mask input length".into());
         }
 
         // Independent multilinear evaluation weights.
         let weights: Vec<E> = (0..rows)
             .map(|b| {
-                gamma[..h as usize].iter()
+                gamma[..h as usize]
+                    .iter()
                     .enumerate()
-                    .fold(E::ONE, |w,(i,&g)| {
-                        w * if (b >> i)&1 == 0 {
-                            E::ONE-g
-                        } else {
-                            g
-                        }
+                    .fold(E::ONE, |w, (i, &g)| {
+                        w * if (b >> i) & 1 == 0 { E::ONE - g } else { g }
                     })
             })
             .collect();
 
-        let tail = gamma[h as usize..].iter()
-            .fold(eps, |w,&g| w*g);
+        let tail = gamma[h as usize..].iter().fold(eps, |w, &g| w * g);
 
         let expected_old: Vec<E> = (0..mask_len)
             .map(|j| {
                 let mut acc = E::ZERO;
 
                 for b in 0..rows {
-                    acc += weights[b] *
-                        self.row.d[b+rows*j];
+                    acc += weights[b] * self.row.d[b + rows * j];
                 }
 
-                tail*acc
+                tail * acc
             })
             .collect();
 
@@ -10456,50 +10455,38 @@ impl IoppBat {
             || single.kept_rows != 0
             || !single.kept.is_empty()
         {
-            return Err(
-                "IOPP FOLD: output metadata".into()
-            );
+            return Err("IOPP FOLD: output metadata".into());
         }
 
-        if !single.c.fits(
-            self.fold_shape.layout.log_ell
-        ) || single.d.iter()
-            .any(|d| d.len() != mask_len)
+        if !single.c.fits(self.fold_shape.layout.log_ell)
+            || single.d.iter().any(|d| d.len() != mask_len)
         {
-            return Err(
-                "IOPP FOLD: output geometry".into()
-            );
+            return Err("IOPP FOLD: output geometry".into());
         }
 
         if single.d[0] != expected_old {
-            return Err(
-                "IOPP FOLD: old mask mismatch".into()
-            );
+            return Err("IOPP FOLD: old mask mismatch".into());
         }
 
         // Independent fresh-mask formula for h=0.
         // General h>0 fresh-mask differential remains
         // a separate gate before later stages settle.
         if h == 0 {
-            let mut expected =
-                vec![E::ZERO; mask_len];
+            let mut expected = vec![E::ZERO; mask_len];
 
-            expected[0] = gamma.iter()
-                .fold(E::ONE, |w,&g| w*g);
+            expected[0] = gamma.iter().fold(E::ONE, |w, &g| w * g);
 
             let mut col = 1_usize;
 
             for i in 0..gamma.len() {
-                let t = gamma[i+1..].iter()
-                    .fold(E::ONE, |w,&g| w*g);
+                let t = gamma[i + 1..].iter().fold(E::ONE, |w, &g| w * g);
 
                 if i != 0 {
-                    expected[col] = gamma[i]*t;
+                    expected[col] = gamma[i] * t;
                     col += 1;
                 }
 
-                expected[col] =
-                    gamma[i]*gamma[i]*t;
+                expected[col] = gamma[i] * gamma[i] * t;
 
                 col += 1;
             }
@@ -10507,54 +10494,42 @@ impl IoppBat {
             expected[col] = E::ONE;
             col += 1;
 
-            if col as u64 != fold::fold_mask_columns(k,h)
-                || single.d[1] != expected
-            {
-                return Err(
-                    "IOPP FOLD: fresh mask mismatch".into()
-                );
+            if col as u64 != fold::fold_mask_columns(k, h) || single.d[1] != expected {
+                return Err("IOPP FOLD: fresh mask mismatch".into());
             }
 
             println!(
                 "IOPP_FOLD_FRESH_MASK_EXACT stage={} entries={} active={}",
-                self.stage_index,
-                mask_len,
-                col,
+                self.stage_index, mask_len, col,
             );
         } else {
             // General h>0 coefficient formula.
             // Columns 0..h represent the first
             // h variables' folded hiding polynomial.
-            let mut expected =
-                vec![E::ZERO; mask_len];
+            let mut expected = vec![E::ZERO; mask_len];
 
             let h = h as usize;
             let k = k as usize;
 
-            let suffix: E = gamma[h..]
-                .iter()
-                .fold(E::ONE, |w,&g| w*g);
+            let suffix: E = gamma[h..].iter().fold(E::ONE, |w, &g| w * g);
 
             expected[0] = suffix;
 
             for j in 0..h {
-                expected[j+1] = gamma[j]*suffix;
+                expected[j + 1] = gamma[j] * suffix;
             }
 
-            let mut col = h+1;
+            let mut col = h + 1;
 
             for j in h..k {
-                let tail = gamma[j+1..]
-                    .iter()
-                    .fold(E::ONE, |w,&g| w*g);
+                let tail = gamma[j + 1..].iter().fold(E::ONE, |w, &g| w * g);
 
                 if j != h {
-                    expected[col] = gamma[j]*tail;
+                    expected[col] = gamma[j] * tail;
                     col += 1;
                 }
 
-                expected[col] =
-                    gamma[j]*gamma[j]*tail;
+                expected[col] = gamma[j] * gamma[j] * tail;
 
                 col += 1;
             }
@@ -10564,35 +10539,26 @@ impl IoppBat {
                 col += 1;
             }
 
-            if col as u64 !=
-                fold::fold_mask_columns(k as u32,h as u32)
-                || single.d[1] != expected
+            if col as u64 != fold::fold_mask_columns(k as u32, h as u32) || single.d[1] != expected
             {
-                return Err(
-                    "IOPP FOLD: general fresh mask mismatch".into()
-                );
+                return Err("IOPP FOLD: general fresh mask mismatch".into());
             }
 
             println!(
                 "IOPP_FOLD_FRESH_MASK_EXACT stage={} entries={} active={}",
-                self.stage_index,
-                mask_len,
-                col,
+                self.stage_index, mask_len, col,
             );
         }
 
-        let next = first+1+k as usize;
+        let next = first + 1 + k as usize;
 
-        let record = chain.rounds.get(next-1)
+        let record = chain
+            .rounds
+            .get(next - 1)
             .ok_or("IOPP FOLD: missing SEND")?;
 
-        if record.round != next as u64
-            || record.name != "SEND seed"
-            || record.message_bytes != 32
-        {
-            return Err(
-                "IOPP FOLD: incorrect SEND boundary".into()
-            );
+        if record.round != next as u64 || record.name != "SEND seed" || record.message_bytes != 32 {
+            return Err("IOPP FOLD: incorrect SEND boundary".into());
         }
 
         println!(
@@ -10605,22 +10571,15 @@ impl IoppBat {
 
         println!(
             "IOPP_FOLD_OLD_MASK_EXACT stage={} entries={}",
-            self.stage_index,
-            mask_len,
+            self.stage_index, mask_len,
         );
 
         println!(
             "IOPP_FOLD_HANDOFF stage={} k={} h={} next_round={}",
-            self.stage_index,
-            k,
-            h,
-            next,
+            self.stage_index, k, h, next,
         );
 
-        println!(
-            "IOPP_FOLD_NATIVE stage={} status=PASS",
-            self.stage_index,
-        );
+        println!("IOPP_FOLD_NATIVE stage={} status=PASS", self.stage_index,);
 
         Ok(IoppFold {
             session: self.session,
@@ -10634,13 +10593,9 @@ impl IoppBat {
 }
 
 impl IoppFold {
-    pub fn switch_iopp(
-        self,
-        proof: &[u8],
-        chain: &ChainWalk,
-    ) -> Result<IoppBat, String> {
-        use flashprove_iop::{bat, cs, fold};
+    pub fn switch_iopp(self, proof: &[u8], chain: &ChainWalk) -> Result<IoppBat, String> {
         use flashprove_iop::relation::RowKind;
+        use flashprove_iop::{bat, cs, fold};
 
         let IoppFold {
             mut session,
@@ -10651,18 +10606,19 @@ impl IoppFold {
             next_round,
         } = self;
 
-        let next_index = stage_index+1;
+        let next_index = stage_index + 1;
 
-        let old_stage = *request.last
+        let old_stage = *request
+            .last
             .get(stage_index)
             .ok_or("IOPP CS: missing old stage")?;
 
-        let stage = *request.last
+        let stage = *request
+            .last
             .get(next_index)
             .ok_or("IOPP CS: missing destination stage")?;
 
-        let terminal =
-            next_index+1 == request.last.len();
+        let terminal = next_index + 1 == request.last.len();
 
         if !request.masks_ride
             || terminal != (stage.k == 0)
@@ -10676,13 +10632,11 @@ impl IoppFold {
             || !single.kept.is_empty()
             || single.layout.members.len() != 1
         {
-            return Err(
-                "IOPP CS: inconsistent stage input".into()
-            );
+            return Err("IOPP CS: inconsistent stage input".into());
         }
 
         let seed_round = next_round;
-        let cs_round = seed_round+1;
+        let cs_round = seed_round + 1;
 
         let target = cs::switch_target_stage(
             stage.code,
@@ -10694,47 +10648,26 @@ impl IoppFold {
 
         let st = session.statement();
 
-        let old_code =
-            st.codes().base[old_stage.code as usize];
+        let old_code = st.codes().base[old_stage.code as usize];
 
-        let new_code =
-            st.codes().base[stage.code as usize];
+        let new_code = st.codes().base[stage.code as usize];
 
-        let old_mask =
-            st.codes().mask[old_stage.mask_code as usize];
+        let old_mask = st.codes().mask[old_stage.mask_code as usize];
 
-        let new_mask =
-            st.codes().mask[stage.mask_code as usize];
+        let new_mask = st.codes().mask[stage.mask_code as usize];
 
-        if new_code.ell.checked_shl(stage.k)
-            != Some(old_code.ell)
-        {
-            return Err(
-                "IOPP CS: main capacity mismatch".into()
-            );
+        if new_code.ell.checked_shl(stage.k) != Some(old_code.ell) {
+            return Err("IOPP CS: main capacity mismatch".into());
         }
 
-        let parts = cs::switch_parts(
-            st.codes(),
-            &single,
-        );
+        let parts = cs::switch_parts(st.codes(), &single);
 
-        let places = cs::SwitchPlaces::new(
-            st.codes(),
-            &target,
-        )?;
+        let places = cs::SwitchPlaces::new(st.codes(), &target)?;
 
-        let expected_rest =
-            2*old_mask.ell
-            + old_code.r
-            + 2*old_mask.r;
+        let expected_rest = 2 * old_mask.ell + old_code.r + 2 * old_mask.r;
 
-        if parts.length != expected_rest
-            || parts.length > places.len()
-        {
-            return Err(
-                "IOPP CS: rest capacity mismatch".into()
-            );
+        if parts.length != expected_rest || parts.length > places.len() {
+            return Err("IOPP CS: rest capacity mismatch".into());
         }
 
         println!(
@@ -10752,46 +10685,39 @@ impl IoppFold {
 
         // Old tree inventory. Reconstruct symbols
         // from the existing authenticated openings.
-        let mut trees =
-            std::collections::BTreeSet::new();
+        let mut trees = std::collections::BTreeSet::new();
 
-        for &id in single.layout.members.iter()
+        for &id in single
+            .layout
+            .members
+            .iter()
             .chain(std::iter::once(&single.fresh))
         {
-            let place = book.place(id)
-                .ok_or("IOPP CS: missing old placement")?;
+            let place = book.place(id).ok_or("IOPP CS: missing old placement")?;
 
             trees.insert(place.tree);
         }
 
-        let records: Vec<_> = chain.openings.iter()
+        let records: Vec<_> = chain
+            .openings
+            .iter()
             .filter(|o| o.after_round == cs_round as u64)
             .collect();
 
-        let actual_trees:
-            std::collections::BTreeSet<_> =
-            records.iter().map(|r| r.tree).collect();
+        let actual_trees: std::collections::BTreeSet<_> = records.iter().map(|r| r.tree).collect();
 
-        if actual_trees != trees
-            || records.len() != trees.len()
-        {
-            return Err(
-                "IOPP CS: opening tree inventory".into()
-            );
+        if actual_trees != trees || records.len() != trees.len() {
+            return Err("IOPP CS: opening tree inventory".into());
         }
 
-        let draws = records.first()
+        let draws = records
+            .first()
             .ok_or("IOPP CS: missing openings")?
-            .draw_list.clone();
+            .draw_list
+            .clone();
 
-        if draws.is_empty()
-            || draws.iter().any(
-                |&x| x >= (1_u64 << old_code.log_n)
-            )
-        {
-            return Err(
-                "IOPP CS: invalid positions".into()
-            );
+        if draws.is_empty() || draws.iter().any(|&x| x >= (1_u64 << old_code.log_n)) {
+            return Err("IOPP CS: invalid positions".into());
         }
 
         let mut distinct = draws.clone();
@@ -10799,13 +10725,8 @@ impl IoppFold {
         distinct.dedup();
 
         for rec in &records {
-            if rec.draw_list != draws
-                || rec.draws != draws.len()
-                || rec.list != distinct
-            {
-                return Err(
-                    "IOPP CS: inconsistent positions".into()
-                );
+            if rec.draw_list != draws || rec.draws != draws.len() || rec.list != distinct {
+                return Err("IOPP CS: inconsistent positions".into());
             }
         }
 
@@ -10813,11 +10734,11 @@ impl IoppFold {
         // and authenticated the corresponding openings.
         // Its saved Draw is the post-position cursor.
         // Consuming the positions again would shift theta.
-        let mut challenge = chain.draw(cs_round as u64)
+        let mut challenge = chain
+            .draw(cs_round as u64)
             .ok_or("IOPP CS: missing challenge")?;
 
-        let theta = challenge.extension()
-            .map_err(|e| e.to_string())?;
+        let theta = challenge.extension().map_err(|e| e.to_string())?;
 
         println!(
             "IOPP_CS_CURSOR stage={} round={} consumed_positions={} source=post_positions",
@@ -10826,101 +10747,46 @@ impl IoppFold {
             draws.len(),
         );
 
-        println!(
-            "IOPP_CS_THETA stage={} value={:?}",
-            stage_index,
-            theta,
-        );
+        println!("IOPP_CS_THETA stage={} value={:?}", stage_index, theta,);
 
         let layout = &single.layout;
 
-        let mut symbols =
-            Vec::with_capacity(draws.len());
+        let mut symbols = Vec::with_capacity(draws.len());
 
-        for (i,&x) in draws.iter().enumerate() {
-            let mut main =
-                vec![E::ZERO; 1_usize << layout.k];
+        for (i, &x) in draws.iter().enumerate() {
+            let mut main = vec![E::ZERO; 1_usize << layout.k];
 
-            let mut mask =
-                vec![E::ZERO; 1_usize << layout.h];
+            let mut mask = vec![E::ZERO; 1_usize << layout.h];
 
-            let mut used_main =
-                vec![false; main.len()];
+            let mut used_main = vec![false; main.len()];
 
-            let mut used_mask =
-                vec![false; mask.len()];
+            let mut used_mask = vec![false; mask.len()];
 
-            for (w,&id) in layout.members
-                .iter().enumerate()
-            {
+            for (w, &id) in layout.members.iter().enumerate() {
                 if layout.kept[w] {
-                    return Err(
-                        "IOPP CS: unexpected kept member".into()
-                    );
+                    return Err("IOPP CS: unexpected kept member".into());
                 }
 
-                let (m,z) = cs_oracle_symbols(
-                    st,
-                    &book,
-                    chain,
-                    cs_round as u64,
-                    id,
-                    x,
-                )?;
+                let (m, z) = cs_oracle_symbols(st, &book, chain, cs_round as u64, id, x)?;
 
-                cs_place_rows(
-                    &mut main,
-                    &mut used_main,
-                    layout.main_first[w],
-                    &m,
-                )?;
+                cs_place_rows(&mut main, &mut used_main, layout.main_first[w], &m)?;
 
-                cs_place_rows(
-                    &mut mask,
-                    &mut used_mask,
-                    layout.mask_first[w],
-                    &z,
-                )?;
+                cs_place_rows(&mut mask, &mut used_mask, layout.mask_first[w], &z)?;
             }
 
-            let (fm,fz) = cs_oracle_symbols(
-                st,
-                &book,
-                chain,
-                cs_round as u64,
-                single.fresh,
-                x,
-            )?;
+            let (fm, fz) = cs_oracle_symbols(st, &book, chain, cs_round as u64, single.fresh, x)?;
 
-            if !fm.is_empty()
-                || fz.len() != (1_usize << layout.h)
-            {
-                return Err(
-                    "IOPP CS: fresh mask geometry".into()
-                );
+            if !fm.is_empty() || fz.len() != (1_usize << layout.h) {
+                return Err("IOPP CS: fresh mask geometry".into());
             }
 
             let y = vec![
-                fold::fold_low(
-                    main,
-                    &single.gamma,
-                    layout.k,
-                )[0],
-
-                fold::fold_low(
-                    mask,
-                    &single.gamma,
-                    layout.h,
-                )[0],
-
-                fold::fold_low(
-                    fz,
-                    &single.gamma,
-                    layout.h,
-                )[0],
+                fold::fold_low(main, &single.gamma, layout.k)[0],
+                fold::fold_low(mask, &single.gamma, layout.h)[0],
+                fold::fold_low(fz, &single.gamma, layout.h)[0],
             ];
 
-            for (j,v) in y.iter().enumerate() {
+            for (j, v) in y.iter().enumerate() {
                 println!(
                     "IOPP_CS_SYMBOL stage={} draw={} x={} symbol={} value={},{},{}",
                     stage_index,
@@ -10936,15 +10802,12 @@ impl IoppFold {
             symbols.push(y);
         }
 
-        let mut seen =
-            std::collections::BTreeMap::new();
+        let mut seen = std::collections::BTreeMap::new();
 
-        for (&x,y) in draws.iter().zip(&symbols) {
-            if let Some(old) = seen.insert(x,y) {
+        for (&x, y) in draws.iter().zip(&symbols) {
+            if let Some(old) = seen.insert(x, y) {
                 if old != y {
-                    return Err(
-                        "IOPP CS: repeated symbol mismatch".into()
-                    );
+                    return Err("IOPP CS: repeated symbol mismatch".into());
                 }
             }
         }
@@ -10954,7 +10817,7 @@ impl IoppFold {
             stage_index,
             draws.len(),
             distinct.len(),
-            3*draws.len(),
+            3 * draws.len(),
         );
 
         // The next stage's mask rides with its
@@ -10990,56 +10853,39 @@ impl IoppFold {
             },
         ];
 
-        let shapes: Vec<_> =
-            notices.iter().map(|n| n.shape).collect();
+        let shapes: Vec<_> = notices.iter().map(|n| n.shape).collect();
 
         let first_tree = book.trees();
 
-        let ids = session.enter_send(
-            &mut book,
-            &notices,
-        )?;
+        let ids = session.enter_send(&mut book, &notices)?;
 
-        if ids.len() != 2
-            || book.trees() != first_tree+1
-        {
-            return Err(
-                "IOPP CS: SEND oracle inventory".into()
-            );
+        if ids.len() != 2 || book.trees() != first_tree + 1 {
+            return Err("IOPP CS: SEND oracle inventory".into());
         }
 
-        let roots = message(
-            proof,
-            chain,
-            seed_round,
-            "SEND seed",
-            RoundKind::Seed,
-        )?;
+        let roots = message(proof, chain, seed_round, "SEND seed", RoundKind::Seed)?;
 
-        let committed = chain.roots.get(first_tree)
+        let committed = chain
+            .roots
+            .get(first_tree)
             .ok_or("IOPP CS: missing new root")?;
 
-        if roots.len() != 32
-            || roots != committed.as_slice()
-        {
-            return Err(
-                "IOPP CS: new root mismatch".into()
-            );
+        if roots.len() != 32 || roots != committed.as_slice() {
+            return Err("IOPP CS: new root mismatch".into());
         }
 
         // SEND answers are closed by CS.
-        let record = chain.rounds.get(cs_round-1)
+        let record = chain
+            .rounds
+            .get(cs_round - 1)
             .ok_or("IOPP CS: missing round")?;
 
-        if record.round != cs_round as u64
-            || record.name != "CS"
-        {
-            return Err(
-                "IOPP CS: wrong round".into()
-            );
+        if record.round != cs_round as u64 || record.name != "CS" {
+            return Err("IOPP CS: wrong round".into());
         }
 
-        let end = record.message_offset
+        let end = record
+            .message_offset
             .checked_add(record.message_bytes)
             .ok_or("IOPP CS: message overflow")?;
 
@@ -11047,60 +10893,47 @@ impl IoppFold {
             .get(record.message_offset..end)
             .ok_or("IOPP CS: truncated answers")?;
 
-        let count: usize = shapes.iter()
-            .map(|s| s.answers as usize)
-            .sum();
+        let count: usize = shapes.iter().map(|s| s.answers as usize).sum();
 
-        if raw.len() != 24*count {
-            return Err(
-                "IOPP CS: SEND answer length".into()
-            );
+        if raw.len() != 24 * count {
+            return Err("IOPP CS: SEND answer length".into());
         }
 
-        let answers = raw.chunks_exact(24)
+        let answers = raw
+            .chunks_exact(24)
             .map(extension)
-            .collect::<Result<Vec<_>,_>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
 
-        let (bits,samples) = send::seed_shape(
-            session.statement().codes(),
-            &shapes,
-        );
+        let (bits, samples) = send::seed_shape(session.statement().codes(), &shapes);
 
-        let mut draw = chain.draw(seed_round as u64)
+        let mut draw = chain
+            .draw(seed_round as u64)
             .ok_or("IOPP CS: missing seed")?;
 
         let mut seeds = Vec::new();
 
         for _ in 0..samples {
             let z = (0..bits)
-                .map(|_| {
-                    draw.extension()
-                        .map_err(|e| e.to_string())
-                })
-                .collect::<Result<Vec<E>,String>>()?;
+                .map(|_| draw.extension().map_err(|e| e.to_string()))
+                .collect::<Result<Vec<E>, String>>()?;
 
-            let beta = draw.extension_nonzero()
-                .map_err(|e| e.to_string())?;
+            let beta = draw.extension_nonzero().map_err(|e| e.to_string())?;
 
-            seeds.push(SampleSeed { z,beta });
+            seeds.push(SampleSeed { z, beta });
         }
 
-        session.admit_send(
-            &ids,
-            &seeds,
-            &answers,
-        )?;
+        session.admit_send(&ids, &seeds, &answers)?;
 
         let carrying = ids[0];
         let fresh_mask = ids[1];
 
         let group = session.new_group(
-            &format!("IOPP stage {}",next_index),
+            &format!("IOPP stage {}", next_index),
             stage.code,
             stage.mask_code,
         )?;
 
-        session.join(group,carrying,false)?;
+        session.join(group, carrying, false)?;
 
         let rows = cs::switch_rows(
             session.statement(),
@@ -11111,43 +10944,32 @@ impl IoppFold {
             &symbols,
         )?;
 
-        let generators = 3*draws.len();
+        let generators = 3 * draws.len();
 
-        if rows.len() != 1+generators
+        if rows.len() != 1 + generators
             || rows[0].kind != RowKind::Plain
             || rows[0].target != single.target
-            || rows[1..].iter()
-                .any(|r| r.kind != RowKind::Generator)
+            || rows[1..].iter().any(|r| r.kind != RowKind::Generator)
         {
-            return Err(
-                "IOPP CS: transferred row inventory".into()
-            );
+            return Err("IOPP CS: transferred row inventory".into());
         }
 
-        for (i,y) in symbols.iter().enumerate() {
-            for (j,&v) in y.iter().enumerate() {
-                if rows[1+3*i+j].target != v {
-                    return Err(
-                        "IOPP CS: generator target mismatch".into()
-                    );
+        for (i, y) in symbols.iter().enumerate() {
+            for (j, &v) in y.iter().enumerate() {
+                if rows[1 + 3 * i + j].target != v {
+                    return Err("IOPP CS: generator target mismatch".into());
                 }
             }
         }
 
         for row in rows {
-            session.add_row(group,row)?;
+            session.add_row(group, row)?;
         }
 
-        let gr = session.statement()
-            .checked_group(group)?;
+        let gr = session.statement().checked_group(group)?;
 
-        if gr.members != [carrying]
-            || gr.rows.len() != 1+generators
-            || gr.in_run
-        {
-            return Err(
-                "IOPP CS: destination group inventory".into()
-            );
+        if gr.members != [carrying] || gr.rows.len() != 1 + generators || gr.in_run {
+            return Err("IOPP CS: destination group inventory".into());
         }
 
         // Embedded BAT; no extra transcript round.
@@ -11158,23 +10980,23 @@ impl IoppFold {
         if input.layout.k != expected_k
             || input.layout.h != stage.h
             || input.layout.members != [carrying]
-            || input.rows.len() != 1+count+generators
+            || input.rows.len() != 1 + count + generators
             || input.rows[0].kind != RowKind::Plain
-            || input.rows[1..1+count].iter()
+            || input.rows[1..1 + count]
+                .iter()
                 .any(|r| r.kind != RowKind::Sample)
-            || input.rows[1+count..].iter()
+            || input.rows[1 + count..]
+                .iter()
                 .any(|r| r.kind != RowKind::Generator)
         {
-            return Err(
-                "IOPP CS: embedded BAT inventory".into()
-            );
+            return Err("IOPP CS: embedded BAT inventory".into());
         }
 
         let mut expected = E::ZERO;
         let mut power = E::ONE;
 
         for r in &input.rows {
-            expected += power*r.target;
+            expected += power * r.target;
             power *= theta;
         }
 
@@ -11184,42 +11006,21 @@ impl IoppFold {
             layout: input.layout.clone(),
         };
 
-        let row = bat::combine(
-            session.statement(),
-            group,
-            input,
-            theta,
-        );
+        let row = bat::combine(session.statement(), group, input, theta);
 
-        if row.target != expected
-            || !row.kept.is_empty()
-        {
-            return Err(
-                "IOPP CS: embedded BAT recurrence".into()
-            );
+        if row.target != expected || !row.kept.is_empty() {
+            return Err("IOPP CS: embedded BAT recurrence".into());
         }
 
-        fold::fold_row_check(
-            session.statement(),
-            &fold_shape,
-            &row,
-        )?;
+        fold::fold_row_check(session.statement(), &fold_shape, &row)?;
 
         if !terminal {
-            fold::fold_shape_check(
-                session.statement(),
-                &fold_shape,
-            )?;
+            fold::fold_shape_check(session.statement(), &fold_shape)?;
         }
 
         println!(
             "IOPP_CS_ORACLES stage={} group={} tree={} carrying={} rider={} terminal={}",
-            next_index,
-            group,
-            first_tree,
-            carrying,
-            fresh_mask,
-            terminal,
+            next_index, group, first_tree, carrying, fresh_mask, terminal,
         );
 
         println!(
@@ -11227,7 +11028,7 @@ impl IoppFold {
             next_index,
             count,
             generators,
-            1+count+generators,
+            1 + count + generators,
         );
 
         println!(
@@ -11240,15 +11041,14 @@ impl IoppFold {
 
         println!(
             "IOPP_CS_GENERATORS_EXACT stage={} count={}",
-            next_index,
-            generators,
+            next_index, generators,
         );
 
         println!(
             "IOPP_CS_NATIVE from={} to={} next_round={} status=PASS",
             stage_index,
             next_index,
-            cs_round+1,
+            cs_round + 1,
         );
 
         Ok(IoppBat {
@@ -11261,7 +11061,7 @@ impl IoppFold {
             stage_index: next_index,
             fold_shape,
             row,
-            next_round: cs_round+1,
+            next_round: cs_round + 1,
         })
     }
 }
@@ -11273,30 +11073,21 @@ fn iopp_base_symbol(
     x: u64,
     m: &[E],
     r: &[E],
-) -> Result<E,String> {
-    if !code.ok()
-        || x >= code.n()
-        || m.len() as u64 != code.ell
-        || r.len() as u64 != code.r
-    {
-        return Err(
-            "BASE: invalid codeword geometry".into()
-        );
+) -> Result<E, String> {
+    if !code.ok() || x >= code.n() || m.len() as u64 != code.ell || r.len() as u64 != code.r {
+        return Err("BASE: invalid codeword geometry".into());
     }
 
-    let z = flashprove_iop::code::point(
-        code.log_n,
-        x,
-    );
+    let z = flashprove_iop::code::point(code.log_n, x);
 
     let mut acc = E::ZERO;
 
     for &v in m.iter().rev() {
-        acc = acc.scale(z)+v;
+        acc = acc.scale(z) + v;
     }
 
     for &v in r.iter().rev() {
-        acc = acc.scale(z)+v;
+        acc = acc.scale(z) + v;
     }
 
     Ok(acc)
@@ -11309,29 +11100,20 @@ fn iopp_base_symbol_generator(
     x: u64,
     m: &[E],
     r: &[E],
-) -> Result<E,String> {
-    if !code.ok()
-        || x >= code.n()
-        || m.len() as u64 != code.ell
-        || r.len() as u64 != code.r
-    {
-        return Err(
-            "BASE: invalid generator geometry".into()
-        );
+) -> Result<E, String> {
+    if !code.ok() || x >= code.n() || m.len() as u64 != code.ell || r.len() as u64 != code.r {
+        return Err("BASE: invalid generator geometry".into());
     }
 
-    let g =
-        flashprove_iop::foldeq::GeneratorRow::at(
-            code,x
-        );
+    let g = flashprove_iop::foldeq::GeneratorRow::at(code, x);
 
     let mut acc = E::ZERO;
 
-    for (j,&v) in m.iter().enumerate() {
+    for (j, &v) in m.iter().enumerate() {
         acc += v.scale(g.message(j as u64));
     }
 
-    for (j,&v) in r.iter().enumerate() {
+    for (j, &v) in r.iter().enumerate() {
         acc += v.scale(g.tail(j as u64));
     }
 
@@ -11346,25 +11128,17 @@ fn iopp_base_linear_check(
     target: E,
     target_star: E,
     lambda: E,
-) -> Result<E,String> {
-    if c.len() != m0.len()
-        || d.len() != m1.len()
-    {
-        return Err(
-            "BASE: linear geometry".into()
-        );
+) -> Result<E, String> {
+    if c.len() != m0.len() || d.len() != m1.len() {
+        return Err("BASE: linear geometry".into());
     }
 
-    let left =
-        flashprove_iop::ext::inner(c,m0)
-        + flashprove_iop::ext::inner(d,m1);
+    let left = flashprove_iop::ext::inner(c, m0) + flashprove_iop::ext::inner(d, m1);
 
-    let right = target_star+lambda*target;
+    let right = target_star + lambda * target;
 
     if left != right {
-        return Err(
-            "BASE: masked linear relation mismatch".into()
-        );
+        return Err("BASE: masked linear relation mismatch".into());
     }
 
     Ok(left)
@@ -11379,8 +11153,7 @@ impl IoppBat {
         self,
         proof: &[u8],
         chain: &ChainWalk,
-    ) -> Result<(PscSession,TreeBook),String> {
-
+    ) -> Result<(PscSession, TreeBook), String> {
         let IoppBat {
             mut session,
             book,
@@ -11394,11 +11167,12 @@ impl IoppBat {
             next_round,
         } = self;
 
-        let stage = *request.last
+        let stage = *request
+            .last
             .get(stage_index)
             .ok_or("BASE: missing terminal stage")?;
 
-        if stage_index+1 != request.last.len()
+        if stage_index + 1 != request.last.len()
             || stage.k != 0
             || stage.h != 0
             || fold_shape.code != stage.code
@@ -11406,71 +11180,46 @@ impl IoppBat {
             || fold_shape.layout.k != 1
             || fold_shape.layout.h != 0
             || fold_shape.layout.members != [carrying]
-            || fold_shape.layout.kept.iter()
-                .any(|&v| v)
+            || fold_shape.layout.kept.iter().any(|&v| v)
             || !row.kept.is_empty()
             || carrying == fresh_mask
         {
-            return Err(
-                "BASE: invalid terminal relation".into()
-            );
+            return Err("BASE: invalid terminal relation".into());
         }
 
-
-        spend_live_mask(
-            &mut session,
-            fresh_mask,
-            "BASE",
-        )?;
+        spend_live_mask(&mut session, fresh_mask, "BASE")?;
 
         let err = session
             .spend_as_mask(carrying)
             .err()
-            .ok_or(
-                "BASE: sampled oracle accepted as mask"
-            )?;
+            .ok_or("BASE: sampled oracle accepted as mask")?;
 
-        if err !=
-            "statement: a masking oracle is never sampled"
-        {
-            return Err(
-                "BASE: incorrect sampled-mask rejection".into()
-            );
+        if err != "statement: a masking oracle is never sampled" {
+            return Err("BASE: incorrect sampled-mask rejection".into());
         }
 
-        println!(
-            "MAIN_REQ_SAMPLED_MASK_REJECTED oracle={}",
-            carrying,
-        );
+        println!("MAIN_REQ_SAMPLED_MASK_REJECTED oracle={}", carrying,);
 
         if session.spend_as_mask(u32::MAX).is_ok() {
-            return Err(
-                "BASE: unknown mask accepted".into()
-            );
+            return Err("BASE: unknown mask accepted".into());
         }
 
         println!("MAIN_REQ_UNKNOWN_MASK_REJECTED=PASS");
 
         let st = session.statement();
 
-        let code = st.codes().base[
-            stage.code as usize
-        ];
+        let code = st.codes().base[stage.code as usize];
 
-        let mask = st.codes().mask[
-            stage.mask_code as usize
-        ];
+        let mask = st.codes().mask[stage.mask_code as usize];
 
         if mask.log_n > code.log_n {
-            return Err(
-                "BASE: incompatible mask code".into()
-            );
+            return Err("BASE: incompatible mask code".into());
         }
 
         let ordinary = st.checked_oracle(carrying)?;
         let star = st.checked_oracle(fresh_mask)?;
 
-        for oracle in [ordinary,star] {
+        for oracle in [ordinary, star] {
             let s = &oracle.shape;
 
             if s.code != Some(stage.code)
@@ -11479,9 +11228,7 @@ impl IoppBat {
                 || s.mask_rows != 1
                 || s.mask_code != Some(stage.mask_code)
             {
-                return Err(
-                    "BASE: invalid oracle geometry".into()
-                );
+                return Err("BASE: invalid oracle geometry".into());
             }
         }
 
@@ -11490,53 +11237,33 @@ impl IoppBat {
             || star.sampled
             || !star.groups.is_empty()
         {
-            return Err(
-                "BASE: invalid masking oracle".into()
-            );
+            return Err("BASE: invalid masking oracle".into());
         }
 
         if !st.checked_group(group)?.in_run {
-            return Err(
-                "BASE: group not batched".into()
-            );
+            return Err("BASE: group not batched".into());
         }
 
         // C++ iopp_last_rows(): the group layout
         // has k=1 even though the terminal oracle
         // has exactly one main row.
-        if !row.c.fits(1+code.log_ell())
-            || row.d.len() as u64 != mask.ell
-        {
-            return Err(
-                "BASE: input coefficient geometry".into()
-            );
+        if !row.c.fits(1 + code.log_ell()) || row.d.len() as u64 != mask.ell {
+            return Err("BASE: input coefficient geometry".into());
         }
 
         // Independent extraction before fix_low.
-        let expected_c: Vec<E> = (0..code.ell)
-            .map(|j| row.c.at(2*j))
-            .collect();
+        let expected_c: Vec<E> = (0..code.ell).map(|j| row.c.at(2 * j)).collect();
 
-        row.c.fix_low(
-            &[E::ZERO],
-            1,
-            E::ONE,
-        );
+        row.c.fix_low(&[E::ZERO], 1, E::ONE);
 
         if !row.c.fits(code.log_ell()) {
-            return Err(
-                "BASE: terminal form geometry".into()
-            );
+            return Err("BASE: terminal form geometry".into());
         }
 
-        let c: Vec<E> = (0..code.ell)
-            .map(|j| row.c.at(j))
-            .collect();
+        let c: Vec<E> = (0..code.ell).map(|j| row.c.at(j)).collect();
 
         if c != expected_c {
-            return Err(
-                "BASE: terminal form differential".into()
-            );
+            return Err("BASE: terminal form differential".into());
         }
 
         let d = row.d;
@@ -11554,7 +11281,7 @@ impl IoppBat {
 
         // Round 8020: masked target, then lambda.
         let lambda_round = next_round;
-        let base_round = lambda_round+1;
+        let base_round = lambda_round + 1;
 
         let raw = message(
             proof,
@@ -11566,7 +11293,8 @@ impl IoppBat {
 
         let target_star = extension(raw)?;
 
-        let lambda = chain.draw(lambda_round as u64)
+        let lambda = chain
+            .draw(lambda_round as u64)
             .ok_or("BASE: missing lambda")?
             .extension()
             .map_err(|e| e.to_string())?;
@@ -11586,21 +11314,19 @@ impl IoppBat {
         );
 
         // Round 8021: all messages, then all tails.
-        let record = chain.rounds
-            .get(base_round-1)
+        let record = chain
+            .rounds
+            .get(base_round - 1)
             .ok_or("BASE: missing round")?;
 
         if record.round != base_round as u64
             || record.name != "BASE"
             || record.kind != RoundKind::Positions
         {
-            return Err(
-                "BASE: incorrect terminal round".into()
-            );
+            return Err("BASE: incorrect terminal round".into());
         }
 
-        let total =
-            code.ell+mask.ell+code.r+mask.r;
+        let total = code.ell + mask.ell + code.r + mask.r;
 
         let want = usize::try_from(total)
             .map_err(|_| "BASE: element count")?
@@ -11608,12 +11334,11 @@ impl IoppBat {
             .ok_or("BASE: byte count overflow")?;
 
         if record.message_bytes != want {
-            return Err(
-                "BASE: masked payload length".into()
-            );
+            return Err("BASE: masked payload length".into());
         }
 
-        let end = record.message_offset
+        let end = record
+            .message_offset
             .checked_add(record.message_bytes)
             .ok_or("BASE: message overflow")?;
 
@@ -11621,13 +11346,14 @@ impl IoppBat {
             .get(record.message_offset..end)
             .ok_or("BASE: truncated payload")?;
 
-        let values = raw.chunks_exact(24)
+        let values = raw
+            .chunks_exact(24)
             .map(extension)
-            .collect::<Result<Vec<E>,_>>()?;
+            .collect::<Result<Vec<E>, _>>()?;
 
         let a = code.ell as usize;
-        let b = a+mask.ell as usize;
-        let t = b+code.r as usize;
+        let b = a + mask.ell as usize;
+        let t = b + code.r as usize;
 
         let m0 = &values[..a];
         let m1 = &values[a..b];
@@ -11645,17 +11371,9 @@ impl IoppBat {
 
         // First acceptance condition:
         // <c,M0'> + <d,M1'> = T* + lambda*T.
-        let left = iopp_base_linear_check(
-            &c,
-            &d,
-            m0,
-            m1,
-            row.target,
-            target_star,
-            lambda,
-        )?;
+        let left = iopp_base_linear_check(&c, &d, m0, m1, row.target, target_star, lambda)?;
 
-        let right = target_star+lambda*row.target;
+        let right = target_star + lambda * row.target;
 
         println!(
             "IOPP_BASE_LINEAR_LEFT={},{},{}",
@@ -11674,18 +11392,9 @@ impl IoppBat {
         println!("IOPP_BASE_LINEAR_AUTHENTICATION=PASS");
 
         // Negative test: corrupt masked target.
-        if iopp_base_linear_check(
-            &c,
-            &d,
-            m0,
-            m1,
-            row.target,
-            target_star+E::ONE,
-            lambda,
-        ).is_ok() {
-            return Err(
-                "BASE: bad masked target accepted".into()
-            );
+        if iopp_base_linear_check(&c, &d, m0, m1, row.target, target_star + E::ONE, lambda).is_ok()
+        {
+            return Err("BASE: bad masked target accepted".into());
         }
 
         println!("IOPP_BASE_BAD_TARGET_REJECTED=PASS");
@@ -11694,46 +11403,30 @@ impl IoppBat {
         // whose coefficient is nonzero.
         let mut modified = false;
 
-        if let Some(j) = c.iter()
-            .position(|&v| v != E::ZERO)
-        {
+        if let Some(j) = c.iter().position(|&v| v != E::ZERO) {
             let mut bad = m0.to_vec();
             bad[j] += E::ONE;
 
-            if iopp_base_linear_check(
-                &c,&d,&bad,m1,
-                row.target,target_star,lambda,
-            ).is_ok() {
-                return Err(
-                    "BASE: bad main message accepted".into()
-                );
+            if iopp_base_linear_check(&c, &d, &bad, m1, row.target, target_star, lambda).is_ok() {
+                return Err("BASE: bad main message accepted".into());
             }
 
             modified = true;
         }
 
-        if let Some(j) = d.iter()
-            .position(|&v| v != E::ZERO)
-        {
+        if let Some(j) = d.iter().position(|&v| v != E::ZERO) {
             let mut bad = m1.to_vec();
             bad[j] += E::ONE;
 
-            if iopp_base_linear_check(
-                &c,&d,m0,&bad,
-                row.target,target_star,lambda,
-            ).is_ok() {
-                return Err(
-                    "BASE: bad mask message accepted".into()
-                );
+            if iopp_base_linear_check(&c, &d, m0, &bad, row.target, target_star, lambda).is_ok() {
+                return Err("BASE: bad mask message accepted".into());
             }
 
             modified = true;
         }
 
         if !modified {
-            return Err(
-                "BASE: empty linear test".into()
-            );
+            return Err("BASE: empty linear test".into());
         }
 
         println!("IOPP_BASE_BAD_MESSAGE_REJECTED=PASS");
@@ -11741,38 +11434,31 @@ impl IoppBat {
         // Second acceptance condition:
         // authenticate every distinct opened
         // position of the terminal codewords.
-        let cp = book.place(carrying)
+        let cp = book
+            .place(carrying)
             .ok_or("BASE: missing carrying placement")?;
 
-        let sp = book.place(fresh_mask)
+        let sp = book
+            .place(fresh_mask)
             .ok_or("BASE: missing star placement")?;
 
-        if cp.tree != sp.tree
-            || cp.part == sp.part
-        {
-            return Err(
-                "BASE: incorrect commitment placement".into()
-            );
+        if cp.tree != sp.tree || cp.part == sp.part {
+            return Err("BASE: incorrect commitment placement".into());
         }
 
-        let openings: Vec<_> = chain.openings.iter()
-            .filter(|o| {
-                o.after_round == base_round as u64
-            })
+        let openings: Vec<_> = chain
+            .openings
+            .iter()
+            .filter(|o| o.after_round == base_round as u64)
             .collect();
 
-        if openings.len() != 1
-            || openings[0].tree != cp.tree
-        {
-            return Err(
-                "BASE: opening tree inventory".into()
-            );
+        if openings.len() != 1 || openings[0].tree != cp.tree {
+            return Err("BASE: opening tree inventory".into());
         }
 
         let opening = openings[0];
 
-        let mut distinct =
-            opening.draw_list.clone();
+        let mut distinct = opening.draw_list.clone();
 
         distinct.sort_unstable();
         distinct.dedup();
@@ -11780,69 +11466,37 @@ impl IoppBat {
         if distinct.is_empty()
             || distinct != opening.list
             || opening.draws != opening.draw_list.len()
-            || distinct.iter().any(
-                |&x| x >= code.n()
-            )
+            || distinct.iter().any(|&x| x >= code.n())
         {
-            return Err(
-                "BASE: invalid opening positions".into()
-            );
+            return Err("BASE: invalid opening positions".into());
         }
 
         let mut checked = 0_usize;
 
-        for (i,&x) in distinct.iter().enumerate() {
-            let (ym,yz) = cs_oracle_symbols(
-                st,
-                &book,
-                chain,
-                base_round as u64,
-                carrying,
-                x,
-            )?;
+        for (i, &x) in distinct.iter().enumerate() {
+            let (ym, yz) = cs_oracle_symbols(st, &book, chain, base_round as u64, carrying, x)?;
 
-            let (sm,sz) = cs_oracle_symbols(
-                st,
-                &book,
-                chain,
-                base_round as u64,
-                fresh_mask,
-                x,
-            )?;
+            let (sm, sz) = cs_oracle_symbols(st, &book, chain, base_round as u64, fresh_mask, x)?;
 
-            if ym.len() != 1
-                || yz.len() != 1
-                || sm.len() != 1
-                || sz.len() != 1
-            {
-                return Err(
-                    "BASE: opened symbol geometry".into()
-                );
+            if ym.len() != 1 || yz.len() != 1 || sm.len() != 1 || sz.len() != 1 {
+                return Err("BASE: opened symbol geometry".into());
             }
 
-            let zx = x & (mask.n()-1);
+            let zx = x & (mask.n() - 1);
 
-            for (j,cj,p,m,r,y,ys) in [
-                (0_usize,&code,x,m0,r0,ym[0],sm[0]),
-                (1_usize,&mask,zx,m1,r1,yz[0],sz[0]),
+            for (j, cj, p, m, r, y, ys) in [
+                (0_usize, &code, x, m0, r0, ym[0], sm[0]),
+                (1_usize, &mask, zx, m1, r1, yz[0], sz[0]),
             ] {
-                let encoded = iopp_base_symbol(
-                    cj,p,m,r,
-                )?;
+                let encoded = iopp_base_symbol(cj, p, m, r)?;
 
-                let independent =
-                    iopp_base_symbol_generator(
-                        cj,p,m,r,
-                    )?;
+                let independent = iopp_base_symbol_generator(cj, p, m, r)?;
 
                 if encoded != independent {
-                    return Err(format!(
-                        "BASE: encoding differential row={} x={}",
-                        j,p,
-                    ));
+                    return Err(format!("BASE: encoding differential row={} x={}", j, p,));
                 }
 
-                let expected = ys+lambda*y;
+                let expected = ys + lambda * y;
 
                 println!(
                     "IOPP_BASE_SYMBOL index={} row={} x={} encoded={},{},{} expected={},{},{}",
@@ -11858,10 +11512,7 @@ impl IoppBat {
                 );
 
                 if encoded != expected {
-                    return Err(format!(
-                        "BASE: encoding authentication row={} x={}",
-                        j,p,
-                    ));
+                    return Err(format!("BASE: encoding authentication row={} x={}", j, p,));
                 }
 
                 checked += 1;
@@ -11870,42 +11521,30 @@ impl IoppBat {
                     // Negative test: random-tail
                     // corruption must change encoding.
                     if r.is_empty() {
-                        return Err(
-                            "BASE: missing random tail".into()
-                        );
+                        return Err("BASE: missing random tail".into());
                     }
 
                     let mut bad = r.to_vec();
 
                     bad[0] += E::ONE;
 
-                    if iopp_base_symbol(
-                        cj,p,m,&bad,
-                    )? == expected {
-                        return Err(
-                            "BASE: bad tail accepted".into()
-                        );
+                    if iopp_base_symbol(cj, p, m, &bad)? == expected {
+                        return Err("BASE: bad tail accepted".into());
                     }
 
                     let mut bad_m = m.to_vec();
 
                     bad_m[0] += E::ONE;
 
-                    if iopp_base_symbol(
-                        cj,p,&bad_m,r,
-                    )? == expected {
-                        return Err(
-                            "BASE: bad encoded message accepted".into()
-                        );
+                    if iopp_base_symbol(cj, p, &bad_m, r)? == expected {
+                        return Err("BASE: bad encoded message accepted".into());
                     }
                 }
             }
         }
 
-        if checked != 2*distinct.len() {
-            return Err(
-                "BASE: incomplete encoding checks".into()
-            );
+        if checked != 2 * distinct.len() {
+            return Err("BASE: incomplete encoding checks".into());
         }
 
         println!(
@@ -11918,7 +11557,7 @@ impl IoppBat {
         println!(
             "IOPP_BASE_ENCODINGS_CHECKED={}/{}",
             checked,
-            2*distinct.len(),
+            2 * distinct.len(),
         );
 
         println!("IOPP_BASE_GENERATOR_DIFFERENTIAL=PASS");
@@ -11932,11 +11571,7 @@ impl IoppBat {
             println!("IOPP_BASE_GROUP_INVENTORY=PENDING");
         }
 
-        println!(
-            "IOPP_BASE_TRANSCRIPT_END round={}",
-            base_round,
-        );
-
+        println!("IOPP_BASE_TRANSCRIPT_END round={}", base_round,);
 
         // Audit all registered oracles without changing
         // any acceptance or membership condition.
@@ -11962,8 +11597,7 @@ impl IoppBat {
                 grouped_count += 1;
             }
 
-            let place = book.place(id)
-                .ok_or("LIFECYCLE: missing placement")?;
+            let place = book.place(id).ok_or("LIFECYCLE: missing placement")?;
 
             println!(
                 "MAIN_REQ_ORACLE id={} tree={} part={} code={:?} mask_code={:?} main_rows={} main_deg={} mask_rows={} answers={} sampled={} sample_rows={} groups={:?}",
@@ -12035,9 +11669,7 @@ impl IoppBat {
                 let o = st.checked_oracle(id)?;
 
                 if !o.groups.contains(&gid) {
-                    return Err(
-                        "LIFECYCLE: inconsistent membership".into()
-                    );
+                    return Err("LIFECYCLE: inconsistent membership".into());
                 }
             }
         }
@@ -12051,22 +11683,14 @@ impl IoppBat {
             ungrouped_unsampled.len(),
         );
 
-        println!(
-            "MAIN_REQ_UNGROUPED_SAMPLED_IDS={:?}",
-            ungrouped_sampled,
-        );
+        println!("MAIN_REQ_UNGROUPED_SAMPLED_IDS={:?}", ungrouped_sampled,);
 
-        println!(
-            "MAIN_REQ_UNGROUPED_UNSAMPLED_IDS={:?}",
-            ungrouped_unsampled,
-        );
+        println!("MAIN_REQ_UNGROUPED_UNSAMPLED_IDS={:?}", ungrouped_unsampled,);
 
         println!(
             "MAIN_REQ_GROUP_SUMMARY total={} started={}",
-            group_count,
-            started_count,
+            group_count, started_count,
         );
-
 
         let mut spent = Vec::new();
 
@@ -12078,47 +11702,27 @@ impl IoppBat {
 
             println!(
                 "MAIN_REQ_MASK_STATE oracle={} sampled={} answers={} spent={}",
-                id,
-                o.sampled,
-                o.shape.answers,
-                o.spent_as_mask,
+                id, o.sampled, o.shape.answers, o.spent_as_mask,
             );
 
             if o.spent_as_mask {
-                if o.sampled
-                    || o.shape.answers != 0
-                    || !o.groups.is_empty()
-                {
-                    return Err(
-                        "LIFECYCLE: invalid spent mask".into()
-                    );
+                if o.sampled || o.shape.answers != 0 || !o.groups.is_empty() {
+                    return Err("LIFECYCLE: invalid spent mask".into());
                 }
 
                 spent.push(id);
             }
 
-            if o.shape.answers == 0
-                && !o.sampled
-                && o.groups.is_empty()
-                && !o.spent_as_mask
-            {
-                return Err(format!(
-                    "LIFECYCLE: unused mask oracle {}",
-                    id,
-                ));
+            if o.shape.answers == 0 && !o.sampled && o.groups.is_empty() && !o.spent_as_mask {
+                return Err(format!("LIFECYCLE: unused mask oracle {}", id,));
             }
         }
 
         if spent != ungrouped_unsampled {
-            return Err(
-                "LIFECYCLE: incomplete mask consumption".into()
-            );
+            return Err("LIFECYCLE: incomplete mask consumption".into());
         }
 
-        println!(
-            "MAIN_REQ_SPENT_MASK_IDS={:?}",
-            spent,
-        );
+        println!("MAIN_REQ_SPENT_MASK_IDS={:?}", spent,);
 
         println!(
             "MAIN_REQ_MASK_CONSUMPTION={}/{}",
@@ -12134,52 +11738,30 @@ impl IoppBat {
         println!("IOPP_BASE_NATIVE=PASS");
         println!("MAIN_REQ_TERMINAL_RELATION=DISCHARGED");
 
-        Ok((session,book))
+        Ok((session, book))
     }
 }
 
 /// Consume a masking oracle at its actual operation.
-fn spend_live_mask(
-    session: &mut PscSession,
-    oracle: u32,
-    kind: &str,
-) -> Result<(), String> {
+fn spend_live_mask(session: &mut PscSession, oracle: u32, kind: &str) -> Result<(), String> {
     session.spend_as_mask(oracle)?;
 
-    if !session.statement()
-        .checked_oracle(oracle)?
-        .spent_as_mask
-    {
-        return Err(
-            "MASK: missing consumption state".into()
-        );
+    if !session.statement().checked_oracle(oracle)?.spent_as_mask {
+        return Err("MASK: missing consumption state".into());
     }
 
-    println!(
-        "MAIN_REQ_MASK_SPENT kind={} oracle={}",
-        kind,
-        oracle,
-    );
+    println!("MAIN_REQ_MASK_SPENT kind={} oracle={}", kind, oracle,);
 
     let err = session
         .spend_as_mask(oracle)
         .err()
-        .ok_or(
-            "MASK: duplicate consumption accepted"
-        )?;
+        .ok_or("MASK: duplicate consumption accepted")?;
 
-    if err !=
-        "statement: a masking oracle serves one block only"
-    {
-        return Err(
-            "MASK: incorrect reuse rejection".into()
-        );
+    if err != "statement: a masking oracle serves one block only" {
+        return Err("MASK: incorrect reuse rejection".into());
     }
 
-    println!(
-        "MAIN_REQ_MASK_REUSE_REJECTED oracle={}",
-        oracle,
-    );
+    println!("MAIN_REQ_MASK_REUSE_REJECTED oracle={}", oracle,);
 
     Ok(())
 }

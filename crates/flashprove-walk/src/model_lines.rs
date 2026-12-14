@@ -106,7 +106,10 @@ pub fn run_group(
 
                 if trace {
                     for (index, coefficient) in &a.entries {
-                        println!("LINE_RUST_COEF {q} {} {lam} {index} {coefficient:?}", seg.name);
+                        println!(
+                            "LINE_RUST_COEF {q} {} {lam} {index} {coefficient:?}",
+                            seg.name
+                        );
                     }
                 }
                 out.add_scaled(&a, E::ZERO - local.factor * wl);

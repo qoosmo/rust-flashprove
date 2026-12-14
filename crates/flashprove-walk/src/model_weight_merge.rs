@@ -184,7 +184,9 @@ fn merge_core(
     let target = state.slots.public_part(&start)?;
 
     let lk = expected_lk;
-    if diagnostic_dimension(chain, state.at)? != lk { return Err("MERGE: policy/transcript dimension mismatch".into()); }
+    if diagnostic_dimension(chain, state.at)? != lk {
+        return Err("MERGE: policy/transcript dimension mismatch".into());
+    }
 
     println!(
         "MODEL_WEIGHT_MERGE_PLAN claims={} lk={} first_slot={} dimension_source=policy",
@@ -298,11 +300,19 @@ fn merge_core(
         println!("MERGE_RUST beta 0 {beta:?}");
         println!("MERGE_RUST row_constant 0 {:?}", row.constant);
         println!("MERGE_SLOT {outgoing_slot}");
-        for (i, x) in reduction.point.iter().enumerate() { println!("MERGE_RUST point {i} {x:?}"); }
-        for (i, x) in coefficients.iter().enumerate() { println!("MERGE_RUST coefficient {i} {x:?}"); }
-        for (i, x) in claim_slots.iter().enumerate() { println!("MERGE_CLAIM {i} {x}"); }
+        for (i, x) in reduction.point.iter().enumerate() {
+            println!("MERGE_RUST point {i} {x:?}");
+        }
+        for (i, x) in coefficients.iter().enumerate() {
+            println!("MERGE_RUST coefficient {i} {x:?}");
+        }
+        for (i, x) in claim_slots.iter().enumerate() {
+            println!("MERGE_CLAIM {i} {x}");
+        }
         for (i, x) in &row.slots {
-            if *x != E::ZERO { println!("MERGE_RUST row_slot {i} {x:?}"); }
+            if *x != E::ZERO {
+                println!("MERGE_RUST row_slot {i} {x:?}");
+            }
         }
     }
 
@@ -325,9 +335,11 @@ pub fn run(
     policy: &[u8],
 ) -> Result<WeightMerge, String> {
     let lk = crate::model_weight_factors::policy_layout(policy)?.lk;
-    let end = stack.weights.checked_add(32).ok_or("MERGE: claim slot overflow")?;
-    if stack.ends.len() != 37 || end > state.next_slot
-    {
+    let end = stack
+        .weights
+        .checked_add(32)
+        .ok_or("MERGE: claim slot overflow")?;
+    if stack.ends.len() != 37 || end > state.next_slot {
         return Err("MERGE: initial state mismatch".into());
     }
 
@@ -361,10 +373,15 @@ pub fn run_without_embedding(
     policy: &[u8],
 ) -> Result<MergeCore, String> {
     let lk = crate::model_weight_factors::policy_layout(policy)?.lk;
-    let claim_end = stack.first_end.checked_add(stack.ends.len() as u32)
+    let claim_end = stack
+        .first_end
+        .checked_add(stack.ends.len() as u32)
         .ok_or("MERGE: STACK endpoint slot overflow")?;
     if stack.ends.len() != crate::model_stack::END_VALUES
-        || stack.weights.checked_add(crate::model_stack::WEIGHT_CLAIMS as u32) != Some(claim_end)
+        || stack
+            .weights
+            .checked_add(crate::model_stack::WEIGHT_CLAIMS as u32)
+            != Some(claim_end)
         || claim_end > state.next_slot
     {
         return Err("MERGE: initial non-embedding geometry".into());
@@ -450,10 +467,13 @@ impl MergeView<'_> {
     pub fn validate_group(&self, group: usize) -> Result<(), String> {
         let has_embedding = group == 0;
         let expected = 32 + usize::from(has_embedding);
-        if self.claim_slots.len() != expected || self.coefficients.len() != expected
-            || !(1..=32).contains(&self.rm.len()) || self.beta == E::ZERO
+        if self.claim_slots.len() != expected
+            || self.coefficients.len() != expected
+            || !(1..=32).contains(&self.rm.len())
+            || self.beta == E::ZERO
             || self.embedding_slot.is_some() != has_embedding
-            || self.coefficients.first() != Some(&E::ONE) {
+            || self.coefficients.first() != Some(&E::ONE)
+        {
             return Err("MERGE_VIEW: invalid geometry".into());
         }
         let first = self.claim_slots[0];
@@ -463,12 +483,18 @@ impl MergeView<'_> {
             }
         }
         let hp = (2 * self.rm.len() + 2) as u32;
-        let first_hp = self.outgoing_slot.checked_sub(hp).ok_or("MERGE_VIEW: outgoing slot underflow")?;
+        let first_hp = self
+            .outgoing_slot
+            .checked_sub(hp)
+            .ok_or("MERGE_VIEW: outgoing slot underflow")?;
         if self.claim_slots[31] >= first_hp || self.row.slots.contains_key(&self.outgoing_slot) {
             return Err("MERGE_VIEW: invalid outgoing slot".into());
         }
         if let Some(slot) = self.embedding_slot {
-            if slot.checked_add(1) != Some(first_hp) || self.claim_slots[32] != slot || slot <= self.claim_slots[31] {
+            if slot.checked_add(1) != Some(first_hp)
+                || self.claim_slots[32] != slot
+                || slot <= self.claim_slots[31]
+            {
                 return Err("MERGE_VIEW: embedding slot order".into());
             }
         }
@@ -525,7 +551,9 @@ pub fn run_head(
 
     println!(
         "H_WEIGHT_MERGE_NATIVE claims=1 lk={lk} outgoing_slot={} next_slot={} next_round={}",
-        result.outgoing_slot, state.next_slot, state.at + 1,
+        result.outgoing_slot,
+        state.next_slot,
+        state.at + 1,
     );
 
     Ok(result)

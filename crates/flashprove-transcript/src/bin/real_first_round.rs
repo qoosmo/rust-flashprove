@@ -27,10 +27,15 @@ fn read_trace(path: &str) -> Result<BTreeMap<String, String>, String> {
     Ok(items)
 }
 fn field<'a>(trace: &'a BTreeMap<String, String>, name: &str) -> Result<&'a str, String> {
-    trace.get(name).map(String::as_str).ok_or_else(|| format!("missing {name}"))
+    trace
+        .get(name)
+        .map(String::as_str)
+        .ok_or_else(|| format!("missing {name}"))
 }
 fn number(trace: &BTreeMap<String, String>, name: &str) -> Result<u64, String> {
-    field(trace, name)?.parse::<u64>().map_err(|_| format!("invalid number: {name}"))
+    field(trace, name)?
+        .parse::<u64>()
+        .map_err(|_| format!("invalid number: {name}"))
 }
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|v| format!("{v:02x}")).collect::<String>()
@@ -39,15 +44,18 @@ fn unhex(s: &str) -> Result<Vec<u8>, String> {
     if s.len() % 2 != 0 {
         return Err("odd-length hex".into());
     }
-    (0..s.len()).step_by(2).map(|i| {
-        u8::from_str_radix(&s[i..i + 2], 16).map_err(|e| e.to_string())
-    }).collect()
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(|e| e.to_string()))
+        .collect()
 }
 fn bytes(trace: &BTreeMap<String, String>, name: &str) -> Result<Vec<u8>, String> {
     unhex(field(trace, name)?)
 }
 fn digest(trace: &BTreeMap<String, String>, name: &str) -> Result<Digest, String> {
-    bytes(trace, name)?.try_into().map_err(|_| format!("{name} must have 32 bytes"))
+    bytes(trace, name)?
+        .try_into()
+        .map_err(|_| format!("{name} must have 32 bytes"))
 }
 fn same<T: PartialEq + std::fmt::Debug>(label: &str, actual: T, expected: T) -> Result<(), String> {
     if actual != expected {
@@ -73,11 +81,27 @@ fn verify(proof: &[u8], trace: &BTreeMap<String, String>) -> Result<(), String> 
         return Err("not a complete H821 proof frame and first-chain salt".into());
     }
     const LABEL_FIRST: u64 = 0x4652_4d01;
-    same("first-chain label", number(trace, "first_label")?, LABEL_FIRST)?;
-    same("first chain must be salted", number(trace, "first_salted")?, 1)?;
-    same("first-query record must be empty", number(trace, "first_record_len")?, 0)?;
+    same(
+        "first-chain label",
+        number(trace, "first_label")?,
+        LABEL_FIRST,
+    )?;
+    same(
+        "first chain must be salted",
+        number(trace, "first_salted")?,
+        1,
+    )?;
+    same(
+        "first-query record must be empty",
+        number(trace, "first_record_len")?,
+        0,
+    )?;
     let salt = digest(trace, "first_salt")?;
-    same("salt read independently from proof[12..44]", &proof[12..44], salt.as_slice())?;
+    same(
+        "salt read independently from proof[12..44]",
+        &proof[12..44],
+        salt.as_slice(),
+    )?;
 
     // The C++ binder supplies the actual parameters and statement encodings.
     // Rust independently hashes them: later work must encode those from the
@@ -96,13 +120,13 @@ fn verify(proof: &[u8], trace: &BTreeMap<String, String>) -> Result<(), String> 
         bytes(trace, "first_statement_serialized")?.as_slice(),
     )?;
     let run = run_value(LABEL_FIRST, &parameters, &salt).map_err(|e| e.to_string())?;
-    let rho0 = first_value(LABEL_FIRST, &parameters, &statement, Some(&run))
-        .map_err(|e| e.to_string())?;
+    let rho0 =
+        first_value(LABEL_FIRST, &parameters, &statement, Some(&run)).map_err(|e| e.to_string())?;
     same("first-query digest", rho0, digest(trace, "first_rho0")?)?;
 
     let kind = parse_kind(number(trace, "first_round_kind")?)?;
-    let work_bits = u8::try_from(number(trace, "first_round_work")?)
-        .map_err(|_| "work bits overflow")?;
+    let work_bits =
+        u8::try_from(number(trace, "first_round_work")?).map_err(|_| "work bits overflow")?;
     let nonce = number(trace, "first_round_nonce")?;
     let nonce_bytes = usize::try_from(number(trace, "first_round_nonce_bytes")?)
         .map_err(|_| "nonce width overflow")?;
@@ -112,26 +136,47 @@ fn verify(proof: &[u8], trace: &BTreeMap<String, String>) -> Result<(), String> 
     let message_len = usize::try_from(number(trace, "first_round_message_bytes")?)
         .map_err(|_| "message length overflow")?;
     let first = 44_usize;
-    let last = first.checked_add(message_len).ok_or("message offset overflow")?;
-    let message = proof.get(first..last).ok_or("first message truncated in proof")?;
-    same("first message read independently from proof", message, bytes(trace, "first_round_message")?.as_slice())?;
+    let last = first
+        .checked_add(message_len)
+        .ok_or("message offset overflow")?;
+    let message = proof
+        .get(first..last)
+        .ok_or("first message truncated in proof")?;
+    same(
+        "first message read independently from proof",
+        message,
+        bytes(trace, "first_round_message")?.as_slice(),
+    )?;
     if message.len() % 8 != 0 {
         return Err("first-round message is not word aligned".into());
     }
     if work_bits == 0 {
         same("nonce of round without work", nonce, 0)?;
     } else {
-        let nonce_end = last.checked_add(nonce_bytes).ok_or("nonce offset overflow")?;
-        let nonce_field = proof.get(last..nonce_end).ok_or("first-round nonce truncated in proof")?;
+        let nonce_end = last
+            .checked_add(nonce_bytes)
+            .ok_or("nonce offset overflow")?;
+        let nonce_field = proof
+            .get(last..nonce_end)
+            .ok_or("first-round nonce truncated in proof")?;
         let mut b = [0_u8; 8];
         b[..nonce_bytes].copy_from_slice(nonce_field);
-        same("nonce read independently from proof", u64::from_le_bytes(b), nonce)?;
+        same(
+            "nonce read independently from proof",
+            u64::from_le_bytes(b),
+            nonce,
+        )?;
     }
 
     let mut chain = Chain::new(LABEL_FIRST, rho0).map_err(|e| e.to_string())?;
-    let mut draw = chain.close_round(message, kind, work_bits, nonce)
+    let mut draw = chain
+        .close_round(message, kind, work_bits, nonce)
         .map_err(|e| format!("first real round rejected by Rust: {e}"))?;
-    same("first-round state digest", *chain.value(), digest(trace, "first_rho1")?)?;
+    same(
+        "first-round state digest",
+        *chain.value(),
+        digest(trace, "first_rho1")?,
+    )?;
 
     let mut count = 0;
     for i in 1..=3 {
@@ -146,7 +191,11 @@ fn verify(proof: &[u8], trace: &BTreeMap<String, String>) -> Result<(), String> 
             } else {
                 draw.extension().map_err(|e| e.to_string())?
             };
-            let actual = x.0.iter().map(|c| c.value().to_string()).collect::<Vec<_>>().join(",");
+            let actual =
+                x.0.iter()
+                    .map(|c| c.value().to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
             same(&key, actual.as_str(), expected.as_str())?;
             count += 1;
         } else {
@@ -156,12 +205,16 @@ fn verify(proof: &[u8], trace: &BTreeMap<String, String>) -> Result<(), String> 
     // The first two proof rounds contain no file-only opening or interleaved
     // transcript bytes. Verify that the next C++-absorbed message is exactly
     // the next contiguous proof slice, rather than trusting the trace alone.
-    let second_first = last.checked_add(if work_bits > 0 { nonce_bytes } else { 0 })
+    let second_first = last
+        .checked_add(if work_bits > 0 { nonce_bytes } else { 0 })
         .ok_or("second-round start overflow")?;
     let second_len = usize::try_from(number(trace, "second_round_message_bytes")?)
         .map_err(|_| "second message length overflow")?;
-    let second_last = second_first.checked_add(second_len).ok_or("second message offset overflow")?;
-    let second_message = proof.get(second_first..second_last)
+    let second_last = second_first
+        .checked_add(second_len)
+        .ok_or("second message offset overflow")?;
+    let second_message = proof
+        .get(second_first..second_last)
         .ok_or("second message truncated in proof")?;
     same(
         "second prover message read independently from proof",
@@ -180,15 +233,28 @@ fn verify(proof: &[u8], trace: &BTreeMap<String, String>) -> Result<(), String> 
     if second_work_bits == 0 {
         same("second round without work has no nonce", second_nonce, 0)?;
     } else {
-        let end = second_last.checked_add(second_nonce_bytes).ok_or("second nonce overflow")?;
-        let from_proof = proof.get(second_last..end).ok_or("second nonce cut short")?;
+        let end = second_last
+            .checked_add(second_nonce_bytes)
+            .ok_or("second nonce overflow")?;
+        let from_proof = proof
+            .get(second_last..end)
+            .ok_or("second nonce cut short")?;
         let mut word = [0_u8; 8];
         word[..second_nonce_bytes].copy_from_slice(from_proof);
-        same("second nonce read from proof", u64::from_le_bytes(word), second_nonce)?;
+        same(
+            "second nonce read from proof",
+            u64::from_le_bytes(word),
+            second_nonce,
+        )?;
     }
-    let mut second_draw = chain.close_round(second_message, second_kind, second_work_bits, second_nonce)
+    let mut second_draw = chain
+        .close_round(second_message, second_kind, second_work_bits, second_nonce)
         .map_err(|e| format!("second real round rejected by Rust: {e}"))?;
-    same("second-round transcript state", *chain.value(), digest(trace, "second_rho2")?)?;
+    same(
+        "second-round transcript state",
+        *chain.value(),
+        digest(trace, "second_rho2")?,
+    )?;
     let mut second_samples = 0;
     for i in 1..=3 {
         let key = format!("second_sample_{i}");
@@ -202,7 +268,11 @@ fn verify(proof: &[u8], trace: &BTreeMap<String, String>) -> Result<(), String> 
             } else {
                 second_draw.extension().map_err(|e| e.to_string())?
             };
-            let actual = x.0.iter().map(|c| c.value().to_string()).collect::<Vec<_>>().join(",");
+            let actual =
+                x.0.iter()
+                    .map(|c| c.value().to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
             same(&key, actual.as_str(), expected.as_str())?;
             second_samples += 1;
         } else {
@@ -210,7 +280,10 @@ fn verify(proof: &[u8], trace: &BTreeMap<String, String>) -> Result<(), String> 
         }
     }
     println!("REAL_FIRST_TWO_ROUNDS_OK");
-    println!("proof_leaf_index={}", u32::from_le_bytes(proof[8..12].try_into().expect("four bytes")));
+    println!(
+        "proof_leaf_index={}",
+        u32::from_le_bytes(proof[8..12].try_into().expect("four bytes"))
+    );
     println!("first_round_name={}", field(trace, "first_round_name")?);
     println!("first_round_message_bytes={message_len}");
     println!("rho0={}", hex(&rho0));
@@ -218,7 +291,10 @@ fn verify(proof: &[u8], trace: &BTreeMap<String, String>) -> Result<(), String> 
     println!("second_round_name={}", field(trace, "second_round_name")?);
     println!("second_round_message_bytes={second_len}");
     println!("rho2={}", hex(chain.value()));
-    println!("sampled_extension_challenges_checked={}", count + second_samples);
+    println!(
+        "sampled_extension_challenges_checked={}",
+        count + second_samples
+    );
     println!("scope=FIRST_TWO_ROUNDS_ONLY_NOT_A_PROOF_VERDICT");
     Ok(())
 }

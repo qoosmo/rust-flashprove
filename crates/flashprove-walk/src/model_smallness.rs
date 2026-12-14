@@ -62,8 +62,8 @@ pub(crate) fn geometry(
     let tau = policy_number(policy, "tau")?;
     let lmb = policy_number(policy, "lmb")?;
 
-    let expected_b=model.table("b-bits-0")?.len;
-    if tau != 128 || !matches!(lmb,13|16) || b_columns as u64 != expected_b {
+    let expected_b = model.table("b-bits-0")?.len;
+    if tau != 128 || !matches!(lmb, 13 | 16) || b_columns as u64 != expected_b {
         return Err("SMALLNESS: unsupported reference geometry".into());
     }
 
@@ -287,7 +287,10 @@ pub fn run_group(
             );
         }
         for (i, chunk) in result.trits.chunks(4096).enumerate() {
-            let digits: String = chunk.iter().map(|&t| char::from(b'0' + (t + 1) as u8)).collect();
+            let digits: String = chunk
+                .iter()
+                .map(|&t| char::from(b'0' + (t + 1) as u8))
+                .collect();
             println!("G{model_group}_SMALLNESS_TRACE_TRITS {} {digits}", i * 4096);
         }
     }

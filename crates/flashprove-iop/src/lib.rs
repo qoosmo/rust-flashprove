@@ -35,16 +35,16 @@ pub mod laid_tensor;
 pub mod lin;
 pub mod mask;
 pub mod psc;
-pub mod psc_session;
-pub mod psc_rows;
 pub mod psc_product;
 pub mod psc_relations;
+pub mod psc_rows;
+pub mod psc_session;
 pub mod psc_weights;
 pub mod relation;
 pub mod req;
 pub mod req_bound;
-pub mod req_layout;
 pub mod req_equation;
+pub mod req_layout;
 pub mod send;
 pub mod shapes;
 pub mod split;
@@ -119,18 +119,18 @@ pub(crate) fn put(out: &mut Vec<u8>, x: u64) {
 
 pub mod hidden;
 pub mod lookup_forest;
+pub mod lookup_join;
 pub mod lookup_planes;
 pub mod lookup_tables;
 pub mod lookup_u3;
-pub mod lookup_join;
 pub mod model_access;
-pub mod model_plan;
 pub mod model_line;
 pub mod model_norm;
-pub mod weight_layout;
+pub mod model_plan;
 pub mod smallness;
-pub mod smallness_ties;
 pub mod smallness_reads;
+pub mod smallness_ties;
+pub mod weight_layout;
 
 pub mod attention_sc;
 

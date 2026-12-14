@@ -151,9 +151,16 @@ impl DigitForest {
         if std::env::var_os("FP_MIG01_DIGIT_FOREST_TRACE").is_some() {
             println!(
                 "{group}_DIGIT_TRACE_GEOMETRY 2 {} {} {} {} {} {} {} {} {} {}",
-                geometry.dt, geometry.rk, geometry.nt, geometry.v, geometry.d,
-                geometry.padding_per_call, geometry.padding_per_call, self.first_slot,
-                state.next_slot, geometry.equations(),
+                geometry.dt,
+                geometry.rk,
+                geometry.nt,
+                geometry.v,
+                geometry.d,
+                geometry.padding_per_call,
+                geometry.padding_per_call,
+                self.first_slot,
+                state.next_slot,
+                geometry.equations(),
             );
             let emit = |kind: &str, row, index, value: flashprove_field::Ext3| {
                 let [a, b, c] = value.0.map(flashprove_field::Fp::value);
@@ -161,14 +168,22 @@ impl DigitForest {
             };
             emit("theta", 0, 0, self.theta);
             emit("alpha", 0, 0, self.alpha);
-            emit("padding", 0, 0, padding_factor(&geometry, self.theta, self.alpha));
+            emit(
+                "padding",
+                0,
+                0,
+                padding_factor(&geometry, self.theta, self.alpha),
+            );
             emit("leaves_a", 0, 0, self.leaves_a);
             for (row, point) in [
                 &self.key.rho,
                 &self.table_point,
                 &self.leaves.pending_leaf.point,
                 &self.leaves.bit_point,
-            ].into_iter().enumerate() {
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 for (index, &value) in point.iter().enumerate() {
                     emit("point", row, index as u64, value);
                 }
@@ -239,8 +254,12 @@ pub fn run(
 
     // This implementation has two digit calls and one tree-selection bit.
     // Reject layouts requiring multiple trees per call.
-    if g.rk != 1 || g.nt != 2 || g.d != 11 || smallness.plan.tau != 128
-        || state.next_slot != smallness.first_slot {
+    if g.rk != 1
+        || g.nt != 2
+        || g.d != 11
+        || smallness.plan.tau != 128
+        || state.next_slot != smallness.first_slot
+    {
         return Err("DIGIT_FOREST: unsupported two-call geometry".into());
     }
 
