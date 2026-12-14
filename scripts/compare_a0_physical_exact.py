@@ -7,6 +7,7 @@ No randomized sampling.
 No reference coefficients enter the Rust verifier.
 """
 
+from array import array
 from pathlib import Path
 from collections import defaultdict
 import re
@@ -70,11 +71,37 @@ def put(data, key, value):
     data[key] = canonical(value)
 
 
+class PackedFactors:
+    """Keep each factor in a contiguous buffer of three limbs per coefficient."""
+
+    def __init__(self):
+        self.buffers = {}
+        self.count = 0
+
+    def reserve(self, term, rows, columns):
+        for axis, size in (("row", rows), ("col", columns)):
+            self.buffers[(*term, axis)] = array("Q", [P]) * (3 * size)
+
+    def append(self, key, value):
+        *term, index = key
+        data = self.buffers[tuple(term)]
+        offset = index * 3
+        assert data[offset] == P, ("duplicate coefficient", key)
+        data[offset], data[offset + 1], data[offset + 2] = canonical(value)
+        self.count += 1
+
+    def __getitem__(self, key):
+        *term, index = key
+        data = self.buffers[tuple(term)]
+        offset = index * 3
+        return data[offset], data[offset + 1], data[offset + 2]
+
+
 def read_rust(path, expected, group):
     arrays = defaultdict(list)
 
     inventory = {}
-    factors = {}
+    factors = PackedFactors()
     ends = []
 
     for line in Path(path).open():
@@ -102,6 +129,7 @@ def read_rust(path, expected, group):
             inventory[t] = key, nr, nc
 
             arrays[key].append(t)
+            factors.reserve((t,), nr, nc)
 
         elif p[0] == f"{group}_PHYS_RUST":
             kind = p[1]
@@ -123,7 +151,7 @@ def read_rust(path, expected, group):
                 ))
             )
 
-            put(factors, (t, kind, j), value)
+            factors.append((t, kind, j), value)
 
         elif p[0] == f"{group}_PHYS_RUST_END":
             assert len(p) == 2
@@ -145,17 +173,8 @@ def read_rust(path, expected, group):
 
         count += nt * (nr + nc)
 
-        for t in arrays[key]:
-            for kind, size in [
-                ("row", nr), ("col", nc)
-            ]:
-                for j in range(size):
-                    assert (t, kind, j) in factors, (
-                        "missing Rust coefficient",
-                        key, t, kind, j,
-                    )
-
-    assert len(factors) == count
+    # Every entry is in bounds and unique, so the exact total implies completeness.
+    assert factors.count == count
 
     print(f"{group}_RUST_FACTOR_RECORDS", count)
 
@@ -166,7 +185,7 @@ def read_cpp(path, expected, group):
     arrays = defaultdict(list)
 
     inventory = {}
-    factors = {}
+    factors = PackedFactors()
     ends = []
 
     for line in Path(path).open():
@@ -195,9 +214,9 @@ def read_cpp(path, expected, group):
 
             inventory[t] = key, nr, nc, nt
 
-            arrays[key].extend(
-                (t, k) for k in range(nt)
-            )
+            for k in range(nt):
+                arrays[key].append((t, k))
+                factors.reserve((t, k), nr, nc)
 
         elif p[0] == f"{group}_PHYS_CPP":
             assert len(p) == 8, line
@@ -219,11 +238,7 @@ def read_cpp(path, expected, group):
 
             value = tuple(map(int, (x, y, z)))
 
-            put(
-                factors,
-                (t, k, kind, j),
-                value,
-            )
+            factors.append((t, k, kind, j), value)
 
         elif p[0] == f"{group}_PHYS_CPP_END":
             ends.append(p[1:])
@@ -246,19 +261,7 @@ def read_cpp(path, expected, group):
 
         count += nt * (nr + nc)
 
-        for t, k in arrays[key]:
-            for kind, size in [
-                ("row", nr), ("col", nc)
-            ]:
-                for j in range(size):
-                    assert (
-                        t, k, kind, j
-                    ) in factors, (
-                        "missing C++ coefficient",
-                        key, t, k, kind, j,
-                    )
-
-    assert len(factors) == count
+    assert factors.count == count
 
     print(f"{group}_CPP_FACTOR_RECORDS", count)
 

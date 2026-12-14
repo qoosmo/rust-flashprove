@@ -65,12 +65,15 @@ def inv(a):
 
 def dot(a, b):
     assert len(a) == len(b)
-    out = Z
+    c0 = c1 = c2 = 0
 
-    for x, y in zip(a, b):
-        out = add(out, mul(x, y))
+    # Reduce the accumulated cubic-field product once per limb.
+    for (x, y, z), (u, v, w) in zip(a, b):
+        c0 += x*u + 2*(y*w + z*v)
+        c1 += x*v + y*u + 2*z*w
+        c2 += x*w + y*v + z*u
 
-    return out
+    return c0 % P, c1 % P, c2 % P
 
 
 def reduce(row, basis):
