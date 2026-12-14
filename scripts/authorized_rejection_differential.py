@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from pathlib import Path
 import runpy
+import struct
 import subprocess
 import tempfile
 
@@ -13,6 +14,7 @@ from differential_smoke import PINNED_UPSTREAM, final_line
 
 HELPER = "examples/rejected-proofs/try_altered_copies.py"
 EXTENDED_TABLE = "every_kind_of_item.tsv"
+PORTABLE_BOUNDARIES = frozenset(("K16", "K21", "E09", "E20", "P19", "P20", "P21", "Y03"))
 FILES = (
     "ivk/key.bin", "ivk/leaf/0.bin", "example.proof", "example.req",
     "example.y", "config/policy.txt", "config/layout.txt", "config/KL.bin",
@@ -80,6 +82,48 @@ def compare(args, upstream_case, fixture, auth, policy, case):
     return ok, f"{fixture.name} / {name}: C++={cpp_line}; Rust={rust_line}"
 
 
+def full_size_boundary_rows(table, fixture):
+    # Select rows whose original byte preconditions also apply to the full-size files.
+    rows = [
+        row for row in table.read_text().splitlines()
+        if row.split(":", 1)[0] in PORTABLE_BOUNDARIES
+    ]
+    if len(rows) != len(PORTABLE_BOUNDARIES):
+        raise ValueError("missing portable rows in pinned mutation table")
+    request = (fixture / "example.req").read_bytes()
+    reply = (fixture / "example.y").read_bytes()
+    if len(request) < 12 or len(request) % 4 or len(reply) != 4:
+        raise ValueError(f"invalid request or reply shape: {fixture}")
+    # A request stores T tokens, then r and e, as little-endian u32 words.
+    tokens = len(request) // 4 - 2
+    policy = (fixture / "config/policy.txt").read_text()
+    sizes = [int(line.split()[1]) for line in policy.splitlines() if line.startswith("V ")]
+    if len(sizes) != 1:
+        raise ValueError(f"expected one vocabulary size: {fixture}")
+    vocabulary = sizes[0]
+
+    def replace(case, file, source, offset, value, expected):
+        original = source[offset:offset + 4].hex()
+        replacement = struct.pack("<I", value).hex()
+        rows.append(
+            f"{case}\t{file}\tbyte {offset}\tput {replacement} over {original}\tNO: {expected}"
+        )
+
+    replace(
+        "R03: checked positions exceed the context", "example.req",
+        request, len(request) - 4, tokens + 1, "statement-range",
+    )
+    replace(
+        "R04: last request token is one past the vocabulary", "example.req",
+        request, (tokens - 1) * 4, vocabulary, "token-range",
+    )
+    replace(
+        "Y02: next token is one past the vocabulary", "example.y",
+        reply, 0, vocabulary, "token-range",
+    )
+    return "\n".join(rows) + "\n"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("upstream", "cpp", "rust", "fixture-helper"):
@@ -88,6 +132,11 @@ def main():
     parser.add_argument("--full-size", action="store_true", help="apply the pinned mutation tables to the full-size profiles")
     parser.add_argument("--profile", choices=("accepted-proof", "accepted-proof-clipped-gap", "full-size", "full-size-clipped-gap"))
     parser.add_argument("--rejections-only", action="store_true")
+    parser.add_argument(
+        "--full-size-boundaries",
+        action="store_true",
+        help="run the portable and geometry-derived extended boundary cases",
+    )
     parser.add_argument(
         "--extended",
         action="store_true",
@@ -100,12 +149,16 @@ def main():
         help="select an extended table case by ID, for example K16 (repeatable)",
     )
     args = parser.parse_args()
+    if args.full_size_boundaries:
+        if args.extended or args.profile in ("accepted-proof", "accepted-proof-clipped-gap"):
+            parser.error("--full-size-boundaries requires full-size profiles")
+        args.full_size = True
     if args.extended:
         if args.full_size or args.profile not in (None, "accepted-proof"):
             parser.error("--extended requires the accepted-proof fixture")
         args.profile = "accepted-proof"
-    elif args.case:
-        parser.error("--case requires --extended")
+    elif args.case and not args.full_size_boundaries:
+        parser.error("--case requires --extended or --full-size-boundaries")
     if args.full_size and args.profile and not args.profile.startswith("full-size"):
         parser.error("--full-size requires a full-size profile")
     if args.jobs < 1:
@@ -143,7 +196,7 @@ def main():
             table = upstream["TABLES"]["accepted-proof"]
         if args.profile and args.profile != profile:
             continue
-        if args.extended:
+        if args.extended or args.full_size_boundaries:
             table = EXTENDED_TABLE
         fixture = args.upstream / "examples" / profile
         verify_fixture(args.upstream, fixture)
@@ -159,7 +212,13 @@ def main():
         if len(auth) != 2 or any(len(digest) != 64 for digest in auth):
             raise ValueError(f"invalid fixture authorization for {profile}")
         policy_words, expected = fixture_policy()
-        cases = list(upstream["cases"](args.cpp, table_path))
+        if args.full_size_boundaries:
+            with tempfile.TemporaryDirectory(prefix="flashprove-boundaries-") as scratch:
+                boundary_path = Path(scratch) / "boundaries.tsv"
+                boundary_path.write_text(full_size_boundary_rows(table_path, fixture))
+                cases = list(upstream["cases"](args.cpp, boundary_path))
+        else:
+            cases = list(upstream["cases"](args.cpp, table_path))
         if args.case:
             indexed = {case[0].split(":", 1)[0]: case for case in cases}
             unknown = set(args.case) - indexed.keys()

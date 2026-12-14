@@ -4,7 +4,7 @@ The harness runs the two default pinned upstream rejection tables against the C+
 
 The harness checks the upstream mutation helper and tables against the pinned Git objects, and it checks fixture SHA-256 hashes before reading test authorization. The expected Rust configuration and leaf digests come from the genuine pinned fixture and stay fixed across mutations. Both binaries receive the same inputs, including the same changed commitment ID for the ID test.
 
-The default invocation covers the two small-model profiles. Use `--full-size` for the full-size exact and clipped-gap profiles. Both full-size requests authenticate a next token, so their ten mutations use the pinned table with the next-token case. The 79-row extended upstream table embeds exact offsets and byte preconditions for the small exact fixture. Applying its scenarios to full-size proofs requires a new position-derived corpus.
+The default invocation covers the two small-model profiles. Use `--full-size` for the full-size exact and clipped-gap profiles. Both full-size requests authenticate a next token, so their ten mutations use the pinned table with the next-token case. The 79-row extended upstream table embeds exact offsets and byte preconditions for the small exact fixture. The [full-size boundary differential](FULL-SIZE-BOUNDARY-DIFFERENTIAL.md) adds portable header and length cases plus geometry-derived range cases.
 
 On both full-size profiles, Rust and pinned C++ agreed on all ten rejections.
 
@@ -66,5 +66,4 @@ python3 scripts/authorized_rejection_differential.py \
 ```
 
 Run the entire pinned table with its positive control by omitting
-`--rejections-only` and the `--case` arguments. The full-size corpus
-continues to use the fixture-independent mutation table.
+`--rejections-only` and the `--case` arguments. The full-size base corpus uses the fixture-independent mutation table. Add `--full-size-boundaries` in a separate run to exercise the additional admission and range cases.
