@@ -39,3 +39,32 @@ memory-constrained host. Use `--profile full-size-clipped-gap` or
 `--profile full-size` to run one full-size profile. The
 `--rejections-only` option skips the positive control when the public
 verdict is captured by a coefficient comparison run.
+
+## Extended exact-fixture corpus
+
+The pinned `every_kind_of_item.tsv` table uses byte offsets and expected
+original bytes specific to `accepted-proof`. The harness's `--extended`
+mode selects that fixture and checks the table against the pinned Git
+object before the upstream helper generates any altered copies. The
+harness keeps fixture authorization fixed for every mutation.
+
+The complete run passed **80/80** against pinned C++. The genuine small
+exact proof passed, and all 79 mutations produced the expected refusal.
+The initial run exposed an internal panic on K08. The KEY path unwrapped
+an error from its binding-tree parser when the supplied slot lay outside
+the tree. The verifier now propagates that error as a typed KEY rejection.
+The short admission and range slice also passed **11/11**.
+
+```bash
+python3 scripts/authorized_rejection_differential.py \
+  --extended --rejections-only \
+  --case K16 --case K21 --case E09 --case E20 --case P19 --case P20 \
+  --case P21 --case R03 --case R04 --case Y02 --case Y03 \
+  --upstream "$UPSTREAM" --cpp "$CP_VERIFY" \
+  --rust target/release/flashprove \
+  --fixture-helper target/release/examples/mig01_fixture --jobs 3
+```
+
+Run the entire pinned table with its positive control by omitting
+`--rejections-only` and the `--case` arguments. The full-size corpus
+continues to use the fixture-independent mutation table.
