@@ -1,6 +1,7 @@
 // File-only LOC opening vector from pinned C++ EngineCpu and write_opening.
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include "engine/engine_cpu.h"
 #include "iop/single_rows.h"
 
@@ -21,7 +22,8 @@ static Table table(unsigned degree, size_t length, u64 first) {
   return values;
 }
 
-int main(int argc, char **) {
+int main(int argc, char **argv) {
+  const bool adopt = argc == 2 && std::strcmp(argv[1], "adopt") == 0;
   const PositionList original = PositionList::from_draws({15, 8, 0, 8}, 4);
   Digest run, configuration;
   u8 digest[DIGEST_BYTES];
@@ -36,7 +38,7 @@ int main(int argc, char **) {
   main.code = 0;
   main.main_rows = 1;
   mask.mask_rows = 1;
-  mask.answers = 0;
+  mask.answers = adopt ? 1 : 0;
   std::vector<OracleId> ids;
   book.enter(statement, {{main, 0}, {mask, 0}, {mask, 1}}, ids);
 
@@ -57,6 +59,7 @@ int main(int argc, char **) {
     mask.mask_tail = table(3, 4, 30 + 100 * tree);
     Digest root;
     const CommitId id = cpu.commit(parts, shape, coins, root);
+    book.set_root(tree, root);
     const PositionList own = tree == 0 ? original : original.short_list(3);
     Opening opening;
     cpu.open(id, own, opening);
@@ -64,6 +67,27 @@ int main(int argc, char **) {
     write_opening(proof, shape, own, opening);
     cpu.close(id);
     openings.push_back(std::move(opening));
+  }
+  if (adopt) {
+    Statement continued(codes);
+    TreeBook target(40, configuration, configuration);
+    std::vector<OracleId> target_ids;
+    target.enter(continued, {{mask, 0}}, target_ids);
+    target.adopt(0, book.tree(1));
+    book.count_opening(statement, 1);
+    *book.tree(1).positions += book.list_for(1, original).size();
+    target.count_opening(continued, 0);
+    *target.tree(0).positions += target.list_for(0, original).size();
+    if (target.tree(0).shape.tree_number != 1 ||
+        *book.tree(1).lists != 2 || *book.tree(1).positions != 4 ||
+        *target.tree(0).lists != 2 || *target.tree(0).positions != 4)
+      std::abort();
+    Writer adopted;
+    write_opening(adopted, target.tree(0).shape, target.list_for(0, original), openings[1]);
+    for (size_t i = 0; i < adopted.size(); ++i)
+      std::printf("%02x", static_cast<unsigned>(adopted.data()[i]));
+    std::puts("");
+    return 0;
   }
   if (argc == 2) {
     Opened opened;

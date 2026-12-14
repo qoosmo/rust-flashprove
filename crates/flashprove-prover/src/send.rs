@@ -87,6 +87,198 @@ fn fill_send_sample_pads_from(
     Ok(())
 }
 
+/// Errors from drawing and checking an indexed SEND mask table.
+#[derive(Debug, PartialEq, Eq)]
+pub enum IndexedSendMaskError {
+    Shape,
+    Allocation,
+    Coins(crate::coins::NumberedCoinError),
+    MaskChanged,
+    TailChanged,
+    PadChanged,
+}
+
+impl fmt::Display for IndexedSendMaskError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Shape => f.write_str("invalid indexed SEND mask geometry"),
+            Self::Allocation => f.write_str("could not allocate indexed SEND mask"),
+            Self::Coins(error) => write!(f, "indexed SEND coin error: {error:?}"),
+            Self::MaskChanged => f.write_str("held SEND mask differs from its draw"),
+            Self::TailChanged => f.write_str("held SEND mask tail differs from its draw"),
+            Self::PadChanged => f.write_str("held SEND sample pad differs from its draw"),
+        }
+    }
+}
+
+impl std::error::Error for IndexedSendMaskError {}
+
+/// Private coefficient storage and draw receipts for one cubic SEND mask.
+///
+/// Run readback on the held tables after encoding or transfer and before
+/// emitting any SEND answers. Readback checks the data supplied here, so the
+/// caller must supply the same held table that will be used to answer.
+pub struct IndexedSendMask {
+    code: Code,
+    rows: usize,
+    answers: u32,
+    messages: Vec<Fp>,
+    tails: Vec<Fp>,
+    mask_draw: u32,
+    tail_draw: u32,
+    pad_draws: Vec<u32>,
+}
+
+impl IndexedSendMask {
+    /// Draw the full mask, fresh sample pads, and the mask encoding tail.
+    /// This method covers a single oracle. Compound SEND draw ordering
+    /// requires separate mask, pad, and tail phases across the whole batch.
+    pub fn draw_single(
+        coins: &mut crate::coins::NumberedCoins,
+        codes: &flashprove_iop::code::Codes,
+        shape: OracleShape,
+    ) -> Result<Self, IndexedSendMaskError> {
+        use IndexedSendMaskError::{Allocation, Coins};
+
+        let (code, rows, pad_offsets) = indexed_mask_locations(codes, shape)?;
+        let mut messages = indexed_mask_buffer(code, rows, code.ell)?;
+        let mut tails = indexed_mask_buffer(code, rows, code.r)?;
+        let mut pad_draws = Vec::new();
+        pad_draws
+            .try_reserve_exact(pad_offsets.len())
+            .map_err(|_| Allocation)?;
+
+        let mask_draw = coins.draw_fields(&mut messages).map_err(Coins)?;
+        for offset in pad_offsets {
+            // The full mask draw reserves these entries for independently drawn pads.
+            pad_draws.push(
+                coins
+                    .draw_fields(&mut messages[offset..offset + RowField::Cubic.degree()])
+                    .map_err(Coins)?,
+            );
+        }
+        let tail_draw = coins.draw_fields(&mut tails).map_err(Coins)?;
+        Ok(Self {
+            code,
+            rows,
+            answers: shape.answers,
+            messages,
+            tails,
+            mask_draw,
+            tail_draw,
+            pad_draws,
+        })
+    }
+
+    pub fn row_batch(&self) -> RowBatch<'_> {
+        RowBatch {
+            code: self.code,
+            field: RowField::Cubic,
+            rows: self.rows,
+            messages: &self.messages,
+            tails: &self.tails,
+        }
+    }
+
+    pub fn check_readback(
+        &self,
+        coins: &crate::coins::NumberedCoins,
+        codes: &flashprove_iop::code::Codes,
+        registered: OracleShape,
+        held: RowBatch<'_>,
+    ) -> Result<(), IndexedSendMaskError> {
+        use IndexedSendMaskError::{Coins, MaskChanged, PadChanged, Shape, TailChanged};
+
+        let (code, rows, pad_offsets) = indexed_mask_locations(codes, registered)?;
+        let degree = RowField::Cubic.degree();
+        if (code, rows, registered.answers) != (self.code, self.rows, self.answers)
+            || (held.code, held.rows, held.field) != (code, rows, RowField::Cubic)
+            || held.messages.len() != self.messages.len()
+            || held.tails.len() != self.tails.len()
+            || pad_offsets.len() != self.pad_draws.len()
+        {
+            return Err(Shape);
+        }
+        let excluded: Vec<_> = pad_offsets
+            .iter()
+            .flat_map(|&offset| offset..offset + degree)
+            .collect();
+        if coins
+            .count_mismatches(self.mask_draw, held.messages, &excluded)
+            .map_err(Coins)?
+            != 0
+        {
+            return Err(MaskChanged);
+        }
+        if coins
+            .count_mismatches(self.tail_draw, held.tails, &[])
+            .map_err(Coins)?
+            != 0
+        {
+            return Err(TailChanged);
+        }
+        for (offset, &draw) in pad_offsets.into_iter().zip(&self.pad_draws) {
+            let pad = &held.messages[offset..offset + degree];
+            if pad != &self.messages[offset..offset + degree]
+                || coins.count_mismatches(draw, pad, &[]).map_err(Coins)? != 0
+            {
+                return Err(PadChanged);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn indexed_mask_buffer(
+    code: Code,
+    rows: usize,
+    width: u64,
+) -> Result<Vec<Fp>, IndexedSendMaskError> {
+    let count = row_coin_count(code, rows, width, RowField::Cubic)
+        .map_err(|_| IndexedSendMaskError::Shape)?;
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(count)
+        .map_err(|_| IndexedSendMaskError::Allocation)?;
+    values.resize(count, Fp::ZERO);
+    Ok(values)
+}
+
+fn indexed_mask_locations(
+    codes: &flashprove_iop::code::Codes,
+    shape: OracleShape,
+) -> Result<(Code, usize, Vec<usize>), IndexedSendMaskError> {
+    use IndexedSendMaskError::Shape;
+
+    let code = *shape
+        .mask_code
+        .and_then(|id| codes.mask.get(id as usize))
+        .ok_or(Shape)?;
+    let rows = usize::try_from(shape.mask_rows).map_err(|_| Shape)?;
+    row_coin_count(code, rows, code.ell, RowField::Cubic).map_err(|_| Shape)?;
+    let row_bits = flashprove_iop::code::ceil_log2(shape.mask_rows);
+    if row_bits + code.log_ell() >= u64::BITS {
+        return Err(Shape);
+    }
+    // Mask pads are independent of the main oracle's code and shape.
+    let mask_only = OracleShape {
+        code: None,
+        main_rows: 0,
+        main_deg: 1,
+        ..shape
+    };
+    let offsets = send::pad(codes, &mask_only)
+        .map_err(|_| Shape)?
+        .into_iter()
+        .map(|pad| {
+            let row = pad.index & ((1_u64 << row_bits) - 1);
+            let column = pad.index >> row_bits;
+            ((row * code.ell + column) as usize) * RowField::Cubic.degree()
+        })
+        .collect();
+    Ok((code, rows, offsets))
+}
+
 /// CPU messages whose reserved pads have been filled before commitment.
 /// The shared borrow freezes the padded messages for encoding and sampling.
 pub struct PreparedSendTable<'a> {
@@ -629,6 +821,109 @@ mod tests {
         ell: 8,
         r: 2,
     };
+
+    #[test]
+    fn indexed_send_mask_and_tail_readback_match_pinned_cpp() {
+        use crate::coins::{CoinContext, CoinKind, NumberedCoins};
+        use flashprove_iop::code::Codes;
+        use IndexedSendMaskError::{MaskChanged, PadChanged, Shape, TailChanged};
+
+        let codes = Codes {
+            base: Vec::new(),
+            mask: vec![CODE],
+        };
+        let shape = OracleShape {
+            code: None,
+            main_rows: 0,
+            main_deg: 1,
+            mask_rows: 3,
+            mask_code: Some(0),
+            answers: 2,
+        };
+        let key = std::array::from_fn(|i| i as u8);
+        let mut coins = NumberedCoins::new(
+            &key,
+            CoinContext {
+                counter: 5,
+                version: 0x81902,
+                object: 1,
+                member: 3,
+            },
+        );
+        let bad_shape = OracleShape {
+            answers: 9,
+            ..shape
+        };
+        assert!(matches!(
+            IndexedSendMask::draw_single(&mut coins, &codes, bad_shape),
+            Err(Shape)
+        ));
+        assert!(coins.ledger().is_empty());
+
+        let mask = IndexedSendMask::draw_single(&mut coins, &codes, shape).unwrap();
+        let batch = mask.row_batch();
+        let mut fixture = include_str!("../tests/fixtures/mig02-cpp-indexed-send-mask.txt").lines();
+        let mut parse = || {
+            fixture
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .map(|word| word.parse::<u64>().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(coins.ledger().len(), 4);
+        for draw in coins.ledger() {
+            assert_eq!(
+                parse(),
+                [
+                    u64::from(draw.stream),
+                    u64::from(draw.kind == CoinKind::FieldElements),
+                    draw.count
+                ]
+            );
+        }
+        assert!(batch.messages.iter().map(|x| x.value()).eq(parse()));
+        assert!(batch.tails.iter().map(|x| x.value()).eq(parse()));
+        assert!(fixture.next().is_none());
+
+        // Copy through separate CPU storage to model engine-held tables.
+        let mut held_messages = batch.messages.to_vec();
+        let mut held_tails = batch.tails.to_vec();
+        let check = |messages: &[Fp], tails: &[Fp]| {
+            mask.check_readback(
+                &coins,
+                &codes,
+                shape,
+                RowBatch {
+                    messages,
+                    tails,
+                    ..batch
+                },
+            )
+        };
+        assert_eq!(check(&held_messages, &held_tails), Ok(()));
+        held_messages[0] += Fp::ONE;
+        assert_eq!(check(&held_messages, &held_tails), Err(MaskChanged));
+        held_messages[0] = batch.messages[0];
+        held_messages[66] += Fp::ONE;
+        assert_eq!(check(&held_messages, &held_tails), Err(PadChanged));
+        held_messages[66] = batch.messages[66];
+        held_tails[17] += Fp::ONE;
+        assert_eq!(check(&held_messages, &held_tails), Err(TailChanged));
+        assert_eq!(
+            mask.check_readback(
+                &coins,
+                &codes,
+                OracleShape {
+                    answers: 1,
+                    ..shape
+                },
+                batch
+            ),
+            Err(Shape)
+        );
+        assert_eq!(coins.ledger().len(), 4);
+    }
 
     fn field(word: u64) -> Fp {
         Fp::from_canonical(word).unwrap()

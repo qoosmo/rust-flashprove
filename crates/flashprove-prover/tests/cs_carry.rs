@@ -1,0 +1,235 @@
+use flashprove_field::{Ext3, Fp};
+use flashprove_iop::book::{OracleNotice, TreeBook};
+use flashprove_iop::code::{Code, Codes};
+use flashprove_iop::cs::{Cut, SwitchTarget};
+use flashprove_iop::fold::SingleRows;
+use flashprove_iop::relation::{GroupLayout, Part, Statement};
+use flashprove_iop::send::{admit_all, seed_shape, SampleSeed};
+use flashprove_iop::shapes::OracleShape;
+use flashprove_merkle::prover::OracleCommitment;
+use flashprove_merkle::{OracleTreeShape, PositionList};
+use flashprove_prover::cs::{admit_carry, carry_draft};
+use flashprove_prover::fold_witness::FoldWitness;
+use flashprove_prover::openings::{route_opened_symbols, OpeningLedger};
+
+fn fp(x: u64) -> Fp {
+    Fp::from_canonical(x).unwrap()
+}
+
+fn word(x: u64) -> Ext3 {
+    Ext3([fp(x), Fp::ZERO, Fp::ZERO])
+}
+
+fn old_oracles() -> (Statement, TreeBook, Vec<OracleCommitment>) {
+    let mut st = Statement::new(Codes {
+        base: vec![
+            Code {
+                log_n: 4,
+                ell: 2,
+                r: 6,
+            },
+            Code {
+                log_n: 6,
+                ell: 32,
+                r: 4,
+            },
+        ],
+        mask: vec![
+            Code {
+                log_n: 3,
+                ell: 2,
+                r: 4,
+            },
+            Code {
+                log_n: 6,
+                ell: 32,
+                r: 4,
+            },
+        ],
+    });
+    let main = OracleShape {
+        code: Some(0),
+        main_rows: 1,
+        main_deg: 1,
+        mask_rows: 0,
+        mask_code: None,
+        answers: 0,
+    };
+    let mask = OracleShape {
+        code: None,
+        main_rows: 0,
+        main_deg: 1,
+        mask_rows: 1,
+        mask_code: Some(0),
+        answers: 0,
+    };
+    let mut book = TreeBook::new(0);
+    book.enter(
+        &mut st,
+        &[
+            OracleNotice {
+                shape: main,
+                leaf_class: 0,
+            },
+            OracleNotice {
+                shape: mask,
+                leaf_class: 0,
+            },
+            OracleNotice {
+                shape: mask,
+                leaf_class: 1,
+            },
+        ],
+    )
+    .unwrap();
+    let commitments = (0..2)
+        .map(|tree| {
+            let layout = book.tree(tree);
+            let shape = OracleTreeShape {
+                log_n: layout.log_n,
+                log_n_zk: layout.log_n_zk,
+                main_symbols: layout.main_symbols.iter().map(|&n| n as usize).collect(),
+                mask_symbols: layout.mask_symbols.iter().map(|&n| n as usize).collect(),
+                tree_number: tree,
+                salt_bytes: 40,
+                stored: false,
+                run: [7; 32],
+                parameters: [9; 32],
+            };
+            let n = 1_u64 << layout.log_n;
+            let columns = (0..n)
+                .flat_map(|x| {
+                    let base = u64::from(tree) * 100;
+                    (tree == 0).then_some(fp(10 + x)).into_iter().chain([
+                        fp(base + 20 + (x & 7)),
+                        fp(base + 30),
+                        fp(base + 40),
+                    ])
+                })
+                .collect();
+            OracleCommitment::build(shape, columns, vec![9; n as usize * 40]).unwrap()
+        })
+        .collect();
+    (st, book, commitments)
+}
+
+fn input() -> SingleRows {
+    let mut c = flashprove_iop::tensor::Form::default();
+    c.add_entry(0, word(2));
+    SingleRows {
+        code: 0,
+        mask_code: 0,
+        layout: GroupLayout {
+            k: 1,
+            h: 0,
+            log_ell: 1,
+            log_ell_zk: 1,
+            members: vec![0, 1],
+            kept: vec![false; 2],
+            main_first: vec![0, GroupLayout::NONE],
+            mask_first: vec![GroupLayout::NONE, 0],
+        },
+        gamma: vec![word(3)],
+        masks: 2,
+        fresh: 2,
+        c,
+        kept: Vec::new(),
+        d: vec![vec![word(5), word(6)], vec![word(7), word(8)]],
+        target: word(90),
+        kept_rows: 0,
+    }
+}
+
+#[test]
+fn zero_room_drafts_and_ordered_admission_match_cpp() {
+    let (mut st, book, commitments) = old_oracles();
+    let lookup = |tree| commitments.get(tree as usize);
+    let at = PositionList::from_draws(vec![15, 8, 0, 8], 4).unwrap();
+    let mut proof = Vec::new();
+    OpeningLedger::default()
+        .append(&st, &book, &[0, 1, 2], &at, lookup, &mut proof)
+        .unwrap();
+    let opened = route_opened_symbols(&st, &book, &[0, 1, 2], &at, lookup, &proof).unwrap();
+    let input = input();
+    let witness = FoldWitness {
+        main: (10..12).map(word).collect(),
+        main_tail: (20..26).map(word).collect(),
+        mask: [(30..32).map(word).collect(), (40..42).map(word).collect()],
+        mask_tail: [(50..54).map(word).collect(), (60..64).map(word).collect()],
+    };
+    let mut actual = Vec::new();
+    for mask in [false, true] {
+        let shape = OracleShape {
+            code: Some(1),
+            main_rows: if mask { 1 } else { 2 },
+            main_deg: 3,
+            mask_rows: u64::from(mask),
+            mask_code: mask.then_some(1),
+            answers: 1,
+        };
+        let target = SwitchTarget {
+            shape,
+            main: Cut {
+                part: Part::Main,
+                bits: 0,
+                first_row: 0,
+            },
+            rest: Cut {
+                part: if mask { Part::Mask } else { Part::Main },
+                bits: 0,
+                first_row: u64::from(!mask),
+            },
+        };
+        let draft = carry_draft(&st, &input, &witness, &target, false).unwrap();
+        let uniform = carry_draft(&st, &input, &witness, &target, true).unwrap();
+        assert_eq!(draft.main[0..2], uniform.main[0..2]);
+        assert_eq!(
+            if mask {
+                uniform.mask.last()
+            } else {
+                uniform.main.last()
+            },
+            Some(&Ext3::ZERO)
+        );
+        assert_ne!(draft, uniform);
+        let carrying = st.sent(shape).unwrap();
+        let group = st.new_group("carry", 1, 1).unwrap();
+        assert!(admit_carry(&mut st, &input, &target, group, carrying, &at, &opened).is_err());
+        assert!(st.group(group).members.is_empty());
+        let (bits, _) = seed_shape(st.codes(), &[shape]);
+        admit_all(
+            &mut st,
+            &[carrying],
+            &[SampleSeed {
+                z: vec![word(2); bits as usize],
+                beta: word(3),
+            }],
+            &[word(4)],
+        )
+        .unwrap();
+        admit_carry(&mut st, &input, &target, group, carrying, &at, &opened).unwrap();
+        let rows = &st.group(group).rows;
+        assert_eq!(rows.len(), 1 + at.draws().len() * 3);
+        assert_eq!(rows[4].target, rows[10].target);
+        let main_len = draft.main.len() as u64;
+        let mask_len = draft.mask.len() as u64;
+        actual.extend(draft.main);
+        actual.extend(draft.mask);
+        for row in rows {
+            actual.push(row.target);
+            actual.extend((0..main_len).map(|j| row.coefficient(carrying, Part::Main, j)));
+            actual.extend((0..mask_len).map(|j| row.coefficient(carrying, Part::Mask, j)));
+        }
+    }
+    let expected: Vec<_> = include_str!("fixtures/mig02-cpp-cs-drafts.txt")
+        .lines()
+        .map(|line| {
+            let fields: Vec<_> = line
+                .split_whitespace()
+                .map(|word| fp(word.parse().unwrap()))
+                .collect();
+            Ext3(fields.try_into().unwrap())
+        })
+        .collect();
+    assert_eq!(actual, expected);
+}

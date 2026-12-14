@@ -8,8 +8,11 @@ use flashprove_merkle::prover::OracleCommitment;
 use flashprove_merkle::{
     check_opening, read_opening, short_position, MerkleError, Opening, PositionList,
 };
+use flashprove_transcript::Digest;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::rc::Rc;
 
 #[derive(Debug)]
 pub enum OpeningWriteError {
@@ -41,20 +44,118 @@ impl std::error::Error for OpeningWriteError {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct OpeningCount {
     lists: usize,
     positions: u64,
 }
 
+#[derive(Clone)]
+struct RegisteredTree {
+    number: u32,
+    root: Digest,
+    count: Rc<Cell<OpeningCount>>,
+}
+
+impl RegisteredTree {
+    fn new(commitment: &OracleCommitment) -> Self {
+        Self {
+            number: commitment.shape().tree_number,
+            root: commitment.root(),
+            count: Rc::default(),
+        }
+    }
+
+    fn matches(&self, commitment: &OracleCommitment) -> bool {
+        self.number == commitment.shape().tree_number && self.root == commitment.root()
+    }
+}
+
+/// A tree's local coordinates within a prover chain.
+pub struct OpeningTree<'a> {
+    pub statement: &'a Statement,
+    pub book: &'a TreeBook,
+    pub number: u32,
+}
+
+impl<'a> OpeningTree<'a> {
+    fn layout(&self) -> Result<&'a Tree, OpeningWriteError> {
+        ((self.number as usize) < self.book.trees())
+            .then(|| self.book.tree(self.number))
+            .ok_or(OpeningWriteError::InvalidLayout("unknown adoption tree"))
+    }
+}
+
 /// Opening counters for one active tree book. Retain it for every opening
-/// of those commitments. Cross-chain adoption needs shared counters.
+/// of those commitments. An adopted tree shares its budget with its origin.
 #[derive(Default)]
 pub struct OpeningLedger {
-    counts: BTreeMap<u32, OpeningCount>,
+    trees: BTreeMap<u32, RegisteredTree>,
 }
 
 impl OpeningLedger {
+    /// Link a target tree to its source commitment and opening counters.
+    /// The target must be newly entered and contain the same sampled parts.
+    /// Pass the original commitment under the target's local number when opening.
+    pub fn adopt(
+        &mut self,
+        target: OpeningTree<'_>,
+        from: &mut Self,
+        source: OpeningTree<'_>,
+        commitment: &OracleCommitment,
+    ) -> Result<(), OpeningWriteError> {
+        use OpeningWriteError::InvalidLayout;
+        let target_layout = target.layout()?;
+        let source_layout = source.layout()?;
+        let registered = from.registration(source.number, commitment)?;
+        check_layout(registered.number, source_layout, commitment)?;
+        check_layout(registered.number, target_layout, commitment)?;
+        if self.trees.contains_key(&target.number)
+            || self.trees.values().any(|tree| tree.matches(commitment))
+        {
+            return Err(InvalidLayout("target tree already registered"));
+        }
+        if target.statement.codes() != source.statement.codes() {
+            return Err(InvalidLayout("adoption requires the same code tables"));
+        }
+        for (&own, &origin) in target_layout.parts.iter().zip(&source_layout.parts) {
+            let own = target
+                .statement
+                .checked_oracle(own)
+                .map_err(InvalidLayout)?;
+            let origin = source
+                .statement
+                .checked_oracle(origin)
+                .map_err(InvalidLayout)?;
+            if own.shape.answers == 0 || own.shape != origin.shape {
+                return Err(InvalidLayout(
+                    "adopted parts must have matching sampled shapes",
+                ));
+            }
+        }
+        from.trees.insert(source.number, registered.clone());
+        self.trees.insert(target.number, registered);
+        Ok(())
+    }
+
+    fn registration(
+        &self,
+        tree: u32,
+        commitment: &OracleCommitment,
+    ) -> Result<RegisteredTree, OpeningWriteError> {
+        match self.trees.get(&tree) {
+            Some(bound) if bound.matches(commitment) => Ok(bound.clone()),
+            None if commitment.shape().tree_number == tree
+                && !self.trees.values().any(|bound| bound.matches(commitment)) =>
+            {
+                Ok(RegisteredTree::new(commitment))
+            }
+            _ => Err(OpeningWriteError::InvalidLayout(
+                "commitment differs from registered tree",
+            )),
+        }
+    }
+
     /// Append openings, in tree order, to the proof file. The position list
     /// must come from the caller's already closed positions round. The caller
     /// supplies the live commitments indexed by this book's tree numbers.
@@ -75,12 +176,13 @@ impl OpeningLedger {
         for tree in trees {
             let layout = book.tree(tree);
             let commitment = commitment(tree).ok_or(OpeningWriteError::MissingCommitment(tree))?;
-            check_layout(tree, layout, commitment)?;
+            let registered = self.registration(tree, commitment)?;
+            check_layout(registered.number, layout, commitment)?;
             let own = positions.for_tree(layout.log_n).map_err(Merkle)?;
-            let latest = self.counts.get(&tree);
-            let prior_lists = latest.map_or(0, |count| count.lists);
+            let latest = registered.count.get();
+            let prior_lists = latest.lists;
             let total_positions = latest
-                .map_or(0, |count| count.positions)
+                .positions
                 .checked_add(own.len() as u64)
                 .ok_or(HidingBudget(tree))?;
             let mut one_list = false;
@@ -123,6 +225,7 @@ impl OpeningLedger {
             output.extend_from_slice(&opening);
             pending.push((
                 tree,
+                registered,
                 OpeningCount {
                     lists,
                     positions: total_positions,
@@ -131,7 +234,10 @@ impl OpeningLedger {
         }
         proof.try_reserve(output.len()).map_err(|_| Allocation)?;
         proof.extend_from_slice(&output);
-        self.counts.extend(pending);
+        for (tree, registered, count) in pending {
+            registered.count.set(count);
+            self.trees.insert(tree, registered);
+        }
         Ok(())
     }
 }
@@ -218,76 +324,92 @@ pub fn route_opened_symbols<'a>(
     oracles: &[OracleId],
     positions: &PositionList,
     commitment: impl Fn(u32) -> Option<&'a OracleCommitment>,
-    mut suffix: &[u8],
+    suffix: &[u8],
 ) -> Result<OpenedRows, OpeningWriteError> {
-    use OpeningWriteError::{InvalidLayout, Merkle, MissingCommitment};
-    let mut opened = BTreeMap::<u32, (PositionList, Opening)>::new();
-    for tree in whole_trees(book, oracles)? {
-        let layout = book.tree(tree);
-        let commitment = commitment(tree).ok_or(MissingCommitment(tree))?;
-        check_layout(tree, layout, commitment)?;
-        let own = positions.for_tree(layout.log_n).map_err(Merkle)?;
-        let shape = commitment.shape();
-        let (opening, consumed) = read_opening(suffix, shape, &own).map_err(Merkle)?;
-        check_opening(&commitment.root(), shape, &own, &opening, None).map_err(Merkle)?;
-        suffix = &suffix[consumed..];
-        opened.insert(tree, (own, opening));
-    }
-    if !suffix.is_empty() {
-        return Err(InvalidLayout("trailing opening bytes"));
-    }
+    OpeningLedger::default().route(st, book, oracles, positions, commitment, suffix)
+}
 
-    let mut columns = Vec::with_capacity(oracles.len());
-    for &id in oracles {
-        let place = book.place(id).ok_or(InvalidLayout("unknown oracle"))?;
-        let layout = book.tree(place.tree);
-        let part = place.part as usize;
-        let shape = st.checked_oracle(id).map_err(InvalidLayout)?.shape;
-        if shape.main_rows.checked_mul(shape.main_deg) != Some(layout.main_symbols[part])
-            || shape.mask_rows.checked_mul(3) != Some(layout.mask_symbols[part])
-        {
-            return Err(InvalidLayout("oracle dimensions differ from its tree part"));
+impl OpeningLedger {
+    /// Recover opened columns for this ledger, including any adopted trees.
+    pub fn route<'a>(
+        &self,
+        st: &Statement,
+        book: &TreeBook,
+        oracles: &[OracleId],
+        positions: &PositionList,
+        commitment: impl Fn(u32) -> Option<&'a OracleCommitment>,
+        mut suffix: &[u8],
+    ) -> Result<OpenedRows, OpeningWriteError> {
+        use OpeningWriteError::{InvalidLayout, Merkle, MissingCommitment};
+        let mut opened = BTreeMap::<u32, (PositionList, Opening)>::new();
+        for tree in whole_trees(book, oracles)? {
+            let layout = book.tree(tree);
+            let commitment = commitment(tree).ok_or(MissingCommitment(tree))?;
+            let registered = self.registration(tree, commitment)?;
+            check_layout(registered.number, layout, commitment)?;
+            let own = positions.for_tree(layout.log_n).map_err(Merkle)?;
+            let shape = commitment.shape();
+            let (opening, consumed) = read_opening(suffix, shape, &own).map_err(Merkle)?;
+            check_opening(&commitment.root(), shape, &own, &opening, None).map_err(Merkle)?;
+            suffix = &suffix[consumed..];
+            opened.insert(tree, (own, opening));
         }
-        let main = place.main_at as usize;
-        let mask = (place.mask_at - layout.main_width()) as usize;
-        let (own, opening) = &opened[&place.tree];
-        let mut rows = Vec::with_capacity(positions.len());
-        for &position in positions.all() {
-            let projected =
-                short_position(positions.log_n(), own.log_n(), position).map_err(Merkle)?;
-            let index = own
-                .all()
-                .binary_search(&projected)
-                .map_err(|_| InvalidLayout("opening is missing a projected position"))?;
-            let main_col = opening.main_column(index);
-            let mask_col = opening.mask_column(index);
-            let main = main_col
-                .get(main..main + layout.main_symbols[part] as usize)
-                .ok_or(InvalidLayout("main column does not contain its part"))?;
-            let mask = mask_col
-                .get(mask..mask + layout.mask_symbols[part] as usize)
-                .ok_or(InvalidLayout("mask column does not contain its part"))?;
-            let main = match shape.main_deg {
-                1 => main
-                    .iter()
-                    .map(|&value| Ext3([value, Fp::ZERO, Fp::ZERO]))
-                    .collect(),
-                3 => cubic_column(main),
-                _ => return Err(InvalidLayout("invalid main row degree")),
-            };
-            let mask = cubic_column(mask);
-            if main.len() as u64 != shape.main_rows || mask.len() as u64 != shape.mask_rows {
-                return Err(InvalidLayout("opened rows do not match the oracle shape"));
+        if !suffix.is_empty() {
+            return Err(InvalidLayout("trailing opening bytes"));
+        }
+
+        let mut columns = Vec::with_capacity(oracles.len());
+        for &id in oracles {
+            let place = book.place(id).ok_or(InvalidLayout("unknown oracle"))?;
+            let layout = book.tree(place.tree);
+            let part = place.part as usize;
+            let shape = st.checked_oracle(id).map_err(InvalidLayout)?.shape;
+            if shape.main_rows.checked_mul(shape.main_deg) != Some(layout.main_symbols[part])
+                || shape.mask_rows.checked_mul(3) != Some(layout.mask_symbols[part])
+            {
+                return Err(InvalidLayout("oracle dimensions differ from its tree part"));
             }
-            rows.push(OpenedColumn { main, mask });
+            let main = place.main_at as usize;
+            let mask = (place.mask_at - layout.main_width()) as usize;
+            let (own, opening) = &opened[&place.tree];
+            let mut rows = Vec::with_capacity(positions.len());
+            for &position in positions.all() {
+                let projected =
+                    short_position(positions.log_n(), own.log_n(), position).map_err(Merkle)?;
+                let index = own
+                    .all()
+                    .binary_search(&projected)
+                    .map_err(|_| InvalidLayout("opening is missing a projected position"))?;
+                let main_col = opening.main_column(index);
+                let mask_col = opening.mask_column(index);
+                let main = main_col
+                    .get(main..main + layout.main_symbols[part] as usize)
+                    .ok_or(InvalidLayout("main column does not contain its part"))?;
+                let mask = mask_col
+                    .get(mask..mask + layout.mask_symbols[part] as usize)
+                    .ok_or(InvalidLayout("mask column does not contain its part"))?;
+                let main = match shape.main_deg {
+                    1 => main
+                        .iter()
+                        .map(|&value| Ext3([value, Fp::ZERO, Fp::ZERO]))
+                        .collect(),
+                    3 => cubic_column(main),
+                    _ => return Err(InvalidLayout("invalid main row degree")),
+                };
+                let mask = cubic_column(mask);
+                if main.len() as u64 != shape.main_rows || mask.len() as u64 != shape.mask_rows {
+                    return Err(InvalidLayout("opened rows do not match the oracle shape"));
+                }
+                rows.push(OpenedColumn { main, mask });
+            }
+            columns.push(rows);
         }
-        columns.push(rows);
+        Ok(OpenedRows {
+            oracles: oracles.to_vec(),
+            positions: positions.all().to_vec(),
+            columns,
+        })
     }
-    Ok(OpenedRows {
-        oracles: oracles.to_vec(),
-        positions: positions.all().to_vec(),
-        columns,
-    })
 }
 
 fn cubic_column(words: &[Fp]) -> Vec<Ext3> {

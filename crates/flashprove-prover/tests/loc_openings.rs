@@ -300,3 +300,131 @@ fn routed_opening_columns_and_fold_carry_match_pinned_cpp() {
         Err(OpeningWriteError::InvalidLayout(_))
     ));
 }
+
+#[test]
+fn adopted_short_tree_shares_budget_under_its_new_number() {
+    use flashprove_prover::openings::OpeningTree;
+
+    let (source, source_book, commitments) = fixture(1);
+    let mut target = Statement::new(source.codes().clone());
+    let mut target_book = TreeBook::new(0);
+    target_book
+        .enter(
+            &mut target,
+            &[OracleNotice {
+                shape: source.checked_oracle(2).unwrap().shape,
+                leaf_class: 0,
+            }],
+        )
+        .unwrap();
+    let mut origin = OpeningLedger::default();
+    let mut continued = OpeningLedger::default();
+    continued
+        .adopt(
+            OpeningTree {
+                statement: &target,
+                book: &target_book,
+                number: 0,
+            },
+            &mut origin,
+            OpeningTree {
+                statement: &source,
+                book: &source_book,
+                number: 1,
+            },
+            &commitments[1],
+        )
+        .unwrap();
+
+    let at = PositionList::from_draws(vec![15, 8, 0, 8], 4).unwrap();
+    let mut first = Vec::new();
+    let mut second = Vec::new();
+    origin
+        .append(
+            &source,
+            &source_book,
+            &[2],
+            &at,
+            |_| Some(&commitments[1]),
+            &mut first,
+        )
+        .unwrap();
+    continued
+        .append(
+            &target,
+            &target_book,
+            &[0],
+            &at,
+            |_| Some(&commitments[1]),
+            &mut second,
+        )
+        .unwrap();
+    assert_eq!(first, second);
+    let hex: String = second.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(hex, include_str!("fixtures/mig02-cpp-loc-adopt.txt").trim());
+    let original = origin
+        .route(
+            &source,
+            &source_book,
+            &[2],
+            &at,
+            |_| Some(&commitments[1]),
+            &first,
+        )
+        .unwrap();
+    let adopted = continued
+        .route(
+            &target,
+            &target_book,
+            &[0],
+            &at,
+            |_| Some(&commitments[1]),
+            &second,
+        )
+        .unwrap();
+    assert_eq!(original.columns(), adopted.columns());
+    assert_eq!(original.positions(), adopted.positions());
+
+    let before = second.clone();
+    assert!(matches!(
+        continued.append(
+            &target,
+            &target_book,
+            &[0],
+            &at,
+            |_| Some(&commitments[1]),
+            &mut second
+        ),
+        Err(OpeningWriteError::HidingBudget(0))
+    ));
+    assert!(matches!(
+        origin.append(
+            &source,
+            &source_book,
+            &[2],
+            &at,
+            |_| Some(&commitments[1]),
+            &mut second
+        ),
+        Err(OpeningWriteError::HidingBudget(1))
+    ));
+    assert_eq!(second, before);
+}
+
+#[test]
+fn single_list_masks_cannot_be_adopted() {
+    use flashprove_prover::openings::OpeningTree;
+
+    let (st, book, commitments) = fixture(0);
+    let mut origin = OpeningLedger::default();
+    let mut continued = OpeningLedger::default();
+    let tree = || OpeningTree {
+        statement: &st,
+        book: &book,
+        number: 1,
+    };
+    assert!(matches!(
+        continued.adopt(tree(), &mut origin, tree(), &commitments[1]),
+        Err(OpeningWriteError::InvalidLayout(_))
+    ));
+}
