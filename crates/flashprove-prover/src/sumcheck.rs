@@ -182,6 +182,46 @@ impl FoldHidingPolynomial {
         })
     }
 
+    pub(crate) fn variables(&self) -> usize {
+        self.coefficients.len()
+    }
+
+    pub(crate) fn witness_table(
+        &self,
+        mask_bits: u32,
+        columns: usize,
+    ) -> Result<Vec<Ext3>, crate::fold_witness::FoldWitnessError> {
+        let h = mask_bits as usize;
+        let k = self.variables();
+        let rows = 1_usize << mask_bits;
+        let mut table = crate::fold_witness::zero_table(rows, columns)?;
+        for row in 0..rows {
+            let base = if h < k {
+                self.coefficients[h][1]
+            } else {
+                self.coefficients[k - 1][0]
+            };
+            table[row] = base;
+            for index in (0..h).rev().take_while(|&index| (row >> index) & 1 != 0) {
+                table[row] += self.coefficients[index][1];
+                table[row + rows * (index + 1)] = self.coefficients[index][2];
+            }
+            let mut column = h + 1;
+            for (offset, &[_, linear, quadratic]) in self.coefficients[h..].iter().enumerate() {
+                if offset != 0 {
+                    table[row + rows * column] = linear;
+                    column += 1;
+                }
+                table[row + rows * column] = quadratic;
+                column += 1;
+            }
+            if h < k {
+                table[row + rows * column] = self.coefficients[k - 1][0];
+            }
+        }
+        Ok(table)
+    }
+
     pub fn sum(&self) -> Ext3 {
         self.sum
     }

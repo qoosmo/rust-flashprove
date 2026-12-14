@@ -226,3 +226,77 @@ fn cumulative_short_budget_counts_only_distinct_positions_in_each_list() {
     ));
     assert_eq!(proof.len(), before);
 }
+
+#[test]
+fn routed_opening_columns_and_fold_carry_match_pinned_cpp() {
+    use flashprove_field::Ext3;
+    use flashprove_iop::fold::SingleRows;
+    use flashprove_iop::relation::GroupLayout;
+    use flashprove_prover::openings::{route_opened_symbols, single_rows_symbols};
+
+    let (st, book, commitments) = fixture(0);
+    let lookup = |tree| commitments.get(tree as usize);
+    let at = PositionList::from_draws(vec![15, 8, 0, 8], 4).unwrap();
+    let mut proof = Vec::new();
+    OpeningLedger::default()
+        .append(&st, &book, &[2, 1, 0], &at, lookup, &mut proof)
+        .unwrap();
+    let opened = route_opened_symbols(&st, &book, &[0, 1, 2], &at, lookup, &proof).unwrap();
+    assert_eq!(opened.positions(), [0, 8, 15]);
+    let mut symbols: Vec<_> = opened
+        .columns()
+        .iter()
+        .flatten()
+        .flat_map(|column| column.main.iter().chain(&column.mask).copied())
+        .collect();
+    for kept in [false, true] {
+        let input = SingleRows {
+            code: 0,
+            mask_code: 0,
+            layout: GroupLayout {
+                k: 1,
+                h: 0,
+                log_ell: 1,
+                log_ell_zk: 1,
+                members: vec![0, 1],
+                kept: vec![kept, false],
+                main_first: vec![0, GroupLayout::NONE],
+                mask_first: vec![GroupLayout::NONE, 0],
+            },
+            gamma: vec![Ext3([Fp::from_canonical(3).unwrap(), Fp::ZERO, Fp::ZERO])],
+            masks: 2,
+            fresh: 2,
+            c: Default::default(),
+            kept: Vec::new(),
+            d: Vec::new(),
+            target: Ext3::ZERO,
+            kept_rows: u64::from(kept),
+        };
+        symbols.extend(single_rows_symbols(&input, &opened).unwrap());
+    }
+    let expected: Vec<_> = include_str!("fixtures/mig02-cpp-loc-carry.txt")
+        .lines()
+        .map(|line| {
+            let values: Vec<_> = line
+                .split_whitespace()
+                .map(|word| Fp::from_canonical(word.parse().unwrap()).unwrap())
+                .collect();
+            Ext3(values.try_into().unwrap())
+        })
+        .collect();
+    assert_eq!(symbols, expected);
+    assert_eq!(symbols.len(), 30);
+
+    let mut damaged = proof.clone();
+    damaged[0] ^= 1;
+    assert!(matches!(
+        route_opened_symbols(&st, &book, &[0, 1, 2], &at, lookup, &damaged),
+        Err(OpeningWriteError::Merkle(_))
+    ));
+    damaged = proof;
+    damaged.push(0);
+    assert!(matches!(
+        route_opened_symbols(&st, &book, &[0, 1, 2], &at, lookup, &damaged),
+        Err(OpeningWriteError::InvalidLayout(_))
+    ));
+}

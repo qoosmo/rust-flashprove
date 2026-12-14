@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include "engine/engine_cpu.h"
+#include "iop/single_rows.h"
 
 using namespace blk;
 
@@ -20,22 +21,29 @@ static Table table(unsigned degree, size_t length, u64 first) {
   return values;
 }
 
-int main() {
+int main(int argc, char **) {
   const PositionList original = PositionList::from_draws({15, 8, 0, 8}, 4);
-  Writer proof;
-  for (u32 tree = 0; tree < 2; ++tree) {
-    OracleTreeShape shape;
-    shape.tree_number = tree;
-    shape.log_n = tree == 0 ? 4 : 3;
-    shape.log_n_zk = 3;
-    shape.main_symbols = tree == 0 ? std::vector<size_t>{1, 0} : std::vector<size_t>{0};
-    shape.mask_symbols = tree == 0 ? std::vector<size_t>{0, 3} : std::vector<size_t>{3};
-    u8 digest[DIGEST_BYTES];
-    std::fill(digest, digest + DIGEST_BYTES, 7);
-    digest_from_bytes(digest, shape.run);
-    std::fill(digest, digest + DIGEST_BYTES, 9);
-    digest_from_bytes(digest, shape.parameters);
+  Digest run, configuration;
+  u8 digest[DIGEST_BYTES];
+  std::fill(digest, digest + DIGEST_BYTES, 7);
+  digest_from_bytes(digest, run);
+  std::fill(digest, digest + DIGEST_BYTES, 9);
+  digest_from_bytes(digest, configuration);
+  const Codes codes{{Code{4, 2, 6}}, {Code{3, 2, 4}}};
+  Statement statement(codes);
+  TreeBook book(40, run, configuration);
+  OracleShape main, mask;
+  main.code = 0;
+  main.main_rows = 1;
+  mask.mask_rows = 1;
+  mask.answers = 0;
+  std::vector<OracleId> ids;
+  book.enter(statement, {{main, 0}, {mask, 0}, {mask, 1}}, ids);
 
+  Writer proof;
+  std::vector<Opening> openings;
+  for (u32 tree = 0; tree < 2; ++tree) {
+    const OracleTreeShape &shape = book.tree(tree).shape;
     VectorCoins coins;
     EngineCpu cpu;
     std::vector<OraclePart> parts(shape.main_symbols.size());
@@ -55,6 +63,35 @@ int main() {
     if (!check_opening(root, shape, own, opening)) std::abort();
     write_opening(proof, shape, own, opening);
     cpu.close(id);
+    openings.push_back(std::move(opening));
+  }
+  if (argc == 2) {
+    Opened opened;
+    book.sort_out(statement, ids, original, {0, 1}, openings, opened);
+    auto print_symbol = [](const E &value) {
+      std::printf("%llu %llu %llu\n", (unsigned long long)value.c[0].v,
+                  (unsigned long long)value.c[1].v, (unsigned long long)value.c[2].v);
+    };
+    for (const auto &oracle : opened.of)
+      for (const auto &column : oracle) {
+        for (const E &value : column.main) print_symbol(value);
+        for (const E &value : column.mask) print_symbol(value);
+      }
+    for (bool kept : {false, true}) {
+      SingleRows input;
+      input.layout.k = 1;
+      input.layout.h = 0;
+      input.layout.members = {ids[0], ids[1]};
+      input.layout.kept = {kept, false};
+      input.layout.main_first = {0, 0};
+      input.layout.mask_first = {0, 0};
+      input.gamma = {E::from(F{3})};
+      input.fresh = ids[2];
+      input.masks = 2;
+      input.kept_rows = kept ? 1 : 0;
+      for (const E &value : single_rows_symbols(input, opened, original.size())) print_symbol(value);
+    }
+    return 0;
   }
   for (size_t i = 0; i < proof.size(); ++i)
     std::printf("%02x", static_cast<unsigned>(proof.data()[i]));

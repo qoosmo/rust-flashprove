@@ -1,6 +1,7 @@
 //! CPU prover primitives for FlashProve H821.
 
 pub mod coins;
+pub mod fold_witness;
 pub mod openings;
 pub mod oracle;
 pub mod send;
