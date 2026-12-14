@@ -1,15 +1,21 @@
 //! CPU preparation of private SEND sample pads before oracle commitment.
 
-use crate::coins::{generate_field_coins, row_coin_count, FieldCoinError};
-use crate::oracle::{RowBatch, RowField};
+use crate::coins::{
+    generate_field_coins, generate_leaf_salts, generate_row_tails, row_coin_count, FieldCoinError,
+    LeafSaltError,
+};
+use crate::oracle::{commit_oracle, AssemblyError, OraclePart, RowBatch, RowField};
 use flashprove_field::Ext3;
 use flashprove_field::Fp;
 use flashprove_iop::code::Code;
 use flashprove_iop::{
+    book::{OracleNotice, TreeBook},
     psc_session::PscSession,
     relation::{OracleId, Part},
     send::{self, SampleSeed},
+    shapes::OracleShape,
 };
+use flashprove_merkle::{prover::OracleCommitment, OracleTreeShape};
 use std::{cell::Cell, collections::BTreeSet, fmt};
 
 #[derive(Debug)]
@@ -152,6 +158,216 @@ impl SendMessage<'_> {
     }
 }
 
+fn check_tables(
+    codes: &flashprove_iop::code::Codes,
+    shape: OracleShape,
+    main: Option<&PreparedSendTable<'_>>,
+    mask: Option<&PreparedSendTable<'_>>,
+) -> Result<(), &'static str> {
+    if let Some(error) = shape.fault() {
+        return Err(error);
+    }
+    let expected_main = if shape.main_rows == 0 {
+        None
+    } else {
+        let code = shape
+            .code
+            .and_then(|id| codes.base.get(id as usize))
+            .ok_or("CPU SEND: missing main code")?;
+        let field = if shape.main_deg == 1 {
+            RowField::Base
+        } else {
+            RowField::Cubic
+        };
+        let answers = if shape.mask_rows == 0 {
+            shape.answers
+        } else {
+            0
+        };
+        Some((*code, field, shape.main_rows, answers))
+    };
+    let expected_mask = if shape.mask_rows == 0 {
+        None
+    } else {
+        let code = shape
+            .mask_code
+            .and_then(|id| codes.mask.get(id as usize))
+            .ok_or("CPU SEND: missing mask code")?;
+        Some((*code, RowField::Cubic, shape.mask_rows, shape.answers))
+    };
+    if main.map(PreparedSendTable::dimensions) != expected_main
+        || mask.map(PreparedSendTable::dimensions) != expected_mask
+    {
+        return Err("CPU SEND: prepared tables differ from the oracle shape");
+    }
+    Ok(())
+}
+
+/// One message before its shape is assigned a SEND oracle ID.
+pub struct SendDraft<'a> {
+    pub notice: OracleNotice,
+    pub main: Option<&'a PreparedSendTable<'a>>,
+    pub mask: Option<&'a PreparedSendTable<'a>>,
+}
+
+/// The active chain values that separate the new oracle trees.
+pub struct SendCommitmentContext {
+    pub parameters: [u8; 32],
+    pub run: [u8; 32],
+    pub salt_bytes: usize,
+}
+
+#[derive(Debug)]
+pub enum SendCommitmentError {
+    Geometry(&'static str),
+    Tails(FieldCoinError),
+    Salts(LeafSaltError),
+    Assembly(AssemblyError),
+}
+
+impl fmt::Display for SendCommitmentError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Geometry(error) => f.write_str(error),
+            Self::Tails(error) => write!(f, "{error}"),
+            Self::Salts(error) => write!(f, "{error}"),
+            Self::Assembly(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for SendCommitmentError {}
+
+/// New trees and the padded tables used to form them.
+pub struct CommittedSend<'a> {
+    trees: Vec<OracleCommitment>,
+    messages: Vec<SendMessage<'a>>,
+}
+
+impl CommittedSend<'_> {
+    /// Commitments in the chain's SEND order.
+    pub fn trees(&self) -> &[OracleCommitment] {
+        &self.trees
+    }
+
+    /// Answer in the same session that registered these commitments.
+    pub fn answer(
+        &self,
+        session: &mut PscSession,
+        seeds: &[SampleSeed],
+    ) -> Result<Vec<Ext3>, &'static str> {
+        answer_send(session, &self.messages, seeds)
+    }
+}
+
+/// Lay out and commit a SEND batch, then register its oracle IDs. Callers
+/// write the roots and derive the seeds before answering. Errors leave the
+/// session and tree book unchanged.
+pub fn commit_send<'a>(
+    session: &mut PscSession,
+    book: &mut TreeBook,
+    drafts: &[SendDraft<'a>],
+    context: &SendCommitmentContext,
+) -> Result<CommittedSend<'a>, SendCommitmentError> {
+    use SendCommitmentError::{Assembly, Geometry, Salts, Tails};
+
+    if drafts.is_empty() {
+        return Err(Geometry("CPU SEND: empty batch"));
+    }
+    let mut pads = BTreeSet::new();
+    for draft in drafts {
+        check_tables(
+            session.statement().codes(),
+            draft.notice.shape,
+            draft.main,
+            draft.mask,
+        )
+        .map_err(Geometry)?;
+        for table in [draft.main, draft.mask].into_iter().flatten() {
+            if table.answers != 0
+                && (table.sampled.get() || !pads.insert(std::ptr::from_ref(table)))
+            {
+                return Err(Geometry(
+                    "CPU SEND: a prepared pad can be sampled only once",
+                ));
+            }
+        }
+    }
+    let notices: Vec<_> = drafts.iter().map(|draft| draft.notice).collect();
+    let first_tree = book.trees();
+    let mut layout = book.clone();
+    let ids = layout
+        .enter(&mut session.statement().clone(), &notices)
+        .map_err(Geometry)?;
+    let first_oracle = ids[0];
+    let mut trees = Vec::with_capacity(layout.trees() - first_tree);
+    for number in first_tree..layout.trees() {
+        let number = u32::try_from(number).map_err(|_| Geometry("CPU SEND: tree ID overflow"))?;
+        let tree = layout.tree(number);
+        let widths = |symbols: &[u64]| {
+            symbols
+                .iter()
+                .map(|&width| {
+                    usize::try_from(width).map_err(|_| Geometry("CPU SEND: width overflow"))
+                })
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let shape = OracleTreeShape {
+            log_n: tree.log_n,
+            log_n_zk: tree.log_n_zk,
+            main_symbols: widths(&tree.main_symbols)?,
+            mask_symbols: widths(&tree.mask_symbols)?,
+            tree_number: number,
+            salt_bytes: context.salt_bytes,
+            stored: false,
+            run: context.run,
+            parameters: context.parameters,
+        };
+        let tables: Vec<_> = tree
+            .parts
+            .iter()
+            .map(|&id| {
+                let draft = &drafts[(id - first_oracle) as usize];
+                [draft.main, draft.mask]
+            })
+            .collect();
+        let tails = tables
+            .iter()
+            .map(|parts| {
+                let draw = |table: Option<&PreparedSendTable<'_>>| match table {
+                    Some(table) => {
+                        generate_row_tails(table.code, table.field, table.rows).map_err(Tails)
+                    }
+                    None => Ok(Vec::new()),
+                };
+                Ok((draw(parts[0])?, draw(parts[1])?))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let parts: Vec<_> = tables
+            .iter()
+            .zip(&tails)
+            .map(|(tables, (main, mask))| OraclePart {
+                main: tables[0].map(|table| table.row_batch(main)),
+                mask: tables[1].map(|table| table.row_batch(mask)),
+            })
+            .collect();
+        let salts = generate_leaf_salts(&shape).map_err(Salts)?;
+        trees.push(commit_oracle(shape, &parts, salts).map_err(Assembly)?);
+    }
+
+    let ids = session.enter_send(book, &notices).map_err(Geometry)?;
+    let messages = drafts
+        .iter()
+        .zip(ids)
+        .map(|(draft, oracle)| SendMessage {
+            oracle,
+            main: draft.main,
+            mask: draft.mask,
+        })
+        .collect();
+    Ok(CommittedSend { trees, messages })
+}
+
 /// Compute the CPU answers for a SEND round and admit the same claims in the
 /// live session. The caller binds each oracle to a commitment of its prepared
 /// tables and supplies the seeds from the transcript after that commitment.
@@ -175,37 +391,9 @@ pub fn answer_send(
             return Err("CPU SEND: oracle already sampled");
         }
         let shape = oracle.shape;
-        let main_field = if shape.main_deg == 1 {
-            RowField::Base
-        } else {
-            RowField::Cubic
-        };
-        let main = if shape.main_rows == 0 {
-            None
-        } else {
-            let code =
-                statement.codes().base[shape.code.ok_or("CPU SEND: missing main code")? as usize];
-            let answers = if shape.mask_rows == 0 {
-                shape.answers
-            } else {
-                0
-            };
-            Some((code, main_field, shape.main_rows, answers))
-        };
-        let mask = if shape.mask_rows == 0 {
-            None
-        } else {
-            let code = statement.codes().mask
-                [shape.mask_code.ok_or("CPU SEND: missing mask code")? as usize];
-            Some((code, RowField::Cubic, shape.mask_rows, shape.answers))
-        };
-        if message.main.map(PreparedSendTable::dimensions) != main
-            || message.mask.map(PreparedSendTable::dimensions) != mask
-        {
-            return Err("CPU SEND: prepared tables differ from the oracle shape");
-        }
+        check_tables(statement.codes(), shape, message.main, message.mask)?;
         if shape.answers != 0 {
-            let table = message.table(if mask.is_some() {
+            let table = message.table(if shape.mask_rows != 0 {
                 Part::Mask
             } else {
                 Part::Main
@@ -231,6 +419,9 @@ pub fn answer_send(
     for (message, shape) in messages.iter().zip(shapes) {
         for (i, seed) in seeds.iter().take(shape.answers as usize).enumerate() {
             let row = send::form(statement, message.oracle, seed, i as u32)?;
+            if !row.runs.is_empty() || !row.forms.is_empty() {
+                return Err("CPU SEND: unsupported sample form");
+            }
             let mut value = Ext3::ZERO;
             for term in &row.terms {
                 let table = message.table(term.part);
@@ -403,6 +594,102 @@ mod tests {
             other.sent(shape).unwrap();
         }
         assert!(answer_send(&mut other, &messages, &seeds).is_err());
+    }
+
+    #[test]
+    fn commits_the_prepared_tables_before_answering() {
+        use flashprove_iop::{code::Codes, relation::Statement};
+        use flashprove_merkle::{check_opening, read_opening, PositionList};
+
+        let short = Code {
+            log_n: 3,
+            ell: 4,
+            r: 2,
+        };
+        let codes = Codes {
+            base: vec![CODE],
+            mask: vec![short],
+        };
+        let mut session = PscSession::new(Statement::new(codes));
+        let mut book = TreeBook::new(0);
+        let mut main = vec![field(5); 24];
+        let mut mask = vec![Fp::ZERO; 24];
+        let mut extra = vec![Fp::ZERO; 12];
+        let main = PreparedSendTable::prepare(CODE, RowField::Base, 3, 0, &mut main).unwrap();
+        let mask = PreparedSendTable::prepare(short, RowField::Cubic, 2, 1, &mut mask).unwrap();
+        let extra = PreparedSendTable::prepare(short, RowField::Cubic, 1, 1, &mut extra).unwrap();
+        let drafts = [
+            SendDraft {
+                notice: OracleNotice {
+                    leaf_class: 0,
+                    shape: OracleShape {
+                        code: Some(0),
+                        main_rows: 3,
+                        main_deg: 1,
+                        mask_rows: 2,
+                        mask_code: Some(0),
+                        answers: 1,
+                    },
+                },
+                main: Some(&main),
+                mask: Some(&mask),
+            },
+            SendDraft {
+                notice: OracleNotice {
+                    leaf_class: 0,
+                    shape: OracleShape {
+                        code: None,
+                        main_rows: 0,
+                        main_deg: 1,
+                        mask_rows: 1,
+                        mask_code: Some(0),
+                        answers: 1,
+                    },
+                },
+                main: None,
+                mask: Some(&extra),
+            },
+        ];
+        let mut context = SendCommitmentContext {
+            parameters: [7; 32],
+            run: [8; 32],
+            salt_bytes: 0,
+        };
+        assert!(commit_send(&mut session, &mut book, &drafts, &context).is_err());
+        assert_eq!(book.trees(), 0);
+        assert!(session.statement().checked_oracle(0).is_err());
+
+        context.salt_bytes = 40;
+        let committed = commit_send(&mut session, &mut book, &drafts, &context).unwrap();
+        let [tree] = committed.trees() else {
+            panic!("expected one mixed tree")
+        };
+        assert_eq!(book.tree(0).parts, [0, 1]);
+        let shape = OracleTreeShape {
+            log_n: 4,
+            log_n_zk: 3,
+            main_symbols: vec![3, 0],
+            mask_symbols: vec![6, 3],
+            tree_number: 0,
+            salt_bytes: 40,
+            stored: false,
+            parameters: context.parameters,
+            run: context.run,
+        };
+        let list = PositionList::from_draws(vec![7, 0, 8], 4).unwrap();
+        let bytes = tree.open(&list).unwrap();
+        let (opening, consumed) = read_opening(&bytes, &shape, &list).unwrap();
+        assert_eq!(consumed, bytes.len());
+        check_opening(&tree.root(), &shape, &list, &opening, None).unwrap();
+
+        let seeds = [SampleSeed {
+            z: vec![Ext3::ONE; 6],
+            beta: Ext3::ONE,
+        }];
+        let answers = committed.answer(&mut session, &seeds).unwrap();
+        assert_eq!(answers, [mask.value(1, 3), extra.value(0, 3)]);
+        assert_eq!(session.admit_send_masks(0).unwrap(), 7);
+        assert_eq!(session.admit_send_masks(1).unwrap(), 3);
     }
 
     #[test]

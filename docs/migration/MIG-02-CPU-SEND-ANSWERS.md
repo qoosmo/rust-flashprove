@@ -15,10 +15,17 @@ last real row. The test also checks the session's recorded targets and
 rejects reuse across sessions. The release prover suite passed ten tests,
 and strict Clippy passed for the prover crate.
 
-The calling layer associates prepared messages with the committed roots
-and derives SEND seeds from the transcript. It still needs to write the
-answer round and integrate indexed randomness and pad readback across
-engine transfers. CPU sumcheck message generation remains open.
+The integrated `commit_send` path uses the live tree book's grouping,
+draws encoding tails and leaf salts, commits the exact prepared messages,
+and registers their oracle IDs only after successful commitment. Its
+returned handle carries the commitments and the messages for answering.
+The integration test checks a mixed tree opening, sample and mask-ledger
+admission, and rollback when commitment fails. The prover suite now
+passes eleven tests.
+
+The calling layer will write the roots and answers and derive the SEND
+seeds in the active transcript. Indexed randomness, pad readback across
+engine transfers, and CPU sumcheck message generation remain open.
 
 ## Reproduce
 
