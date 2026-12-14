@@ -11,10 +11,6 @@ const ONCE: u64 = 0x46524d02;
 const SHARED: u64 = 0x4c494e01;
 const SECOND: u64 = 0x4c494e02;
 
-fn hex(x: &[u8]) -> String {
-    x.iter().map(|v| format!("{v:02x}")).collect()
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyVerificationError {
     InputLimit,
@@ -139,6 +135,7 @@ pub fn verify_key(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn verify_key_in_memory(
     proof: Vec<u8>,
     policy: Vec<u8>,
@@ -166,6 +163,7 @@ pub(crate) fn verify_key_in_memory(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn verify_key_in_memory_impl(
     proof: Vec<u8>,
     policy: Vec<u8>,
@@ -293,14 +291,11 @@ fn verify_key_in_memory_impl(
 
     assert_eq!(
         c1.rounds.len() as u64,
-        p1.rounds.iter().map(|r| r.count as u64).sum::<u64>()
+        p1.rounds.iter().map(|r| r.count).sum::<u64>()
     );
     assert_eq!(
         c1.roots.len() as u64,
-        p1.rounds
-            .iter()
-            .map(|r| r.roots as u64 * r.count as u64)
-            .sum::<u64>()
+        p1.rounds.iter().map(|r| r.roots * r.count).sum::<u64>()
     );
     assert_eq!(c1.openings.len(), wf_stage_count);
 
@@ -422,7 +417,7 @@ fn verify_key_in_memory_impl(
 
         while n != 0 {
             if n & 1 != 0 {
-                a = a * base;
+                a *= base;
             }
 
             base = base * base;
@@ -457,8 +452,6 @@ fn verify_key_in_memory_impl(
 
     let mut batt_row_weights: Vec<Vec<(usize, flashprove_field::Ext3)>> = Vec::new();
 
-    let mut wf_index_ids = Vec::new();
-
     let mut batt_inherited_addresses = Vec::<(u32, u64)>::new();
 
     let mut batt_inherited_masks: Vec<Vec<flashprove_field::Ext3>> = Vec::new();
@@ -484,7 +477,6 @@ fn verify_key_in_memory_impl(
     let mut equation_map = String::new();
 
     let mut endpoint_count = 0_usize;
-    let mut mapped_terms = 0_usize;
     let mut mapped_equations = 0_usize;
 
     let mut final_slots = 0_usize;
@@ -493,7 +485,6 @@ fn verify_key_in_memory_impl(
 
     let mut total_levels = 0_usize;
     let mut total_equations = 0_usize;
-    let mut total_slots = 0_usize;
 
     for (i, l) in model.lookups.iter().enumerate() {
         use flashprove_field::Ext3 as E;
@@ -533,7 +524,7 @@ fn verify_key_in_memory_impl(
 
         while n > 0 {
             if n & 1 != 0 {
-                a = a * x;
+                a *= x;
             }
 
             x = x * x;
@@ -620,7 +611,7 @@ fn verify_key_in_memory_impl(
         // Steps 3 and 4 of upstream lkp_run():
         // key product trees first, then table.
 
-        for (part, root_claim) in l.parts.iter().zip(key_roots.into_iter()) {
+        for (part, root_claim) in l.parts.iter().zip(key_roots) {
             let depth = (part.log_places + model.k_col) as usize;
 
             let mut claim = ProductClaim {
@@ -732,7 +723,6 @@ fn verify_key_in_memory_impl(
 
         total_levels += levels;
         total_equations += state.equations.len();
-        total_slots += state.next_slot as usize;
 
         let before_at = state.at;
         let before_slots = state.next_slot as usize;
@@ -864,8 +854,6 @@ fn verify_key_in_memory_impl(
                     "TERM\t{}\t{}\t{}\t{}\t{}\n",
                     l.name, row, oracle, address, h
                 ));
-
-                mapped_terms += 1;
             }
 
             mapped_equations += 1;
@@ -1104,10 +1092,9 @@ fn verify_key_in_memory_impl(
                 }
             }
 
-            let offset = E::from_le_bytes(
-                &[(lookup.offset as u64).to_le_bytes(), [0_u8; 8], [0_u8; 8]].concat(),
-            )
-            .unwrap();
+            let offset =
+                E::from_le_bytes(&[lookup.offset.to_le_bytes(), [0_u8; 8], [0_u8; 8]].concat())
+                    .unwrap();
 
             let correction = covered * offset;
 
@@ -1505,7 +1492,7 @@ fn verify_key_in_memory_impl(
 
             use flashprove_iop::fold::FoldShape;
 
-            use crate::request_start::{IoppBat, NativeIoppConfig, NativeIoppStage};
+            use crate::request_start::{IoppBat, NativeIoppConfig};
 
             use flashprove_transcript::first_query::parse_parameters;
 
@@ -1566,7 +1553,7 @@ fn verify_key_in_memory_impl(
                 leaf_class: 0,
             };
 
-            let send_batches = vec![vec![index_notice], vec![wf_notice, rider_notice]];
+            let send_batches = [vec![index_notice], vec![wf_notice, rider_notice]];
 
             let seed_rounds: Vec<_> = c1
                 .rounds
@@ -1665,7 +1652,7 @@ fn verify_key_in_memory_impl(
                 .iter()
                 .zip(&wf_addresses)
                 .all(|(a, &b)| a.oracle == 1 && u64::from(a.index) == b));
-            wf_index_ids = index_alloc.clone();
+            let wf_index_ids = index_alloc;
             assert_eq!(session.left(0).unwrap(), index_capacity - nindex as u32);
             assert_eq!(session.left(1).unwrap(), wf_capacity - nwf as u32);
 
@@ -1714,14 +1701,14 @@ fn verify_key_in_memory_impl(
                 form.add(tensor);
             }
             assert!(form.fits(input.layout.k + input.layout.log_ell));
-            for j in 0..wf_main.len() {
+            for (j, &value) in wf_main.iter().enumerate() {
                 let address = flashprove_iop::relation::group_index(
                     j as u64,
                     wf_main_row_bits,
                     0,
                     input.layout.k,
                 );
-                assert_eq!(form.at(address), wf_main[j]);
+                assert_eq!(form.at(address), value);
             }
             let mut group_mask =
                 vec![E::ZERO; 1_usize << (input.layout.h + input.layout.log_ell_zk)];
@@ -2262,14 +2249,11 @@ fn verify_key_in_memory_impl(
 
     assert_eq!(
         c2.rounds.len() as u64,
-        p2.rounds.iter().map(|r| r.count as u64).sum::<u64>()
+        p2.rounds.iter().map(|r| r.count).sum::<u64>()
     );
     assert_eq!(
         c2.roots.len() as u64,
-        p2.rounds
-            .iter()
-            .map(|r| r.roots as u64 * r.count as u64)
-            .sum::<u64>()
+        p2.rounds.iter().map(|r| r.roots * r.count).sum::<u64>()
     );
     assert_eq!(
         c2.openings.len(),
@@ -2290,14 +2274,11 @@ fn verify_key_in_memory_impl(
     assert_eq!(c2.label, SHARED);
     assert_eq!(
         c2.rounds.len() as u64,
-        p2.rounds.iter().map(|r| r.count as u64).sum::<u64>()
+        p2.rounds.iter().map(|r| r.count).sum::<u64>()
     );
     assert_eq!(
         c2.roots.len() as u64,
-        p2.rounds
-            .iter()
-            .map(|r| r.roots as u64 * r.count as u64)
-            .sum::<u64>()
+        p2.rounds.iter().map(|r| r.roots * r.count).sum::<u64>()
     );
     assert_eq!(
         c2.openings.len(),
@@ -2380,14 +2361,11 @@ fn verify_key_in_memory_impl(
 
     assert_eq!(
         c3.rounds.len() as u64,
-        p3.rounds.iter().map(|r| r.count as u64).sum::<u64>()
+        p3.rounds.iter().map(|r| r.count).sum::<u64>()
     );
     assert_eq!(
         c3.roots.len() as u64,
-        p3.rounds
-            .iter()
-            .map(|r| r.roots as u64 * r.count as u64)
-            .sum::<u64>()
+        p3.rounds.iter().map(|r| r.roots * r.count).sum::<u64>()
     );
     assert_eq!(
         c3.openings.len(),
@@ -2411,14 +2389,11 @@ fn verify_key_in_memory_impl(
     assert_eq!(c3.label, SECOND);
     assert_eq!(
         c3.rounds.len() as u64,
-        p3.rounds.iter().map(|r| r.count as u64).sum::<u64>()
+        p3.rounds.iter().map(|r| r.count).sum::<u64>()
     );
     assert_eq!(
         c3.roots.len() as u64,
-        p3.rounds
-            .iter()
-            .map(|r| r.roots as u64 * r.count as u64)
-            .sum::<u64>()
+        p3.rounds.iter().map(|r| r.roots * r.count).sum::<u64>()
     );
 
     let key_lin_second = crate::model_weight_pending::admit_lin_second(

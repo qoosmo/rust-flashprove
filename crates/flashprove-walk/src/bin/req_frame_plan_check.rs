@@ -20,14 +20,13 @@ struct Window {
     end: usize,
 }
 
+type FrameWindows = (Vec<Window>, Vec<Window>, Vec<Vec<Window>>);
+
 /// Reference-only differential boundaries.
 ///
 /// This function is deliberately outside
 /// the reusable native frame planner.
-fn locate_windows(
-    rounds: &[Round],
-    request: &BoundRequest,
-) -> Result<(Vec<Window>, Vec<Window>, Vec<Vec<Window>>), String> {
+fn locate_windows(rounds: &[Round], request: &BoundRequest) -> Result<FrameWindows, String> {
     let groups = request.groups().map_err(|e| e.to_string())?;
 
     let n = request.request.links.len();
@@ -337,7 +336,7 @@ fn run() -> Result<(), String> {
         return Err("unsupported model segment topology".into());
     }
 
-    let pending = u64::try_from((groups + 1) / 2).map_err(|_| "pending count overflow")?;
+    let pending = u64::try_from(groups.div_ceil(2)).map_err(|_| "pending count overflow")?;
 
     // This derives only the count under the
     // current model topology contract.

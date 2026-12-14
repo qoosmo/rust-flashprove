@@ -400,54 +400,6 @@ pub fn certify(
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-
-    use super::*;
-
-    #[test]
-    fn parse_link_policy() {
-        let p = link_policy("group link 1 18 17 17 13").unwrap();
-
-        assert_eq!(p.main_log_n, 18);
-
-        assert_eq!(p.main_log_ell, 17);
-
-        assert_eq!(p.mask_log_n, 17);
-
-        assert_eq!(p.mask_log_ell, 13);
-    }
-
-    #[test]
-    fn duplicate_policy_rejected() {
-        assert!(link_policy(
-            "group link 1 18 17 17 13\n\
-                 group link 1 18 17 17 13"
-        )
-        .is_err());
-    }
-
-    #[test]
-    fn missing_policy_rejected() {
-        assert!(link_policy("").is_err());
-    }
-
-    #[test]
-    fn invalid_message_dimension_rejected() {
-        assert!(link_policy("group link 1 18 19 17 13").is_err());
-    }
-
-    #[test]
-    fn invalid_mask_length_rejected() {
-        assert!(link_policy("group link 1 18 17 19 13").is_err());
-    }
-
-    #[test]
-    fn unsupported_mode_rejected() {
-        assert!(link_policy("group link 0 18 17 17 13").is_err());
-    }
-}
-
 /// Parse the structural choices of the
 /// terminal REQ stages from policy.
 ///
@@ -583,4 +535,52 @@ pub fn solve_terminal_test(
         solved.m,
         &choices,
     )
+}
+
+#[cfg(test)]
+mod tests {
+
+    use super::*;
+
+    #[test]
+    fn parse_link_policy() {
+        let p = link_policy("group link 1 18 17 17 13").unwrap();
+
+        assert_eq!(p.main_log_n, 18);
+
+        assert_eq!(p.main_log_ell, 17);
+
+        assert_eq!(p.mask_log_n, 17);
+
+        assert_eq!(p.mask_log_ell, 13);
+    }
+
+    #[test]
+    fn duplicate_policy_rejected() {
+        assert!(link_policy(
+            "group link 1 18 17 17 13\n\
+                 group link 1 18 17 17 13"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn missing_policy_rejected() {
+        assert!(link_policy("").is_err());
+    }
+
+    #[test]
+    fn invalid_message_dimension_rejected() {
+        assert!(link_policy("group link 1 18 19 17 13").is_err());
+    }
+
+    #[test]
+    fn invalid_mask_length_rejected() {
+        assert!(link_policy("group link 1 18 17 19 13").is_err());
+    }
+
+    #[test]
+    fn unsupported_mode_rejected() {
+        assert!(link_policy("group link 0 18 17 17 13").is_err());
+    }
 }

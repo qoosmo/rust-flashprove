@@ -43,6 +43,10 @@ impl AlignedBlock {
     pub fn len(self) -> u64 {
         1_u64 << self.bits
     }
+
+    pub fn is_empty(self) -> bool {
+        false
+    }
 }
 
 /// Decomposes a contiguous interval into

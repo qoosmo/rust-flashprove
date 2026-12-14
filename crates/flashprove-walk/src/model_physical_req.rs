@@ -286,6 +286,7 @@ fn add_digit_window(
 
 /// Construct a ZZ virtual row whose coefficients
 /// already include their full batching powers.
+#[cfg(test)]
 fn zz_virtual_row(
     born: usize,
     combination: &[E],

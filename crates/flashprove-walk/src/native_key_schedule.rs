@@ -271,7 +271,7 @@ pub fn derive(policy: &[u8], native: &NativeKeyParameters) -> Result<OpeningSche
 
     add(&mut schedule, ONCE, a[0], &[&wf])?;
 
-    for i in 1..nf {
+    for (i, &round) in a.iter().enumerate().skip(1).take(nf - 1) {
         let (m, z, k, h) = stage(i)?;
 
         let (main, mask) = if i + 1 == nf {
@@ -290,7 +290,7 @@ pub fn derive(policy: &[u8], native: &NativeKeyParameters) -> Result<OpeningSche
             mask,
         );
 
-        add(&mut schedule, ONCE, a[i], &[&t])?;
+        add(&mut schedule, ONCE, round, &[&t])?;
     }
 
     // SHARED stored table opening.
@@ -444,10 +444,10 @@ pub fn derive(policy: &[u8], native: &NativeKeyParameters) -> Result<OpeningSche
     // The SECOND book retains ONCE's trees and adopts Omega in one slot.
     // Fresh SECOND roots have local root indices starting at zero, but their
     // hashed tree numbers follow the inherited and adopted slots.
-    for i in 1..nw {
+    for (i, &round) in c.iter().enumerate().skip(1).take(nw - 1) {
         let number = nf + 2 + i;
         let t = fresh(SECOND, i - 1, number as u32, lin.test_own[i], i + 1 == nw)?;
-        add(&mut schedule, SECOND, c[i], &[&t])?;
+        add(&mut schedule, SECOND, round, &[&t])?;
     }
 
     let rounds = nf + 1 + nu + no + nw;

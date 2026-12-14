@@ -527,14 +527,14 @@ pub fn reduce_batt(
 
     // Recompute every combined row independently,
     // including the zero regions between supports.
-    for y in 0..rows {
+    for (y, &weight) in weights.iter().enumerate() {
         let mut v = E::ZERO;
 
         for (j, p) in pending.iter().enumerate() {
             v += reduction.kept_coefficients[j] * p.row_coefficient(y);
         }
 
-        if v != weights[y] {
+        if v != weight {
             return Err("LIN BATT: row coefficient mismatch".into());
         }
     }
@@ -732,8 +732,8 @@ pub fn admit_lin_first(
 
             let oracle = m.id.oracle;
 
-            if !ledgers.contains_key(&oracle) {
-                ledgers.insert(oracle, session.left(oracle)?);
+            if let std::collections::btree_map::Entry::Vacant(e) = ledgers.entry(oracle) {
+                e.insert(session.left(oracle)?);
             }
         }
 

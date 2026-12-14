@@ -93,7 +93,7 @@ impl OwnPlanner {
         if degree.len() > 128
             || values > 1000000
             || dy > 128
-            || degree.iter().any(|&d| d < 2 || d > 128)
+            || degree.iter().any(|&d| !(2..=128).contains(&d))
         {
             return Err("unsupported PSC own geometry".into());
         }

@@ -140,7 +140,7 @@ pub struct TableProximity {
 }
 
 pub fn proximity(s: &TableSecurity, m: u64) -> Result<TableProximity, String> {
-    if m < 3 || m > (1_u64 << 40) {
+    if !(3..=(1_u64 << 40)).contains(&m) {
         return Err("invalid recorded-table Johnson m".into());
     }
 

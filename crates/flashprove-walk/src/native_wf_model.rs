@@ -63,7 +63,7 @@ fn group(policy: &str, name: &str) -> Result<[u32; 5], String> {
     let mut result = None;
     for line in policy.lines() {
         let w: Vec<_> = line.split_whitespace().collect();
-        if w.get(0) == Some(&"group") && w.get(1) == Some(&name) {
+        if w.first() == Some(&"group") && w.get(1) == Some(&name) {
             if w.len() != 7 || result.is_some() {
                 return Err(format!("invalid group {name}"));
             }

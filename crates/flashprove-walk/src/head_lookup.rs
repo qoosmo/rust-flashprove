@@ -654,6 +654,7 @@ fn sum_weights(w: &[E]) -> E {
 
 /// Reproduce the upstream six-call truncation,
 /// without renormalizing active column weights.
+#[allow(clippy::too_many_arguments)]
 fn head_plane_claims(
     offsets: &PlaneOffsets,
     mask: flashprove_iop::hidden::Affine,
@@ -1495,14 +1496,14 @@ impl HeadNormalization {
         let model = ModelPlan::reference(policy, model_group)?;
         model.validate_coverage()?;
         let g = &self.planes.lookup.public.geometry;
-        let parts = policy_number(policy, "NHf")? as usize;
+        let parts = policy_number(policy, "NHf")?;
         let bits_rows = 1_u64
             .checked_shl(policy_number(policy, "lmbH")? as u32)
             .ok_or("H SMALL: invalid multiplicity height")?;
         let feature_run = 1_usize
             .checked_shl(policy_number(policy, "la")? as u32)
             .ok_or("H SMALL: invalid feature run")?;
-        let tau = policy_number(policy, "tau")? as usize;
+        let tau = policy_number(policy, "tau")?;
         let geometry = (0..parts)
             .map(|part| (format!("hf{part}"), g.m, g.k))
             .chain([

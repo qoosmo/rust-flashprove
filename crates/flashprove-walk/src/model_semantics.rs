@@ -186,7 +186,7 @@ fn norm_stream(plan: &ModelPlan, tokens: &TokenState) -> Result<A, String> {
             let w = hi[i as usize * stride + kh];
 
             for (l, &gamma) in gp.iter().enumerate() {
-                let cell = tensor.cell(l as u64, instance as u64, 0)?;
+                let cell = tensor.cell(l as u64, instance, 0)?;
 
                 let index = table.index(cell / plan.s2 + kh as u64)?;
 

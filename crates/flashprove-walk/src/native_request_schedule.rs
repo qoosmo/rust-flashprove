@@ -53,16 +53,6 @@ fn item<'a>(p: &'a Parameters, name: &str) -> Result<&'a [u8], String> {
     Ok(&x.value)
 }
 
-fn position_rounds(p: &Parameters, skip: usize) -> Vec<u64> {
-    p.rounds
-        .iter()
-        .skip(skip)
-        .enumerate()
-        .filter(|(_, r)| r.positions != 0)
-        .map(|(i, _)| i as u64 + 1)
-        .collect()
-}
-
 fn tree(
     chain: u64,
     root: usize,
@@ -330,7 +320,6 @@ pub fn derive_all(native: &NativeInferenceParameters) -> Result<OpeningSchedule,
         book::{OracleNotice, TreeBook},
         relation::Statement,
         req_bound::BoundRequest,
-        shapes::OracleShape,
     };
 
     use crate::native_req_plan::{initial_notices, transition_notices};
@@ -428,7 +417,7 @@ pub fn derive_all(native: &NativeInferenceParameters) -> Result<OpeningSchedule,
 
     let mut first_tree = 0usize;
 
-    for group in 0..request.request.links.len() {
+    for (group, &round) in a.iter().take(request.request.links.len()).enumerate() {
         if group != 0 {
             let notices = transition_notices(&codes, &request, group)?;
 
@@ -470,7 +459,7 @@ pub fn derive_all(native: &NativeInferenceParameters) -> Result<OpeningSchedule,
 
         let refs: Vec<_> = trees.iter().collect();
 
-        add(&mut schedule, FIRST, a[group], &refs)?;
+        add(&mut schedule, FIRST, round, &refs)?;
 
         first_tree = book.trees();
     }

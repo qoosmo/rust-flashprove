@@ -115,7 +115,6 @@ mod tests {
 ///
 /// This function returns no authenticated leaf.
 /// FOLDEQ, BAT and IOPP obligations remain.
-
 pub fn replay_link(
     anchor: &TestedTable,
     proof: &[u8],
@@ -320,7 +319,6 @@ pub fn replay_link(
 /// Called only with the output of successful
 /// transcript and Merkle replay.
 /// Does not discharge these relations.
-
 pub fn foldeq_targets(
     anchor: &TestedTable,
     leaf_bytes: &[u8],
@@ -353,7 +351,7 @@ pub fn foldeq_targets(
     let sized = crate::native_link_sizing::derive_joint(policy)?;
 
     let fold = flashprove_iop::shapes::FoldeqShape {
-        index: table.clone(),
+        index: table,
         u: flashprove_iop::shapes::OracleShape {
             code: Some(sized.stages[0].code),
             main_rows: sized.folded_rows,
@@ -505,7 +503,7 @@ fn joint_relations_from_chain(
     let table = public_shape(policy)?;
 
     let shape = FoldeqShape {
-        index: table.clone(),
+        index: table,
         u: OracleShape {
             code: Some(sized.stages[0].code),
             main_rows: sized.folded_rows,
@@ -519,7 +517,7 @@ fn joint_relations_from_chain(
         columns: sized.columns.first,
     };
 
-    let code = &sized.codes.base[sized.stages[0].code as usize];
+    let _code = &sized.codes.base[sized.stages[0].code as usize];
 
     let mut gamma_draw = chain.draw(1).ok_or("LINK: missing gamma")?;
 
@@ -607,7 +605,7 @@ fn joint_relations_from_chain(
     // Column rows: raw draw order is preserved,
     // including repeated positions.
 
-    for side in 0..2 {
+    for (side, layout) in lays.iter().enumerate() {
         let opening = &chain.openings[side];
 
         for &x in &opening.draw_list {
@@ -628,13 +626,7 @@ fn joint_relations_from_chain(
 
             let target = foldeq::column_symbol(&weights, column);
 
-            rows.push(foldeq::column_row(
-                &shape,
-                x,
-                target,
-                side as u32,
-                &lays[side],
-            ));
+            rows.push(foldeq::column_row(&shape, x, target, side as u32, layout));
         }
     }
 
@@ -656,7 +648,7 @@ fn joint_relations_from_chain(
 
     let mut equality = Row::new("LINK equality", RowKind::Plain);
 
-    for side in 0..2 {
+    for (side, layout) in lays.iter().enumerate() {
         let sign = if side == 0 { E::ONE } else { E::ZERO - E::ONE };
 
         let tensor = Tensor::eq(&phi, sign);
@@ -666,7 +658,7 @@ fn joint_relations_from_chain(
         tensor_below(&tensor, 0, bits, sized.cut, &mut pieces);
 
         for t in pieces {
-            equality.add(side as u32, Part::Main, lays[side].on_table(t));
+            equality.add(side as u32, Part::Main, layout.on_table(t));
         }
     }
 
@@ -692,7 +684,6 @@ fn joint_relations_from_chain(
 /// Pending LINK group, after initial BAT.
 ///
 /// This object is not an authenticated leaf.
-
 pub struct LinkBatLive {
     pub session: flashprove_iop::relation::Statement,
     pub book: flashprove_iop::book::TreeBook,
@@ -718,7 +709,6 @@ pub fn admit_joint_bat(
     use flashprove_iop::{
         bat,
         book::{OracleNotice, TreeBook},
-        psc_session::PscSession,
         relation::{RowKind, Statement},
         send,
         shapes::OracleShape,

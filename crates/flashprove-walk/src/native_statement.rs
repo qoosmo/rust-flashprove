@@ -61,67 +61,6 @@ pub fn derive_second(first_seal: &[u8; 32], shared_seal: &[u8; 32]) -> Result<Ve
     ])
 }
 
-#[cfg(test)]
-mod tests {
-
-    use super::*;
-
-    #[test]
-    fn exact_item_serialization() {
-        let actual = encode_items(&[("a", &[1, 2])]).unwrap();
-
-        let expected = [1, 0, 0, 0, 0, 0, 0, 0, b'a', 2, 0, 0, 0, 0, 0, 0, 0, 1, 2];
-
-        assert_eq!(actual, expected);
-    }
-
-    #[test]
-    fn shared_root_changes_statement() {
-        let a = derive_shared(&[1, 2, 3], &[0; 32]).unwrap();
-
-        let b = derive_shared(&[1, 2, 3], &[1; 32]).unwrap();
-
-        assert_ne!(a, b);
-    }
-
-    #[test]
-    fn second_seal_order_is_binding() {
-        let a = derive_second(&[1; 32], &[2; 32]).unwrap();
-
-        let b = derive_second(&[2; 32], &[1; 32]).unwrap();
-
-        assert_ne!(a, b);
-    }
-
-    #[test]
-    fn invalid_item_name_rejected() {
-        assert!(encode_items(&[("", &[0]),]).is_err());
-
-        assert!(encode_items(&[("bad\nname", &[0]),]).is_err());
-    }
-
-    #[test]
-    fn derived_statement_roundtrip() {
-        let table = vec![1, 2, 3, 4];
-
-        let root = [7_u8; 32];
-
-        let encoded = derive_shared(&table, &root).unwrap();
-
-        let parsed = crate::parse_items(&encoded).unwrap();
-
-        assert_eq!(parsed.len(), 2);
-
-        assert_eq!(parsed[0].name, "table");
-
-        assert_eq!(parsed[0].value, table);
-
-        assert_eq!(parsed[1].name, "the binding tree's root");
-
-        assert_eq!(parsed[1].value.as_slice(), root.as_slice());
-    }
-}
-
 /// H821 model statement construction.
 ///
 /// Source: verifier/src/cp_verify.cpp:
@@ -402,4 +341,65 @@ pub fn derive_first(
         ("request", &encoded_header),
         ("the request file's words", &encoded_request),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+
+    use super::*;
+
+    #[test]
+    fn exact_item_serialization() {
+        let actual = encode_items(&[("a", &[1, 2])]).unwrap();
+
+        let expected = [1, 0, 0, 0, 0, 0, 0, 0, b'a', 2, 0, 0, 0, 0, 0, 0, 0, 1, 2];
+
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn shared_root_changes_statement() {
+        let a = derive_shared(&[1, 2, 3], &[0; 32]).unwrap();
+
+        let b = derive_shared(&[1, 2, 3], &[1; 32]).unwrap();
+
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn second_seal_order_is_binding() {
+        let a = derive_second(&[1; 32], &[2; 32]).unwrap();
+
+        let b = derive_second(&[2; 32], &[1; 32]).unwrap();
+
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn invalid_item_name_rejected() {
+        assert!(encode_items(&[("", &[0]),]).is_err());
+
+        assert!(encode_items(&[("bad\nname", &[0]),]).is_err());
+    }
+
+    #[test]
+    fn derived_statement_roundtrip() {
+        let table = vec![1, 2, 3, 4];
+
+        let root = [7_u8; 32];
+
+        let encoded = derive_shared(&table, &root).unwrap();
+
+        let parsed = crate::parse_items(&encoded).unwrap();
+
+        assert_eq!(parsed.len(), 2);
+
+        assert_eq!(parsed[0].name, "table");
+
+        assert_eq!(parsed[0].value, table);
+
+        assert_eq!(parsed[1].name, "the binding tree's root");
+
+        assert_eq!(parsed[1].value.as_slice(), root.as_slice());
+    }
 }

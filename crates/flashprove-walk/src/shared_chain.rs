@@ -19,7 +19,6 @@ pub type Note = (usize, &'static str, E);
 
 /// The shared chain's notes; `Err` if a check rejects or the proof does not have the
 /// expected shape. `shared_parameters`, `shared_statement`: the shared chain's first query.
-
 /// Shared LIN state returned only after the
 /// complete shared proximity verification.
 pub struct SharedLinContext {

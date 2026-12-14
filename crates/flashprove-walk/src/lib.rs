@@ -1380,54 +1380,17 @@ pub mod native_wf_model;
 
 #[cfg(test)]
 mod d9_key_replay_diagnostic {
-    use super::*;
     use std::env;
     use std::fs;
 
-    const ONCE: u64 = 0x46524d02;
-    const SHARED: u64 = 0x4c494e01;
-    const SECOND: u64 = 0x4c494e02;
-
     fn read(name: &str) -> Vec<u8> {
         fs::read(env::var(name).unwrap()).unwrap()
-    }
-
-    fn hex(x: &[u8]) -> String {
-        x.iter().map(|v| format!("{v:02x}")).collect()
-    }
-
-    fn report(w: &ChainWalk) {
-        println!(
-            "KEY_CHAIN label={:x} start={} end={} bytes={} rounds={} roots={} openings={}",
-            w.label,
-            w.start,
-            w.end,
-            w.end - w.start,
-            w.rounds.len(),
-            w.roots.len(),
-            w.openings.len()
-        );
-
-        println!("KEY_RUN label={:x} digest={}", w.label, hex(&w.run));
-
-        if let Some(seal) = w.seal {
-            println!("KEY_SEAL label={:x} digest={}", w.label, hex(&seal));
-        }
-
-        for o in &w.openings {
-            println!(
-                "KEY_OPEN label={:x} round={} tree={} offset={} bytes={} width={} positions={} root={}",
-                w.label,o.after_round,o.tree,o.offset,
-                o.bytes,o.width,o.list.len(),hex(&o.root)
-            );
-        }
     }
 
     use crate::native_key_verify::verify_key_in_memory;
 
     #[test]
     #[ignore]
-
     fn replay_actual_key() {
         let proof = read("FP_KEY_ANCHOR");
         let policy = read("FP_KEY_POLICY");

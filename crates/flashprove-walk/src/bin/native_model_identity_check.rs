@@ -34,9 +34,9 @@ fn run() -> Result<(), String> {
 
     let shape = public_shape(&policy)?;
 
-    let anchor = read_unproved_table(&key, TableRole::Anchor, config, shape.clone())?;
+    let anchor = read_unproved_table(&key, TableRole::Anchor, config, shape)?;
 
-    let copy = read_unproved_table(&leaf, TableRole::Leaf, config, shape.clone())?;
+    let copy = read_unproved_table(&leaf, TableRole::Leaf, config, shape)?;
 
     let seeds = record_seed_bytes(&anchor)?;
     let payload = published_payload(&anchor)?;
@@ -96,7 +96,7 @@ fn run() -> Result<(), String> {
     let mut bad = key.clone();
     bad[8] ^= 1;
 
-    let mutated = read_unproved_table(&bad, TableRole::Anchor, config, shape.clone())?;
+    let mutated = read_unproved_table(&bad, TableRole::Anchor, config, shape)?;
 
     if identify_anchor(mutated, &expected).is_ok() {
         return Err("mutated root accepted".into());
@@ -113,7 +113,7 @@ fn run() -> Result<(), String> {
 
     bad[40..48].copy_from_slice(&y.to_le_bytes());
 
-    let mutated = read_unproved_table(&bad, TableRole::Anchor, config, shape.clone())?;
+    let mutated = read_unproved_table(&bad, TableRole::Anchor, config, shape)?;
 
     if identify_anchor(mutated, &expected).is_ok() {
         return Err("mutated record accepted".into());
@@ -126,7 +126,7 @@ fn run() -> Result<(), String> {
 
     bad[40..48].copy_from_slice(&18446744069414584321_u64.to_le_bytes());
 
-    if read_unproved_table(&bad, TableRole::Anchor, config, shape.clone()).is_ok() {
+    if read_unproved_table(&bad, TableRole::Anchor, config, shape).is_ok() {
         return Err("noncanonical record accepted".into());
     }
 
@@ -136,7 +136,7 @@ fn run() -> Result<(), String> {
     let mut wrong_config = config;
     wrong_config[0] ^= 1;
 
-    let mutated = read_unproved_table(&key, TableRole::Anchor, wrong_config, shape.clone())?;
+    let mutated = read_unproved_table(&key, TableRole::Anchor, wrong_config, shape)?;
 
     if identify_anchor(mutated, &expected).is_ok() {
         return Err("foreign configuration accepted".into());
@@ -152,7 +152,7 @@ fn run() -> Result<(), String> {
     println!("NEGATIVE_LEAF_SUBSTITUTION=PASS");
 
     // 7. Wrong physical envelope.
-    if read_unproved_table(&leaf, TableRole::Anchor, config, shape.clone()).is_ok() {
+    if read_unproved_table(&leaf, TableRole::Anchor, config, shape).is_ok() {
         return Err("leaf envelope parsed as key".into());
     }
 
@@ -163,7 +163,7 @@ fn run() -> Result<(), String> {
         &key[..anchor.proof_offset() - 1],
         TableRole::Anchor,
         config,
-        shape.clone(),
+        shape,
     )
     .is_ok()
     {

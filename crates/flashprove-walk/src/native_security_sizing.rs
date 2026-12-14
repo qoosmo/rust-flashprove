@@ -193,8 +193,7 @@ pub fn johnson(word: Word, m: u64) -> Option<Proximity> {
 /// The interval certificate separately checks the resulting integer
 /// against its outward-rounded enclosure; no error bound is waived.
 pub(crate) fn equal_rate_reference_slack(word: Word, driver: Word, m: u64) -> Option<u64> {
-    if m < 3
-        || m > (1_u64 << 40)
+    if !(3..=(1_u64 << 40)).contains(&m)
         || word.k == 0
         || word.k >= word.n
         || driver.k == 0

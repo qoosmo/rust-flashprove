@@ -270,8 +270,7 @@ pub fn multiplicity_layout(
         }
     }
 
-    // Rust's sort_by is stable.
-    blocks.sort_by(|a, b| b.bits.cmp(&a.bits));
+    blocks.sort_by_key(|block| std::cmp::Reverse(block.bits));
 
     let mut row = 0_u64;
     let mut place = 0_u64;
@@ -494,7 +493,7 @@ mod exact_capacity_tests {
         for ell in 1_u64..=32 {
             for samples in 0..=ell {
                 for a in 0_u64..=128 {
-                    let expected = (1_u64..=4096).find(|&r| r * (ell - samples) + r - 1 >= a);
+                    let expected = (1_u64..=4096).find(|&r| r * (ell - samples) + r > a);
 
                     assert_eq!(mask_rows(a, ell, samples).ok(), expected);
                 }

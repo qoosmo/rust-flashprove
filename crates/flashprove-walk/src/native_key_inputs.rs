@@ -162,9 +162,9 @@ pub fn derive(policy: &[u8], layout: &[u8], scales: &[u8]) -> Result<NativeKeyPa
 
         use once_policy::{words, work};
 
-        let text = std::str::from_utf8(&policy).map_err(|e| e.to_string())?;
+        let text = std::str::from_utf8(policy).map_err(|e| e.to_string())?;
 
-        let wf = native_wf_model::derive(&policy)?;
+        let wf = native_wf_model::derive(policy)?;
 
         if wf.index_mask_rows != 1 {
             return Err("unsupported ONCE input-mask geometry".into());
@@ -188,17 +188,17 @@ pub fn derive(policy: &[u8], layout: &[u8], scales: &[u8]) -> Result<NativeKeyPa
 
         println!("ONCE_TEMPLATE_COMPATIBILITY=PASS");
 
-        let geometry = derive_lin_geometry(&policy, wf.rows)?;
+        let geometry = derive_lin_geometry(policy, wf.rows)?;
 
         if !geometry.split {
             return Err("unsupported unsplit ONCE profile".into());
         }
 
-        let table = TableSecurity::from_policy(&policy)?;
+        let table = TableSecurity::from_policy(policy)?;
 
         // Previously certified fixture parameter.
         // Recheck both sides of its point-error boundary.
-        let recorded = crate::native_recorded_table::derive(&policy)?;
+        let recorded = crate::native_recorded_table::derive(policy)?;
 
         let m = recorded.once.m;
 
@@ -555,9 +555,9 @@ pub fn derive(policy: &[u8], layout: &[u8], scales: &[u8]) -> Result<NativeKeyPa
 
         use wf_policy::{pow, scalar, words, work};
 
-        let text = std::str::from_utf8(&policy).map_err(|e| e.to_string())?;
+        let text = std::str::from_utf8(policy).map_err(|e| e.to_string())?;
 
-        let wf = native_wf_model::derive(&policy)?;
+        let wf = native_wf_model::derive(policy)?;
 
         let settings = Settings {
             target: u32::try_from(scalar(text, "sec")?).map_err(|_| "invalid target")?,
@@ -764,9 +764,9 @@ pub fn derive(policy: &[u8], layout: &[u8], scales: &[u8]) -> Result<NativeKeyPa
         use crate::native_wf_model;
         use fixed_serialization::{oracle, put, stage, word};
 
-        let config = configuration(&policy, &layout, &scales)?;
+        let config = configuration(policy, layout, scales)?;
 
-        let model = native_wf_model::derive(&policy)?;
+        let model = native_wf_model::derive(policy)?;
 
         let code_bytes = codes.to_bytes();
         let lin_bytes = lin.to_bytes();
@@ -916,7 +916,7 @@ pub fn derive(policy: &[u8], layout: &[u8], scales: &[u8]) -> Result<NativeKeyPa
         let mut binding = Vec::new();
 
         put(&mut binding, 0);
-        put(&mut binding, lin.fold.index.salt_bytes as u64);
+        put(&mut binding, lin.fold.index.salt_bytes);
 
         (config, index_masks, ranges, binding)
     };
@@ -1175,9 +1175,7 @@ pub fn derive(policy: &[u8], layout: &[u8], scales: &[u8]) -> Result<NativeKeyPa
             items,
         };
 
-        let bytes = encode_parameters(&p)?;
-
-        bytes
+        encode_parameters(&p)?
     };
 
     let (shared, second) = {
@@ -1190,8 +1188,8 @@ pub fn derive(policy: &[u8], layout: &[u8], scales: &[u8]) -> Result<NativeKeyPa
 
         let shared = crate::native_shared_plan::shared_parameter_bytes(
             config,
-            &full_codes,
-            &shape,
+            full_codes,
+            shape,
             &settings.shared,
             &folded,
             &omega,

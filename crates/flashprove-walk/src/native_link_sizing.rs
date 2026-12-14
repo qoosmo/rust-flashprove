@@ -119,25 +119,6 @@ pub fn derive_columns(policy: &[u8]) -> Result<LinkColumns, String> {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn link_batched_row_formula() {
-        assert_eq!(batched_rows(40, 51, 1, 1).unwrap(), 96);
-
-        assert_eq!(batched_rows(40, 51, 2, 3).unwrap(), 102);
-    }
-
-    #[test]
-    fn link_invalid_row_geometry() {
-        assert!(batched_rows(0, 51, 1, 1).is_err());
-
-        assert!(batched_rows(u64::MAX, 51, 1, 1).is_err());
-    }
-}
-
 use flashprove_iop::{
     code::{Code, Codes},
     shapes::IoppStage,
@@ -456,7 +437,7 @@ pub fn shape_bytes(policy: &[u8], sized: &LinkSized) -> Result<Vec<u8>, String> 
         table.code.r,
         u64::from(table.v),
         table.answers as u64,
-        table.salt_bytes as u64,
+        table.salt_bytes,
     ] {
         put(&mut out, value);
     }
@@ -620,7 +601,7 @@ pub fn derive_parameters(policy: &[u8], layout: &[u8], scales: &[u8]) -> Result<
     let params = Parameters {
         field: 2,
         hash: 1,
-        salt_bytes: table.salt_bytes as u64,
+        salt_bytes: table.salt_bytes,
         nonce_bytes: 8,
         position_bytes: 0,
         samples: settings.samples,
@@ -643,4 +624,23 @@ pub fn derive_parameters(policy: &[u8], layout: &[u8], scales: &[u8]) -> Result<
     };
 
     encode_parameters(&params)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn link_batched_row_formula() {
+        assert_eq!(batched_rows(40, 51, 1, 1).unwrap(), 96);
+
+        assert_eq!(batched_rows(40, 51, 2, 3).unwrap(), 102);
+    }
+
+    #[test]
+    fn link_invalid_row_geometry() {
+        assert!(batched_rows(0, 51, 1, 1).is_err());
+
+        assert!(batched_rows(u64::MAX, 51, 1, 1).is_err());
+    }
 }

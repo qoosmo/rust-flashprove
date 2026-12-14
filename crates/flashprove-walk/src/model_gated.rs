@@ -276,6 +276,7 @@ fn layer(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     proof: &[u8],
     chain: &ChainWalk,
@@ -319,6 +320,7 @@ pub fn run_at(
     run_policy(proof, chain, state, plan, key_point, 20, tokens, stack)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_policy(
     proof: &[u8],
     chain: &ChainWalk,

@@ -246,6 +246,7 @@ pub fn sized_iopp_rounds(
 ///
 /// The shared round records are generated,
 /// never parsed from shared reference parameters.
+#[allow(clippy::too_many_arguments)]
 pub fn shared_parameters(
     configuration: [u8; 32],
     codes: &Codes,
@@ -307,6 +308,7 @@ pub fn shared_parameters(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn shared_parameter_bytes(
     configuration: [u8; 32],
     codes: &Codes,

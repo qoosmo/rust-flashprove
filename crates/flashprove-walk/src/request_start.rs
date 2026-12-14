@@ -605,7 +605,7 @@ impl RequestState {
     /// Diagnostic G0 admission on the actual walked proof.
     /// Layout provenance and proximity discharge remain pending.
     pub fn admit_g0(
-        mut self,
+        self,
         proof: &[u8],
         chain: &ChainWalk,
         equation: &ReqEquation,
@@ -5678,7 +5678,7 @@ impl Group2CsSymbols {
         }
 
         let group = session.new_group(
-            &format!("request link {target_link}"),
+            format!("request link {target_link}"),
             request.request.code,
             request.request.mask_code,
         )?;
@@ -8041,7 +8041,7 @@ impl A1CsSymbols {
         }
 
         let group = session.new_group(
-            &format!("request link {head_index}"),
+            format!("request link {head_index}"),
             request.request.code,
             request.request.mask_code,
         )?;
@@ -10102,7 +10102,6 @@ impl HeadLocSymbols {
 }
 
 /// Batched relation for one bound IOPP stage.
-
 /// Stage geometry for native proximity tests.
 #[derive(Clone, Copy, Debug)]
 pub struct NativeIoppStage {
@@ -10429,8 +10428,8 @@ impl IoppBat {
             .map(|j| {
                 let mut acc = E::ZERO;
 
-                for b in 0..rows {
-                    acc += weights[b] * self.row.d[b + rows * j];
+                for (b, &weight) in weights.iter().enumerate() {
+                    acc += weight * self.row.d[b + rows * j];
                 }
 
                 tail * acc
@@ -10928,7 +10927,7 @@ impl IoppFold {
         let fresh_mask = ids[1];
 
         let group = session.new_group(
-            &format!("IOPP stage {}", next_index),
+            format!("IOPP stage {}", next_index),
             stage.code,
             stage.mask_code,
         )?;

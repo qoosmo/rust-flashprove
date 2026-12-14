@@ -25,12 +25,17 @@ fn down(x: f64) -> f64 {
     if x == 0.0 {
         0.0
     } else {
-        x.next_down().max(0.0)
+        f64::from_bits(x.to_bits() - 1).max(0.0)
     }
 }
 
 fn up(x: f64) -> f64 {
-    x.next_up()
+    // Inputs are nonnegative; preserve infinity and advance +0 to the first subnormal.
+    if x == f64::INFINITY {
+        x
+    } else {
+        f64::from_bits(x.abs().to_bits() + 1)
+    }
 }
 
 impl Interval {
@@ -82,10 +87,12 @@ impl Interval {
         self.lo <= x && x <= self.hi
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn add(self, rhs: Self) -> Result<Self, String> {
         Self::new(down(self.lo + rhs.lo), up(self.hi + rhs.hi))
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn sub(self, rhs: Self) -> Result<Self, String> {
         if self.lo < rhs.hi {
             return Err("subtraction not proven nonnegative".into());
@@ -94,10 +101,12 @@ impl Interval {
         Self::new(down(self.lo - rhs.hi), up(self.hi - rhs.lo))
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn mul(self, rhs: Self) -> Result<Self, String> {
         Self::new(down(self.lo * rhs.lo), up(self.hi * rhs.hi))
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn div(self, rhs: Self) -> Result<Self, String> {
         if rhs.lo <= 0.0 {
             return Err("division interval contains zero".into());

@@ -35,8 +35,7 @@ fn run() -> Result<(), String> {
 
     let public = bind(&anchor, &leaf, &policy, &layout, &scales)?;
 
-    fs::write(format!("{}/link.statement", &a[5]), public.statement())
-        .map_err(|e| e.to_string())?;
+    fs::write(format!("{}/link.statement", a[5]), public.statement()).map_err(|e| e.to_string())?;
 
     println!("LINK_PROOF_OFFSET={}", public.proof_offset());
 
@@ -80,7 +79,7 @@ fn run() -> Result<(), String> {
         return Err("LINK: incorrect target export length".into());
     }
 
-    fs::write(format!("{}/foldeq-targets.bin", &a[5]), &bytes).map_err(|e| e.to_string())?;
+    fs::write(format!("{}/foldeq-targets.bin", a[5]), &bytes).map_err(|e| e.to_string())?;
 
     println!("LINK_FOLDEQ_TARGET_BYTES={}", bytes.len());
 
@@ -89,7 +88,7 @@ fn run() -> Result<(), String> {
     )?;
 
     fs::write(
-        format!("{}/link-bat-target.bin", &a[5]),
+        format!("{}/link-bat-target.bin", a[5]),
         live.row.target.to_le_bytes(),
     )
     .map_err(|e| e.to_string())?;
@@ -107,7 +106,7 @@ fn run() -> Result<(), String> {
         return Err("LINK: authenticated leaf identity mismatch".into());
     }
     fs::write(
-        format!("{}/authenticated-leaf.item", &a[5]),
+        format!("{}/authenticated-leaf.item", a[5]),
         checked.table_item(),
     )
     .map_err(|e| e.to_string())?;

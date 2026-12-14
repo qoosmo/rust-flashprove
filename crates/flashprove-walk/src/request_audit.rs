@@ -657,7 +657,7 @@ fn replay_full_body(
         let merge_view = merge.view();
         let factors = build_body_weight_factors(
             crate::model_weight_dense::GroupDenseInputs {
-                policy: policy,
+                policy,
                 placed: &lookup.placed,
                 join: &join,
                 scales: &layer_scales,
@@ -918,7 +918,7 @@ fn replay_full_body(
         );
         let reads = crate::attention_reads::run(maxima)?;
         let small = crate::attention_smallness::run(proof, first, policy, reads)?;
-        let digits = small.reduce_digits(proof, first, &policy)?;
+        let digits = small.reduce_digits(proof, first, policy)?;
         let digit_bindings = digits.bind_digits()?;
         let settlement = crate::attention_settlement::run(first, digit_bindings)?;
         let u3 = crate::attention_u3::run(settlement)?;
@@ -1033,6 +1033,7 @@ fn verify_lin_public_binding(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_audit_core(
     proof: Vec<u8>,
     request: Vec<u8>,
@@ -3203,7 +3204,7 @@ fn run_audit_core(
                 return Err("HEAD PLANES: invalid U3 row count".into());
             }
             let log_rows = crate::native_model_smallness::policy_number(&policy, "lmbH")?;
-            let planes = lookup.bind_live_planes(u3.matrix.size_c, log_rows as usize)?;
+            let planes = lookup.bind_live_planes(u3.matrix.size_c, log_rows)?;
             println!(
                 "FULL_SIZE_HEAD_PLANES_HANDOFF next_round={} columns={} u3={}",
                 planes.lookup.state.at + 1,
@@ -4772,82 +4773,6 @@ pub fn audit_authenticated_request(
     audit_native_linked_request(req)
 }
 
-#[cfg(test)]
-mod authenticated_request_binding_tests {
-    use super::*;
-
-    fn encode_item(name: &str, value: &[u8]) -> Vec<u8> {
-        let mut bytes = Vec::new();
-
-        bytes.extend_from_slice(&(name.len() as u64).to_le_bytes());
-        bytes.extend_from_slice(name.as_bytes());
-
-        bytes.extend_from_slice(&(value.len() as u64).to_le_bytes());
-        bytes.extend_from_slice(value);
-
-        bytes
-    }
-
-    #[test]
-    fn exact_table_accepted() {
-        let table = [7u8; 80];
-        let statement = encode_item("table", &table);
-
-        assert!(check_authenticated_table(&statement, &table).is_ok());
-    }
-
-    #[test]
-    fn changed_root_rejected() {
-        let table = [7u8; 80];
-        let mut changed = table;
-        changed[8] ^= 1;
-
-        assert!(check_authenticated_table(&encode_item("table", &changed), &table).is_err());
-    }
-
-    #[test]
-    fn changed_record_rejected() {
-        let table = [7u8; 80];
-        let mut changed = table;
-        changed[40] ^= 1;
-
-        assert!(check_authenticated_table(&encode_item("table", &changed), &table).is_err());
-    }
-
-    #[test]
-    fn duplicate_table_rejected() {
-        let table = [7u8; 80];
-        let mut statement = encode_item("table", &table);
-
-        statement.extend(encode_item("table", &table));
-
-        assert!(check_authenticated_table(&statement, &table).is_err());
-    }
-
-    #[test]
-    fn missing_table_rejected() {
-        assert!(check_authenticated_table(&encode_item("other", &[7u8; 80]), &[7u8; 80]).is_err());
-    }
-
-    #[test]
-    fn truncated_statement_rejected() {
-        let table = [7u8; 80];
-        let mut statement = encode_item("table", &table);
-        statement.pop();
-
-        assert!(check_authenticated_table(&statement, &table).is_err());
-    }
-
-    #[test]
-    fn trailing_statement_rejected() {
-        let table = [7u8; 80];
-        let mut statement = encode_item("table", &table);
-        statement.push(0);
-
-        assert!(check_authenticated_table(&statement, &table).is_err());
-    }
-}
-
 /// Intermediate authenticated inference interface.
 ///
 /// First-chain parameters are generated internally.
@@ -5097,4 +5022,80 @@ pub fn audit_autonomous_inference(
             schedule,
         },
     })
+}
+
+#[cfg(test)]
+mod authenticated_request_binding_tests {
+    use super::*;
+
+    fn encode_item(name: &str, value: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+
+        bytes.extend_from_slice(&(name.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(name.as_bytes());
+
+        bytes.extend_from_slice(&(value.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(value);
+
+        bytes
+    }
+
+    #[test]
+    fn exact_table_accepted() {
+        let table = [7u8; 80];
+        let statement = encode_item("table", &table);
+
+        assert!(check_authenticated_table(&statement, &table).is_ok());
+    }
+
+    #[test]
+    fn changed_root_rejected() {
+        let table = [7u8; 80];
+        let mut changed = table;
+        changed[8] ^= 1;
+
+        assert!(check_authenticated_table(&encode_item("table", &changed), &table).is_err());
+    }
+
+    #[test]
+    fn changed_record_rejected() {
+        let table = [7u8; 80];
+        let mut changed = table;
+        changed[40] ^= 1;
+
+        assert!(check_authenticated_table(&encode_item("table", &changed), &table).is_err());
+    }
+
+    #[test]
+    fn duplicate_table_rejected() {
+        let table = [7u8; 80];
+        let mut statement = encode_item("table", &table);
+
+        statement.extend(encode_item("table", &table));
+
+        assert!(check_authenticated_table(&statement, &table).is_err());
+    }
+
+    #[test]
+    fn missing_table_rejected() {
+        assert!(check_authenticated_table(&encode_item("other", &[7u8; 80]), &[7u8; 80]).is_err());
+    }
+
+    #[test]
+    fn truncated_statement_rejected() {
+        let table = [7u8; 80];
+        let mut statement = encode_item("table", &table);
+        statement.pop();
+
+        assert!(check_authenticated_table(&statement, &table).is_err());
+    }
+
+    #[test]
+    fn trailing_statement_rejected() {
+        let table = [7u8; 80];
+        let mut statement = encode_item("table", &table);
+        statement.push(0);
+
+        assert!(check_authenticated_table(&statement, &table).is_err());
+    }
 }

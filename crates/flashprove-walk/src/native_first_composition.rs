@@ -26,6 +26,7 @@ pub struct FirstComposition {
     pub sigma_rows: u64,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn compose_first_chain(
     policy: &[u8],
     scales: &[u8],

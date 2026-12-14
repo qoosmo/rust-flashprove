@@ -107,10 +107,8 @@ fn run() -> Result<(), String> {
             );
         }
 
-        if i > 0 {
-            if stage.iterations.is_empty() || stage.iterations[0].old_tail != 0 {
-                return Err(format!("stage {i}: missing zero initialization"));
-            }
+        if i > 0 && (stage.iterations.is_empty() || stage.iterations[0].old_tail != 0) {
+            return Err(format!("stage {i}: missing zero initialization"));
         }
     }
 
