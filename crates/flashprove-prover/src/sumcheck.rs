@@ -2,12 +2,13 @@
 
 use flashprove_field::Ext3;
 use flashprove_iop::fold::fold_low;
-use flashprove_transcript::{Chain, RoundKind, TranscriptError};
+use flashprove_transcript::{Chain, Digest, RoundKind, TranscriptError};
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProductSumcheckError {
     TableLength,
+    HidingShape,
     Finished,
     Transcript(TranscriptError),
     OutputSize,
@@ -19,6 +20,7 @@ impl fmt::Display for ProductSumcheckError {
             Self::TableLength => {
                 f.write_str("sumcheck tables must have the same power-of-two length")
             }
+            Self::HidingShape => f.write_str("FOLD hiding polynomial must have two coefficients per variable and one final constant"),
             Self::Finished => f.write_str("sumcheck has no variable left to bind"),
             Self::Transcript(error) => write!(f, "{error}"),
             Self::OutputSize => f.write_str("sumcheck: cannot reserve proof output"),
@@ -98,28 +100,183 @@ impl ProductSumcheck {
         chain: &mut Chain,
         proof: &mut Vec<u8>,
     ) -> Result<Ext3, ProductSumcheckError> {
-        use ProductSumcheckError::{Finished, OutputSize, Transcript};
-
-        let round = self.round().ok_or(Finished)?;
-        let mut payload = [0; 48];
-        payload[..24].copy_from_slice(&round.constant.to_le_bytes());
-        payload[24..].copy_from_slice(&round.quadratic.to_le_bytes());
-        let mut next = chain.clone();
-        let challenge = next
-            .close_round(&payload, RoundKind::Algebraic, 0, 0)
-            .map_err(Transcript)?
-            .extension()
-            .map_err(Transcript)?;
-        proof.try_reserve(payload.len()).map_err(|_| OutputSize)?;
+        let round = self.round().ok_or(ProductSumcheckError::Finished)?;
+        let challenge = write_quadratic_round(round, chain, proof)?;
         self.bind(challenge)?;
-        proof.extend_from_slice(&payload);
-        *chain = next;
         Ok(challenge)
     }
 
     /// The two multilinear evaluations once all variables have been bound.
     pub fn end_values(&self) -> Option<[Ext3; 2]> {
         (self.left.len() == 1).then(|| [self.left[0], self.right[0]])
+    }
+}
+
+fn write_quadratic_round(
+    round: QuadraticRound,
+    chain: &mut Chain,
+    proof: &mut Vec<u8>,
+) -> Result<Ext3, ProductSumcheckError> {
+    use ProductSumcheckError::{OutputSize, Transcript};
+
+    let mut payload = [0; 48];
+    payload[..24].copy_from_slice(&round.constant.to_le_bytes());
+    payload[24..].copy_from_slice(&round.quadratic.to_le_bytes());
+    let mut next = chain.clone();
+    let challenge = next
+        .close_round(&payload, RoundKind::Algebraic, 0, 0)
+        .map_err(Transcript)?
+        .extension()
+        .map_err(Transcript)?;
+    proof.try_reserve(payload.len()).map_err(|_| OutputSize)?;
+    proof.extend_from_slice(&payload);
+    *chain = next;
+    Ok(challenge)
+}
+
+/// FOLD's fresh hiding polynomial U = Σ_i w_i(X_i) ∏_{j>i} X_j.
+///
+/// Supply the private coefficients in pinned `hp_place` order. Each early
+/// variable has linear and quadratic coefficients and the final variable has
+/// constant, linear and quadratic coefficients. The caller commits the fresh
+/// mask and sends the Boolean sum before receiving epsilon.
+pub struct FoldHidingPolynomial {
+    coefficients: Vec<[Ext3; 3]>,
+    after: Vec<Ext3>,
+    sum: Ext3,
+}
+
+impl FoldHidingPolynomial {
+    pub fn new(entries: &[Ext3]) -> Result<Self, ProductSumcheckError> {
+        if entries.len() < 3 || entries.len() % 2 != 1 {
+            return Err(ProductSumcheckError::HidingShape);
+        }
+
+        let (earlier, last) = entries.split_at(entries.len() - 3);
+        let mut coefficients: Vec<_> = earlier
+            .chunks_exact(2)
+            .map(|pair| [Ext3::ZERO, pair[0], pair[1]])
+            .collect();
+        coefficients.push([last[0], last[1], last[2]]);
+
+        // Summing each later polynomial over 0 and 1 contributes once
+        // for each assignment of the variables that precede it.
+        let mut after = vec![Ext3::ZERO; coefficients.len()];
+        let mut sum = Ext3::ZERO;
+        for (tail, &[constant, linear, quadratic]) in after.iter_mut().zip(&coefficients).rev() {
+            *tail = sum;
+            sum = sum + sum + constant + constant + linear + quadratic;
+        }
+        Ok(Self {
+            coefficients,
+            after,
+            sum,
+        })
+    }
+
+    pub fn sum(&self) -> Ext3 {
+        self.sum
+    }
+}
+
+/// The fresh-mask specialization of FOLD on one product, U + epsilon * left * right.
+/// Challenges bind low bits first. Existing mask-row and kept-row contributions
+/// belong to the general FOLD prover and are outside this specialization.
+pub struct MaskedProductSumcheck {
+    product: ProductSumcheck,
+    hiding: FoldHidingPolynomial,
+    epsilon: Ext3,
+    bound: usize,
+    prefix: Ext3,
+}
+
+impl MaskedProductSumcheck {
+    /// Start after the caller has committed the fresh mask and received epsilon.
+    pub fn new(
+        product: ProductSumcheck,
+        hiding: FoldHidingPolynomial,
+        epsilon: Ext3,
+    ) -> Result<Self, ProductSumcheckError> {
+        if product.left.len().trailing_zeros() as usize != hiding.coefficients.len() {
+            return Err(ProductSumcheckError::HidingShape);
+        }
+        Ok(Self {
+            product,
+            hiding,
+            epsilon,
+            bound: 0,
+            prefix: Ext3::ZERO,
+        })
+    }
+
+    /// Close a standalone FOLD epsilon round. Pass the fresh commitment root
+    /// unless it was sent ahead, in which case this round carries just U's sum.
+    pub fn write_start(
+        product: ProductSumcheck,
+        hiding: FoldHidingPolynomial,
+        fresh_root: Option<Digest>,
+        chain: &mut Chain,
+        proof: &mut Vec<u8>,
+    ) -> Result<Self, ProductSumcheckError> {
+        use ProductSumcheckError::{OutputSize, Transcript};
+
+        let mut bytes = [0; 56];
+        let sum_start = if let Some(root) = fresh_root {
+            bytes[..32].copy_from_slice(&root);
+            32
+        } else {
+            0
+        };
+        let payload = &mut bytes[..sum_start + 24];
+        payload[sum_start..].copy_from_slice(&hiding.sum().to_le_bytes());
+        let mut next = chain.clone();
+        let epsilon = next
+            .close_round(payload, RoundKind::Epsilon, 0, 0)
+            .map_err(Transcript)?
+            .extension()
+            .map_err(Transcript)?;
+        let prover = Self::new(product, hiding, epsilon)?;
+        proof.try_reserve(payload.len()).map_err(|_| OutputSize)?;
+        proof.extend_from_slice(payload);
+        *chain = next;
+        Ok(prover)
+    }
+
+    pub fn round(&self) -> Option<QuadraticRound> {
+        let plain = self.product.round()?;
+        let [constant, _, quadratic] = self.hiding.coefficients[self.bound];
+        // The already-bound terms contribute prefix * X, so neither
+        // transmitted coefficient depends on prefix.
+        Some(QuadraticRound {
+            constant: self.epsilon * plain.constant + constant + self.hiding.after[self.bound],
+            quadratic: self.epsilon * plain.quadratic + quadratic,
+        })
+    }
+
+    pub fn bind(&mut self, challenge: Ext3) -> Result<(), ProductSumcheckError> {
+        self.product.bind(challenge)?;
+        let [constant, linear, quadratic] = self.hiding.coefficients[self.bound];
+        self.prefix = constant + challenge * (self.prefix + linear + quadratic * challenge);
+        self.bound += 1;
+        Ok(())
+    }
+
+    pub fn write_round(
+        &mut self,
+        chain: &mut Chain,
+        proof: &mut Vec<u8>,
+    ) -> Result<Ext3, ProductSumcheckError> {
+        let round = self.round().ok_or(ProductSumcheckError::Finished)?;
+        let challenge = write_quadratic_round(round, chain, proof)?;
+        self.bind(challenge)?;
+        Ok(challenge)
+    }
+
+    /// Returns the two product evaluations and U at the challenges.
+    pub fn end_values(&self) -> Option<([Ext3; 2], Ext3)> {
+        self.product
+            .end_values()
+            .map(|product| (product, self.prefix))
     }
 }
 
@@ -250,6 +407,174 @@ mod tests {
         );
         assert_eq!(prover.round(), None);
         assert_eq!(prover.bind(field(3)), Err(ProductSumcheckError::Finished));
+    }
+
+    #[test]
+    fn masked_rounds_match_direct_hiding_polynomial_and_verifier() {
+        let left: Vec<_> = (0..8).map(|i| extension(i + 1, 3, i * i)).collect();
+        let right: Vec<_> = (0..8).map(|i| extension(5, i * i, i + 2)).collect();
+        let coefficients: Vec<_> = (0..7).map(|i| extension(i + 5, i * i, 2)).collect();
+        let epsilon = extension(3, 5, 7);
+        let hiding = FoldHidingPolynomial::new(&coefficients).unwrap();
+        let product = ProductSumcheck::new(left.clone(), right.clone()).unwrap();
+
+        let u = |x: &[Ext3]| {
+            let first = coefficients[0] * x[0] + coefficients[1] * x[0] * x[0];
+            let second = coefficients[2] * x[1] + coefficients[3] * x[1] * x[1];
+            let third = coefficients[4] + coefficients[5] * x[2] + coefficients[6] * x[2] * x[2];
+            first * x[1] * x[2] + second * x[2] + third
+        };
+        let boolean_points = |dimensions| {
+            (0..(1_u64 << dimensions)).map(move |index| {
+                (0..dimensions)
+                    .map(|bit| field((index >> bit) & 1))
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(
+            hiding.sum(),
+            boolean_points(3).fold(Ext3::ZERO, |sum, point| sum + u(&point))
+        );
+
+        let mut verifier = FoldVerifierRounds::new(hiding.sum(), epsilon, product.claim());
+        let mut prover = MaskedProductSumcheck::new(product, hiding, epsilon).unwrap();
+        let mut chain = Chain::new(7, [21; 32]).unwrap();
+        let mut replay = chain.clone();
+        let mut proof = Vec::new();
+        let mut prefix = Vec::new();
+        let half = Ext3::from_base(Fp::from_canonical(2).unwrap().inverse().unwrap());
+
+        for remaining in (0..3).rev() {
+            let direct = |x| {
+                boolean_points(remaining).fold(Ext3::ZERO, |sum, tail| {
+                    let point: Vec<_> = prefix.iter().copied().chain([x]).chain(tail).collect();
+                    sum + u(&point) + epsilon * evaluate(&left, &point) * evaluate(&right, &point)
+                })
+            };
+            let (q0, q1, q2) = (direct(field(0)), direct(field(1)), direct(field(2)));
+            let coefficients = prover.round().unwrap();
+            assert_eq!(coefficients.constant, q0);
+            assert_eq!(coefficients.quadratic, (q2 - field(2) * q1 + q0) * half);
+            assert_eq!(verifier.claim(), q0 + q1);
+            let before = proof.len();
+            let draw = prover.write_round(&mut chain, &mut proof).unwrap();
+            let payload = &proof[before..];
+            assert_eq!(Ext3::from_le_bytes(&payload[..24]).unwrap(), q0);
+            assert_eq!(
+                Ext3::from_le_bytes(&payload[24..]).unwrap(),
+                coefficients.quadratic
+            );
+            assert_eq!(
+                replay
+                    .close_round(payload, RoundKind::Algebraic, 0, 0)
+                    .unwrap()
+                    .extension()
+                    .unwrap(),
+                draw
+            );
+            verifier.round(coefficients.constant, coefficients.quadratic, draw);
+            assert_eq!(verifier.claim(), direct(draw));
+            prefix.push(draw);
+        }
+        let expected = [evaluate(&left, &prefix), evaluate(&right, &prefix)];
+        assert_eq!(prover.end_values(), Some((expected, u(&prefix))));
+        assert_eq!(
+            verifier.claim(),
+            u(&prefix) + epsilon * expected[0] * expected[1]
+        );
+        assert_eq!(chain.value(), replay.value());
+        assert_eq!(
+            prover.write_round(&mut chain, &mut proof),
+            Err(ProductSumcheckError::Finished)
+        );
+        assert_eq!(proof.len(), 3 * 48);
+    }
+
+    #[test]
+    fn masked_product_matches_pinned_cpp_round_coefficients() {
+        let left = (0..8).map(|i| extension(i + 1, 3, i * i)).collect();
+        let right = (0..8).map(|i| extension(5, i * i, i + 2)).collect();
+        let coefficients: Vec<_> = (0..7).map(|i| extension(i + 5, i * i, 2)).collect();
+        let epsilon = extension(3, 5, 7);
+        let hiding = FoldHidingPolynomial::new(&coefficients).unwrap();
+        let product = ProductSumcheck::new(left, right).unwrap();
+        let mut reference = include_str!("../tests/fixtures/mig02-cpp-masked-product.txt")
+            .lines()
+            .map(|line| {
+                let values: Vec<_> = line
+                    .split_whitespace()
+                    .map(|limb| limb.parse().unwrap())
+                    .collect();
+                assert_eq!(values.len(), 3);
+                extension(values[0], values[1], values[2])
+            });
+        assert_eq!(Some(hiding.sum()), reference.next());
+        let mut verifier = FoldVerifierRounds::new(hiding.sum(), epsilon, product.claim());
+        let mut prover = MaskedProductSumcheck::new(product, hiding, epsilon).unwrap();
+        for challenge in [Ext3::ZERO, extension(4, 6, 9), Ext3::ONE] {
+            let QuadraticRound {
+                constant,
+                quadratic,
+            } = prover.round().unwrap();
+            assert_eq!(Some(constant), reference.next());
+            assert_eq!(Some(quadratic), reference.next());
+            verifier.round(constant, quadratic, challenge);
+            assert_eq!(Some(verifier.claim()), reference.next());
+            prover.bind(challenge).unwrap();
+        }
+        assert_eq!(reference.next(), None);
+        assert_eq!(prover.round(), None);
+    }
+
+    #[test]
+    fn masked_product_writes_standalone_epsilon_round() {
+        for root in [None, Some([29; 32])] {
+            let product =
+                ProductSumcheck::new(vec![field(2), field(5)], vec![field(3), field(7)]).unwrap();
+            let hiding = || FoldHidingPolynomial::new(&[field(2), field(3), field(5)]).unwrap();
+            let mut chain = Chain::new(7, [21; 32]).unwrap();
+            let mut replay = chain.clone();
+            let mut proof = vec![17];
+            let mut payload = root.map_or_else(Vec::new, |digest| digest.to_vec());
+            payload.extend_from_slice(&hiding().sum().to_le_bytes());
+            let epsilon = replay
+                .close_round(&payload, RoundKind::Epsilon, 0, 0)
+                .unwrap()
+                .extension()
+                .unwrap();
+            let invalid = ProductSumcheck::new(vec![Ext3::ONE; 4], vec![Ext3::ONE; 4]).unwrap();
+            let initial = *chain.value();
+            assert!(matches!(
+                MaskedProductSumcheck::write_start(invalid, hiding(), root, &mut chain, &mut proof),
+                Err(ProductSumcheckError::HidingShape)
+            ));
+            assert_eq!(chain.value(), &initial);
+            assert_eq!(chain.rounds(), 0);
+            assert_eq!(proof, [17]);
+            let actual =
+                MaskedProductSumcheck::write_start(product, hiding(), root, &mut chain, &mut proof)
+                    .unwrap();
+            assert_eq!(actual.epsilon, epsilon);
+            assert_eq!(&proof[1..], payload);
+            assert_eq!(chain.value(), replay.value());
+            assert_eq!(chain.rounds(), 1);
+        }
+    }
+
+    #[test]
+    fn masked_product_checks_the_hiding_shape() {
+        for length in [0, 1, 2, 4] {
+            assert!(matches!(
+                FoldHidingPolynomial::new(&vec![Ext3::ZERO; length]),
+                Err(ProductSumcheckError::HidingShape)
+            ));
+        }
+        let hiding = FoldHidingPolynomial::new(&[Ext3::ONE; 3]).unwrap();
+        let product = ProductSumcheck::new(vec![Ext3::ONE; 4], vec![Ext3::ONE; 4]).unwrap();
+        assert!(matches!(
+            MaskedProductSumcheck::new(product, hiding, Ext3::ONE),
+            Err(ProductSumcheckError::HidingShape)
+        ));
     }
 
     #[test]

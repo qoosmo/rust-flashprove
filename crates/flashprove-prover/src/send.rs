@@ -16,7 +16,7 @@ use flashprove_iop::{
     shapes::OracleShape,
 };
 use flashprove_merkle::{prover::OracleCommitment, OracleTreeShape};
-use flashprove_transcript::{Chain, RoundKind, TranscriptError};
+use flashprove_transcript::{Chain, Draw, RoundKind, TranscriptError};
 use std::{cell::Cell, collections::BTreeSet, fmt};
 
 #[derive(Debug)]
@@ -264,6 +264,8 @@ impl CommittedSend<'_> {
 #[derive(Debug)]
 pub enum SendWriteError {
     Sample(&'static str),
+    InvalidPositionWork,
+    WorkExhausted,
     Transcript(TranscriptError),
     OutputSize,
 }
@@ -272,6 +274,10 @@ impl fmt::Display for SendWriteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Sample(error) => f.write_str(error),
+            Self::InvalidPositionWork => {
+                f.write_str("CPU SEND: invalid positions work or nonce width")
+            }
+            Self::WorkExhausted => f.write_str("CPU SEND: nonce search exhausted"),
             Self::Transcript(error) => write!(f, "{error}"),
             Self::OutputSize => f.write_str("CPU SEND: cannot reserve proof output"),
         }
@@ -279,6 +285,15 @@ impl fmt::Display for SendWriteError {
 }
 
 impl std::error::Error for SendWriteError {}
+
+/// Proof-of-work parameters from the positions round's plan, with a caller
+/// supplied search bound. Each search starts at nonce zero.
+#[derive(Debug, Clone, Copy)]
+pub struct PositionWork {
+    pub bits: u8,
+    pub nonce_bytes: u8,
+    pub max_nonce: u64,
+}
 
 impl CommittedSend<'_> {
     /// Write a standalone SEND with its own answer round. The chain and
@@ -290,6 +305,59 @@ impl CommittedSend<'_> {
         session: &mut PscSession,
         proof: &mut Vec<u8>,
     ) -> Result<Vec<Ext3>, SendWriteError> {
+        let (answers, _) = self.write_rounds(chain, session, proof, |next, payload| {
+            next.close_round(payload, RoundKind::Empty, 0, 0)
+                .map_err(SendWriteError::Transcript)
+        })?;
+        Ok(answers)
+    }
+
+    /// Close the SEND answers as the caller's CS or LOC positions round.
+    /// The caller uses the returned draw for positions and any subsequent
+    /// challenges, then appends the corresponding authenticated openings.
+    pub fn write_positions_round(
+        &self,
+        chain: &mut Chain,
+        session: &mut PscSession,
+        proof: &mut Vec<u8>,
+        work: PositionWork,
+    ) -> Result<(Vec<Ext3>, Draw), SendWriteError> {
+        use SendWriteError::{InvalidPositionWork, Transcript, WorkExhausted};
+        if work.bits > 64
+            || !(1..=8).contains(&work.nonce_bytes)
+            || (work.nonce_bytes < 8 && work.max_nonce >= (1_u64 << (8 * work.nonce_bytes)))
+        {
+            return Err(InvalidPositionWork);
+        }
+        self.write_rounds(chain, session, proof, |next, payload| {
+            if work.bits == 0 {
+                return next
+                    .close_round(payload, RoundKind::Positions, 0, 0)
+                    .map_err(Transcript);
+            }
+            for nonce in 0..=work.max_nonce {
+                match next.close_round(payload, RoundKind::Positions, work.bits, nonce) {
+                    Ok(draw) => {
+                        payload.extend_from_slice(
+                            &nonce.to_le_bytes()[..usize::from(work.nonce_bytes)],
+                        );
+                        return Ok(draw);
+                    }
+                    Err(TranscriptError::WorkNotSatisfied) => {}
+                    Err(error) => return Err(Transcript(error)),
+                }
+            }
+            Err(WorkExhausted)
+        })
+    }
+
+    fn write_rounds(
+        &self,
+        chain: &mut Chain,
+        session: &mut PscSession,
+        proof: &mut Vec<u8>,
+        close_answers: impl FnOnce(&mut Chain, &mut Vec<u8>) -> Result<Draw, SendWriteError>,
+    ) -> Result<(Vec<Ext3>, Draw), SendWriteError> {
         use SendWriteError::{OutputSize, Sample, Transcript};
 
         let statement = session.statement();
@@ -315,12 +383,11 @@ impl CommittedSend<'_> {
         }
         let answers =
             evaluate_samples(statement, &self.messages, &shapes, &seeds).map_err(Sample)?;
-        let payload: Vec<u8> = answers
+        let mut payload: Vec<u8> = answers
             .iter()
             .flat_map(|value| value.to_le_bytes())
             .collect();
-        next.close_round(&payload, RoundKind::Empty, 0, 0)
-            .map_err(Transcript)?;
+        let answer_draw = close_answers(&mut next, &mut payload)?;
 
         let additional = roots.len().checked_add(payload.len()).ok_or(OutputSize)?;
         proof.try_reserve(additional).map_err(|_| OutputSize)?;
@@ -328,7 +395,7 @@ impl CommittedSend<'_> {
         proof.extend_from_slice(&roots);
         proof.extend_from_slice(&payload);
         *chain = next;
-        Ok(answers)
+        Ok((answers, answer_draw))
     }
 }
 
@@ -794,6 +861,15 @@ mod tests {
 
     #[test]
     fn writes_standalone_send_rounds() {
+        check_written_send_rounds(false);
+    }
+
+    #[test]
+    fn writes_compound_send_positions_round() {
+        check_written_send_rounds(true);
+    }
+
+    fn check_written_send_rounds(positions: bool) {
         use flashprove_iop::code::Codes;
         use flashprove_transcript::{first_value, run_value};
 
@@ -857,12 +933,39 @@ mod tests {
         let before = first_value(7, &[7; 32], b"CPU SEND rounds", Some(&run)).unwrap();
         let mut chain = Chain::new(7, before).unwrap();
         let mut bytes = vec![0xab; 4];
-        let answers = committed
-            .write_own_rounds(&mut chain, &mut session, &mut bytes)
-            .unwrap();
+        let work = PositionWork {
+            bits: 8,
+            nonce_bytes: 2,
+            max_nonce: u16::MAX as u64,
+        };
+        let (answers, draw) = if positions {
+            let exhausted = PositionWork {
+                max_nonce: 0,
+                ..work
+            };
+            assert!(matches!(
+                committed.write_positions_round(&mut chain, &mut session, &mut bytes, exhausted),
+                Err(SendWriteError::WorkExhausted)
+            ));
+            assert_eq!(chain.rounds(), 0);
+            assert_eq!(*chain.value(), before);
+            assert_eq!(bytes, [0xab; 4]);
+            assert!(!session.statement().oracle(oracle).sampled);
+            let (answers, draw) = committed
+                .write_positions_round(&mut chain, &mut session, &mut bytes, work)
+                .unwrap();
+            (answers, Some(draw))
+        } else {
+            (
+                committed
+                    .write_own_rounds(&mut chain, &mut session, &mut bytes)
+                    .unwrap(),
+                None,
+            )
+        };
         assert_eq!(&bytes[..4], &[0xab; 4]);
         assert_eq!(&bytes[4..36], &root);
-        assert_eq!(bytes.len(), 4 + 32 + 48);
+        assert_eq!(bytes.len(), 4 + 32 + 48 + usize::from(positions) * 2);
         assert_eq!(chain.rounds(), 2);
         let hex = |words: &[u8]| {
             words
@@ -870,13 +973,23 @@ mod tests {
                 .map(|word| format!("{word:02x}"))
                 .collect::<String>()
         };
-        let expected = include_str!("../tests/fixtures/mig02-cpp-send-transcript.txt");
-        let actual = format!(
+        let mut actual = format!(
             "{}\n{}\n{}\n",
             hex(&root),
-            hex(&bytes[36..]),
+            hex(&bytes[36..84]),
             hex(chain.value())
         );
+        let expected = if let Some(mut draw) = draw {
+            use std::fmt::Write;
+            writeln!(actual, "{}", hex(&bytes[84..])).unwrap();
+            for _ in 0..3 {
+                writeln!(actual, "{}", draw.position(4).unwrap()).unwrap();
+            }
+            writeln!(actual, "{}", hex(&draw.extension().unwrap().to_le_bytes())).unwrap();
+            include_str!("../tests/fixtures/mig02-cpp-send-positions.txt")
+        } else {
+            include_str!("../tests/fixtures/mig02-cpp-send-transcript.txt")
+        };
         assert_eq!(actual, expected);
 
         let after = *chain.value();

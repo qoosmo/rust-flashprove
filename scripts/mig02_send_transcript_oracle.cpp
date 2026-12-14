@@ -10,7 +10,8 @@ static void print_hex(const u8 *bytes, size_t length) {
   std::puts("");
 }
 
-int main() {
+int main(int argc, char **) {
+  const bool positions = argc == 2;
   FirstQuery query;
   query.label = 7;
   u8 config[32];
@@ -63,10 +64,26 @@ int main() {
   }
   auto answers = chain.message();
   answers.push(payload, sizeof(payload));
-  chain.close(answers, ChainKind::EMPTY);
+  u64 nonce = 0;
+  if (positions) {
+    const auto prefix = Chain::prefix(answers, ChainKind::POSITIONS, 8);
+    while (!chain.step(prefix, nonce, 8)) ++nonce;
+    if (nonce > 65535) return 1;
+  } else {
+    chain.close(answers, ChainKind::EMPTY);
+  }
   u8 final[32];
   digest_to_bytes(chain.value(), final);
   print_hex(root, sizeof(root));
   print_hex(payload, sizeof(payload));
   print_hex(final, sizeof(final));
+  if (positions) {
+    const u8 wire[2] = {u8(nonce), u8(nonce >> 8)};
+    print_hex(wire, sizeof(wire));
+    for (int i = 0; i < 3; ++i)
+      std::printf("%llu\n", (unsigned long long)chain.draw_position(4));
+    u8 challenge[24];
+    E_to_bytes(chain.draw_E(), challenge);
+    print_hex(challenge, sizeof(challenge));
+  }
 }
