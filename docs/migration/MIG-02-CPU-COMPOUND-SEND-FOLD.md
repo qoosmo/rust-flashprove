@@ -81,3 +81,29 @@ witness-tail folding, fresh-mask commitments and frame assembly remain open.
 "$out/fold-existing" | cmp - crates/flashprove-prover/tests/fixtures/mig02-cpp-fold-existing-rows.txt
 cargo test --locked --offline -p flashprove-prover --lib sumcheck::
 ```
+
+## File-only LOC openings
+
+`OpeningLedger::append` takes an already drawn position list and the live
+commitments for one tree book. It appends whole-tree openings in ascending
+tree order, projects shorter lists, and charges distinct positions per
+list to each tree's cumulative hiding budget. A rejected request leaves
+the proof bytes and ledger unchanged. The two-tree case matches all
+696 opening bytes from pinned C++ and authenticates in Rust. The Rust
+tests also cover rejection of partial trees, incompatible commitments,
+and budget violations. Opening symbol routing, carried relations,
+cross-chain adoption and mask draw-ledger readback remain open.
+
+```bash
+# Reuse upstream and out from the SEND commands above.
+"${CXX:-g++-15}" -std=c++17 -O2 -pthread -DBLK_FIELD=2 -DDIGEST_WORDS=8 \
+  -I"$upstream/blocks" scripts/mig02_loc_opening_oracle.cpp -o "$out/loc-opening"
+"$out/loc-opening" | cmp - crates/flashprove-prover/tests/fixtures/mig02-cpp-loc-opening.txt
+cargo test --release --locked --offline -p flashprove-prover --test loc_openings
+```
+
+With existing rows and LOC openings included, the workspace release suite
+passed 843 tests with zero failures and five ignored. The prover suite
+passed 25 tests. Strict prover Clippy with `--no-deps` and formatting for
+the touched Rust files passed. Workspace-wide formatting and strict
+Clippy still report existing issues outside these changes.

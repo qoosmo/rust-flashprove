@@ -112,6 +112,10 @@ impl OracleCommitment {
         self.tree.root()
     }
 
+    pub fn shape(&self) -> &OracleTreeShape {
+        &self.shape
+    }
+
     /// Serialize the opening in the upstream write_opening format.
     pub fn open(&self, list: &PositionList) -> Result<Vec<u8>, MerkleError> {
         let size = opening_bytes(&self.shape, list)?;
