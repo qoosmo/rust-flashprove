@@ -1,7 +1,7 @@
 //! CPU sumcheck for a product of two multilinear tables over the Boolean cube.
 
 use flashprove_field::Ext3;
-use flashprove_iop::fold::fold_low;
+use flashprove_iop::fold::{fold_low, fold_mask_columns};
 use flashprove_transcript::{Chain, Digest, RoundKind, TranscriptError};
 use std::fmt;
 
@@ -9,6 +9,8 @@ use std::fmt;
 pub enum ProductSumcheckError {
     TableLength,
     HidingShape,
+    ExistingRowsShape,
+    AlreadyBound,
     Finished,
     Transcript(TranscriptError),
     OutputSize,
@@ -21,6 +23,8 @@ impl fmt::Display for ProductSumcheckError {
                 f.write_str("sumcheck tables must have the same power-of-two length")
             }
             Self::HidingShape => f.write_str("FOLD hiding polynomial must have two coefficients per variable and one final constant"),
+            Self::ExistingRowsShape => f.write_str("FOLD existing mask tables need equal widths and the declared row count"),
+            Self::AlreadyBound => f.write_str("FOLD existing rows must be supplied before any binding"),
             Self::Finished => f.write_str("sumcheck has no variable left to bind"),
             Self::Transcript(error) => write!(f, "{error}"),
             Self::OutputSize => f.write_str("sumcheck: cannot reserve proof output"),
@@ -71,16 +75,7 @@ impl ProductSumcheck {
         if self.left.len() == 1 {
             return None;
         }
-        let mut constant = Ext3::ZERO;
-        let mut quadratic = Ext3::ZERO;
-        for (left, right) in self.left.chunks_exact(2).zip(self.right.chunks_exact(2)) {
-            constant += left[0] * right[0];
-            quadratic += (left[1] - left[0]) * (right[1] - right[0]);
-        }
-        Some(QuadraticRound {
-            constant,
-            quadratic,
-        })
+        Some(product_coefficients(&self.left, &self.right))
     }
 
     /// Bind the current variable to the verifier's challenge.
@@ -109,6 +104,19 @@ impl ProductSumcheck {
     /// The two multilinear evaluations once all variables have been bound.
     pub fn end_values(&self) -> Option<[Ext3; 2]> {
         (self.left.len() == 1).then(|| [self.left[0], self.right[0]])
+    }
+}
+
+fn product_coefficients(left: &[Ext3], right: &[Ext3]) -> QuadraticRound {
+    let mut constant = Ext3::ZERO;
+    let mut quadratic = Ext3::ZERO;
+    for (left, right) in left.chunks_exact(2).zip(right.chunks_exact(2)) {
+        constant += left[0] * right[0];
+        quadratic += (left[1] - left[0]) * (right[1] - right[0]);
+    }
+    QuadraticRound {
+        constant,
+        quadratic,
     }
 }
 
@@ -179,15 +187,32 @@ impl FoldHidingPolynomial {
     }
 }
 
-/// The fresh-mask specialization of FOLD on one product, U + epsilon * left * right.
-/// Challenges bind low bits first. Existing mask-row and kept-row contributions
-/// belong to the general FOLD prover and are outside this specialization.
+struct ExistingRows {
+    mask_bits: u32,
+    coefficients: Vec<Ext3>,
+    messages: Vec<Ext3>,
+    later: Ext3,
+    kept_value: Ext3,
+    kept_factor: Ext3,
+}
+
+/// Existing mask rows and the kept coefficient scale at the FOLD endpoint.
+pub struct FoldExistingRowsEnd<'a> {
+    /// The folded mask coefficients scaled by epsilon and the later challenges.
+    pub mask_coefficients: Vec<Ext3>,
+    pub mask_messages: &'a [Ext3],
+    pub kept_factor: Ext3,
+}
+
+/// FOLD on one main product with a fresh hiding polynomial. Challenges bind
+/// low bits first. Use `with_existing_rows` to include old masks and kept rows.
 pub struct MaskedProductSumcheck {
     product: ProductSumcheck,
     hiding: FoldHidingPolynomial,
     epsilon: Ext3,
     bound: usize,
     prefix: Ext3,
+    existing: Option<ExistingRows>,
 }
 
 impl MaskedProductSumcheck {
@@ -206,6 +231,7 @@ impl MaskedProductSumcheck {
             epsilon,
             bound: 0,
             prefix: Ext3::ZERO,
+            existing: None,
         })
     }
 
@@ -242,8 +268,50 @@ impl MaskedProductSumcheck {
         Ok(prover)
     }
 
+    /// Supply the existing mask coefficients and messages in row-bit order,
+    /// with entry `row + (column << mask_bits)`. The kept value is the sum of
+    /// the inner products for all kept rows.
+    pub fn with_existing_rows(
+        mut self,
+        mask_bits: u32,
+        coefficients: Vec<Ext3>,
+        messages: Vec<Ext3>,
+        kept_value: Ext3,
+    ) -> Result<Self, ProductSumcheckError> {
+        if self.bound != 0 {
+            return Err(ProductSumcheckError::AlreadyBound);
+        }
+        let k = self.product.left.len().trailing_zeros();
+        if mask_bits > k
+            || coefficients.len() != messages.len()
+            || coefficients.len() % (1 << mask_bits) != 0
+            || ((coefficients.len() >> mask_bits) as u64) < fold_mask_columns(k, mask_bits)
+        {
+            return Err(ProductSumcheckError::ExistingRowsShape);
+        }
+        self.existing = Some(ExistingRows {
+            mask_bits,
+            coefficients,
+            messages,
+            later: Ext3::ONE,
+            kept_value,
+            kept_factor: Ext3::ONE,
+        });
+        Ok(self)
+    }
+
     pub fn round(&self) -> Option<QuadraticRound> {
-        let plain = self.product.round()?;
+        let mut plain = self.product.round()?;
+        if let Some(existing) = &self.existing {
+            plain.constant += existing.kept_value * existing.kept_factor;
+            if self.bound < existing.mask_bits as usize {
+                let mask = product_coefficients(&existing.coefficients, &existing.messages);
+                plain.constant += mask.constant;
+                plain.quadratic += mask.quadratic;
+            }
+            // After h, the old mask contribution is proportional to X and
+            // appears only in the verifier's recovered linear coefficient.
+        }
         let [constant, _, quadratic] = self.hiding.coefficients[self.bound];
         // The already-bound terms contribute prefix * X, so neither
         // transmitted coefficient depends on prefix.
@@ -257,6 +325,17 @@ impl MaskedProductSumcheck {
         self.product.bind(challenge)?;
         let [constant, linear, quadratic] = self.hiding.coefficients[self.bound];
         self.prefix = constant + challenge * (self.prefix + linear + quadratic * challenge);
+        if let Some(existing) = &mut self.existing {
+            if self.bound < existing.mask_bits as usize {
+                existing.coefficients =
+                    fold_low(std::mem::take(&mut existing.coefficients), &[challenge], 1);
+                existing.messages =
+                    fold_low(std::mem::take(&mut existing.messages), &[challenge], 1);
+            } else {
+                existing.later *= challenge;
+            }
+            existing.kept_factor *= Ext3::ONE - challenge;
+        }
         self.bound += 1;
         Ok(())
     }
@@ -277,6 +356,22 @@ impl MaskedProductSumcheck {
         self.product
             .end_values()
             .map(|product| (product, self.prefix))
+    }
+
+    /// Returns the existing rows' endpoint once all challenges are bound.
+    pub fn end_existing_rows(&self) -> Option<FoldExistingRowsEnd<'_>> {
+        self.product.end_values()?;
+        let existing = self.existing.as_ref()?;
+        let mask_scale = self.epsilon * existing.later;
+        Some(FoldExistingRowsEnd {
+            mask_coefficients: existing
+                .coefficients
+                .iter()
+                .map(|&x| mask_scale * x)
+                .collect(),
+            mask_messages: &existing.messages,
+            kept_factor: self.epsilon * existing.kept_factor,
+        })
     }
 }
 
@@ -490,6 +585,17 @@ mod tests {
         assert_eq!(proof.len(), 3 * 48);
     }
 
+    fn cpp_trace(trace: &str) -> impl Iterator<Item = Ext3> + '_ {
+        trace.lines().map(|line| {
+            let values: Vec<_> = line
+                .split_whitespace()
+                .map(|limb| limb.parse().unwrap())
+                .collect();
+            assert_eq!(values.len(), 3);
+            extension(values[0], values[1], values[2])
+        })
+    }
+
     #[test]
     fn masked_product_matches_pinned_cpp_round_coefficients() {
         let left = (0..8).map(|i| extension(i + 1, 3, i * i)).collect();
@@ -498,16 +604,9 @@ mod tests {
         let epsilon = extension(3, 5, 7);
         let hiding = FoldHidingPolynomial::new(&coefficients).unwrap();
         let product = ProductSumcheck::new(left, right).unwrap();
-        let mut reference = include_str!("../tests/fixtures/mig02-cpp-masked-product.txt")
-            .lines()
-            .map(|line| {
-                let values: Vec<_> = line
-                    .split_whitespace()
-                    .map(|limb| limb.parse().unwrap())
-                    .collect();
-                assert_eq!(values.len(), 3);
-                extension(values[0], values[1], values[2])
-            });
+        let mut reference = cpp_trace(include_str!(
+            "../tests/fixtures/mig02-cpp-masked-product.txt"
+        ));
         assert_eq!(Some(hiding.sum()), reference.next());
         let mut verifier = FoldVerifierRounds::new(hiding.sum(), epsilon, product.claim());
         let mut prover = MaskedProductSumcheck::new(product, hiding, epsilon).unwrap();
@@ -524,6 +623,102 @@ mod tests {
         }
         assert_eq!(reference.next(), None);
         assert_eq!(prover.round(), None);
+    }
+
+    #[test]
+    fn existing_rows_match_pinned_cpp_and_direct_endpoint() {
+        use flashprove_iop::fold::{fold_kept_factor, fold_mask_form};
+
+        let left = (0..8).map(|i| extension(i + 1, 3, i * i)).collect();
+        let right = (0..8).map(|i| extension(5, i * i, i + 2)).collect();
+        let hiding: Vec<_> = (0..7).map(|i| extension(i + 5, i * i, 2)).collect();
+        let d: Vec<_> = (0..12).map(|i| extension(i + 2, 5, i * i)).collect();
+        let mu: Vec<_> = (0..12).map(|i| extension(7, i * i, i + 1)).collect();
+        let kept = extension(13, 7, 2);
+        let epsilon = extension(3, 5, 7);
+        let gamma = [extension(2, 3, 5), extension(4, 6, 9), extension(7, 11, 13)];
+        let inner = |l: &[Ext3], r: &[Ext3]| {
+            l.iter()
+                .zip(r)
+                .fold(Ext3::ZERO, |sum, (&l, &r)| sum + l * r)
+        };
+        let hiding = FoldHidingPolynomial::new(&hiding).unwrap();
+        let product = ProductSumcheck::new(left, right).unwrap();
+        let mut reference = cpp_trace(include_str!(
+            "../tests/fixtures/mig02-cpp-fold-existing-rows.txt"
+        ));
+        assert_eq!(Some(hiding.sum()), reference.next());
+        let mut verifier = FoldVerifierRounds::new(
+            hiding.sum(),
+            epsilon,
+            product.claim() + inner(&d, &mu) + kept,
+        );
+        let mut prover = MaskedProductSumcheck::new(product, hiding, epsilon)
+            .unwrap()
+            .with_existing_rows(1, d.clone(), mu.clone(), kept)
+            .unwrap();
+        assert!(prover.end_existing_rows().is_none());
+        for challenge in gamma {
+            let QuadraticRound {
+                constant,
+                quadratic,
+            } = prover.round().unwrap();
+            assert_eq!(Some(constant), reference.next());
+            assert_eq!(Some(quadratic), reference.next());
+            verifier.round(constant, quadratic, challenge);
+            assert_eq!(Some(verifier.claim()), reference.next());
+            prover.bind(challenge).unwrap();
+        }
+        let existing = prover.end_existing_rows().unwrap();
+        assert_eq!(
+            existing.mask_coefficients,
+            fold_mask_form(3, 1, d, epsilon, &gamma)
+        );
+        assert_eq!(existing.mask_messages, fold_low(mu, &gamma, 1));
+        assert_eq!(existing.kept_factor, fold_kept_factor(epsilon, &gamma));
+        for &value in existing
+            .mask_coefficients
+            .iter()
+            .chain(existing.mask_messages)
+        {
+            assert_eq!(Some(value), reference.next());
+        }
+        assert_eq!(Some(existing.kept_factor), reference.next());
+        assert_eq!(reference.next(), None);
+        let ([left, right], hiding_value) = prover.end_values().unwrap();
+        assert_eq!(
+            verifier.claim(),
+            hiding_value
+                + epsilon * left * right
+                + inner(&existing.mask_coefficients, existing.mask_messages)
+                + kept * existing.kept_factor
+        );
+    }
+
+    #[test]
+    fn existing_rows_check_geometry_and_round_boundary() {
+        let build = || {
+            let product = ProductSumcheck::new(vec![Ext3::ONE; 8], vec![Ext3::ONE; 8]).unwrap();
+            let hiding = FoldHidingPolynomial::new(&[Ext3::ONE; 7]).unwrap();
+            MaskedProductSumcheck::new(product, hiding, Ext3::ONE).unwrap()
+        };
+        for (bits, coefficients, messages) in [(4, 32, 32), (1, 12, 14), (1, 13, 13), (1, 10, 10)] {
+            assert!(matches!(
+                build().with_existing_rows(
+                    bits,
+                    vec![Ext3::ONE; coefficients],
+                    vec![Ext3::ONE; messages],
+                    Ext3::ONE
+                ),
+                Err(ProductSumcheckError::ExistingRowsShape)
+            ));
+        }
+        let mut running = build();
+        running.bind(Ext3::ONE).unwrap();
+        assert!(matches!(
+            running.with_existing_rows(1, vec![Ext3::ONE; 12], vec![Ext3::ONE; 12], Ext3::ONE),
+            Err(ProductSumcheckError::AlreadyBound)
+        ));
     }
 
     #[test]

@@ -47,9 +47,7 @@ the final hiding polynomial value.
 Pinned C++ matches ten extension-field values across three rounds: the
 hiding sum, three pairs of round coefficients, and three next claims.
 Rust also checks the equations against direct cube evaluation and tests
-both epsilon message layouts and rollback on invalid input. Existing mask
-rows, kept rows, fresh-mask commitment generation, and frame integration
-remain open.
+both epsilon message layouts and rollback on invalid input.
 
 ```bash
 # Reuse upstream and out from the SEND commands above.
@@ -65,3 +63,21 @@ ignored. The prover suite passed 20 tests. Targeted formatting and strict
 prover Clippy with `--no-deps` passed. Strict Clippy including dependencies
 still reports two existing doc-comment lint errors in
 `flashprove-iop/src/relation.rs`.
+
+## Existing mask rows and kept rows
+
+`MaskedProductSumcheck::with_existing_rows` adds the prior mask columns and
+kept-row inner-product sum to the quadratic kernel. The kernel folds the old
+mask on its own low bits and accumulates the remaining challenge factors
+for its endpoint. It also tracks the kept-row scale. Pinned C++ matches
+23 extension-field values for three main bits and one old-mask bit,
+covering the transition between the two domains. Group-level mask gathering,
+witness-tail folding, fresh-mask commitments and frame assembly remain open.
+
+```bash
+# Reuse upstream and out from the SEND commands above.
+"${CXX:-g++-15}" -std=c++17 -O2 -DBLK_FIELD=2 -I"$upstream/blocks" \
+  crates/flashprove-prover/tests/fixtures/mig02-cpp-fold-existing-rows.cpp -o "$out/fold-existing"
+"$out/fold-existing" | cmp - crates/flashprove-prover/tests/fixtures/mig02-cpp-fold-existing-rows.txt
+cargo test --locked --offline -p flashprove-prover --lib sumcheck::
+```
