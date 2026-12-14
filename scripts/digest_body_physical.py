@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Digest all normalized feed-forward physical coefficients without storing the traces."""
 
+import argparse
 from collections import Counter
 import hashlib
 import re
@@ -8,6 +9,10 @@ import sys
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--g0-only", action="store_true")
+    args = parser.parse_args()
+    groups = [0] if args.g0_only else range(1, 12)
     terms = {}
     ends = {}
     trace = sys.stdin.buffer
@@ -34,18 +39,22 @@ def main():
                 raise ValueError(f"duplicate end for G{group}")
             ends[group] = count
 
-    for group in range(1, 12):
+    for group in groups:
         born = group * 2
         counts = Counter((b, name) for g, b, name, _ in terms if g == group)
-        expected = {(born, "U3"): 1, (born, "ZZ"): 4, (born, "BZ"): 3, (born - 2, "M7"): 1}
-        expected.update({(born, f"M{i}"): 1 for i in range(8)})
+        expected = {(born, "U3"): 1, (born, "ZZ"): 4, (born, "BZ"): 3}
+        if group == 0:
+            expected.update({(born, f"M{i}"): 1 for i in range(9)})
+        else:
+            expected[(born - 2, "M7")] = 1
+            expected.update({(born, f"M{i}"): 1 for i in range(8)})
         if counts != expected or ends.get(group) != 17:
             raise ValueError(f"G{group}: incomplete factor inventory {counts}")
         for (b, name), count in counts.items():
             if any((group, b, name, i) not in terms for i in range(count)):
                 raise ValueError(f"G{group}: missing ordinal for {(b, name)}")
 
-    if len(terms) != 187 or len(ends) != 11:
+    if len(terms) != 17 * len(groups) or len(ends) != len(groups):
         raise ValueError("unexpected group inventory")
     for key, value in sorted(terms.items()):
         print(*key, *value)

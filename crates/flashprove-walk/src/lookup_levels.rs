@@ -1128,6 +1128,7 @@ pub fn run(
             .sum::<usize>()
     );
 
+    crate::model_physical_req::export_full_g0_physical(&physical, &smallness.plan, u3_size)?;
     if u3_size == 167328 {
         crate::model_physical_req::export_physical(&physical)?;
     } else if std::env::var_os("RUSTFLASH_PHYSICAL_DUMP").is_some() {

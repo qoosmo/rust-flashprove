@@ -2064,23 +2064,7 @@ pub(crate) fn export_body_physical(
                 _ => *ordinal,
             };
             *ordinal += 1;
-            let pivot = term.on_rows.at(0)?;
-            let inv = inverse(pivot).ok_or("G1 PHYSICAL: zero trace pivot")?;
-            let emit = |x: E| {
-                let [a, b, c] = x.0.map(flashprove_field::Fp::value);
-                println!("{label}_REQ_VALUE {a} {b} {c}");
-            };
-            println!(
-                "{label}_REQ_TERM {} {} {reference_index} {rows} {cols}",
-                term.born, term.array
-            );
-            for i in 0..rows {
-                emit(term.on_rows.at(i as u64)? * inv);
-            }
-            let scale = term.scale * pivot;
-            for j in 0..cols {
-                emit(scale * term.on_columns.at(j as u64)?);
-            }
+            export_normalized_term(&label, term, reference_index, rows, cols)?;
         }
     }
 
@@ -2137,6 +2121,69 @@ mod g1_physical_tests {
         assert!(ids.contains(&(0, "M7")));
         assert!(ids.contains(&(2, "M7")));
     }
+}
+
+pub(crate) fn export_full_g0_physical(
+    equation: &ReqEquation,
+    plan: &flashprove_iop::smallness::Plan,
+    u3_size: usize,
+) -> Result<(), &'static str> {
+    if std::env::var_os("FP_MIG01_G0_PHYSICAL_TRACE").is_none() {
+        return Ok(());
+    }
+    let mut ordinals = std::collections::BTreeMap::new();
+    for term in &equation.terms {
+        let (rows, cols) = match term.array.as_str() {
+            "U3" => (1, u3_size),
+            "ZZ" => (plan.tau, plan.zz_columns()),
+            "BZ" => (32, 2048),
+            name => {
+                let matrix = name
+                    .strip_prefix('M')
+                    .and_then(|id| id.parse::<usize>().ok())
+                    .and_then(|id| plan.matrices.get(id))
+                    .ok_or("G0 PHYSICAL: unknown trace array")?;
+                (matrix.rows.div_ceil(3), matrix.columns)
+            }
+        };
+        let ordinal = ordinals.entry(term.array.as_str()).or_insert(0);
+        let reference_index = match (term.array.as_str(), *ordinal) {
+            ("ZZ", 2) => 3,
+            ("ZZ", 3) => 2,
+            _ => *ordinal,
+        };
+        *ordinal += 1;
+        export_normalized_term("G0", term, reference_index, rows, cols)?;
+    }
+    println!("G0_REQ_END {}", equation.terms.len());
+    Ok(())
+}
+
+fn export_normalized_term(
+    label: &str,
+    term: &ReqTerm,
+    reference_index: usize,
+    rows: usize,
+    cols: usize,
+) -> Result<(), &'static str> {
+    let pivot = term.on_rows.at(0)?;
+    let inv = inverse(pivot).ok_or("MODEL PHYSICAL: zero trace pivot")?;
+    let emit = |x: E| {
+        let [a, b, c] = x.0.map(flashprove_field::Fp::value);
+        println!("{label}_REQ_VALUE {a} {b} {c}");
+    };
+    println!(
+        "{label}_REQ_TERM {} {} {reference_index} {rows} {cols}",
+        term.born, term.array
+    );
+    for i in 0..rows {
+        emit(term.on_rows.at(i as u64)? * inv);
+    }
+    let scale = term.scale * pivot;
+    for j in 0..cols {
+        emit(scale * term.on_columns.at(j as u64)?);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
