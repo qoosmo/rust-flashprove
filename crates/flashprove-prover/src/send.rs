@@ -11,11 +11,12 @@ use flashprove_iop::code::Code;
 use flashprove_iop::{
     book::{OracleNotice, TreeBook},
     psc_session::PscSession,
-    relation::{OracleId, Part},
+    relation::{OracleId, Part, Statement},
     send::{self, SampleSeed},
     shapes::OracleShape,
 };
 use flashprove_merkle::{prover::OracleCommitment, OracleTreeShape};
+use flashprove_transcript::{Chain, RoundKind, TranscriptError};
 use std::{cell::Cell, collections::BTreeSet, fmt};
 
 #[derive(Debug)]
@@ -260,6 +261,77 @@ impl CommittedSend<'_> {
     }
 }
 
+#[derive(Debug)]
+pub enum SendWriteError {
+    Sample(&'static str),
+    Transcript(TranscriptError),
+    OutputSize,
+}
+
+impl fmt::Display for SendWriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sample(error) => f.write_str(error),
+            Self::Transcript(error) => write!(f, "{error}"),
+            Self::OutputSize => f.write_str("CPU SEND: cannot reserve proof output"),
+        }
+    }
+}
+
+impl std::error::Error for SendWriteError {}
+
+impl CommittedSend<'_> {
+    /// Write a standalone SEND with its own answer round. The chain and
+    /// session must belong to the commitment context used by `commit_send`.
+    /// The output buffer and live state advance only after both rounds close.
+    pub fn write_own_rounds(
+        &self,
+        chain: &mut Chain,
+        session: &mut PscSession,
+        proof: &mut Vec<u8>,
+    ) -> Result<Vec<Ext3>, SendWriteError> {
+        use SendWriteError::{OutputSize, Sample, Transcript};
+
+        let statement = session.statement();
+        let (ids, shapes) = sample_shapes(statement, &self.messages).map_err(Sample)?;
+        let (bits, count) = send::seed_shape(statement.codes(), &shapes);
+        if count == 0 {
+            return Err(Sample("CPU SEND: no sampled oracle"));
+        }
+
+        let roots: Vec<u8> = self.trees.iter().flat_map(|tree| tree.root()).collect();
+        let mut next = chain.clone();
+        let mut draw = next
+            .close_round(&roots, RoundKind::Seed, 0, 0)
+            .map_err(Transcript)?;
+        let mut seeds = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            let z = (0..bits)
+                .map(|_| draw.extension())
+                .collect::<Result<_, _>>()
+                .map_err(Transcript)?;
+            let beta = draw.extension_nonzero().map_err(Transcript)?;
+            seeds.push(SampleSeed { z, beta });
+        }
+        let answers =
+            evaluate_samples(statement, &self.messages, &shapes, &seeds).map_err(Sample)?;
+        let payload: Vec<u8> = answers
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect();
+        next.close_round(&payload, RoundKind::Empty, 0, 0)
+            .map_err(Transcript)?;
+
+        let additional = roots.len().checked_add(payload.len()).ok_or(OutputSize)?;
+        proof.try_reserve(additional).map_err(|_| OutputSize)?;
+        admit_samples(session, &self.messages, &ids, &seeds, &answers).map_err(Sample)?;
+        proof.extend_from_slice(&roots);
+        proof.extend_from_slice(&payload);
+        *chain = next;
+        Ok(answers)
+    }
+}
+
 /// Lay out and commit a SEND batch, then register its oracle IDs. Callers
 /// write the roots and derive the seeds before answering. Errors leave the
 /// session and tree book unchanged.
@@ -377,7 +449,16 @@ pub fn answer_send(
     messages: &[SendMessage<'_>],
     seeds: &[SampleSeed],
 ) -> Result<Vec<Ext3>, &'static str> {
-    let statement = session.statement();
+    let (ids, shapes) = sample_shapes(session.statement(), messages)?;
+    let answers = evaluate_samples(session.statement(), messages, &shapes, seeds)?;
+    admit_samples(session, messages, &ids, seeds, &answers)?;
+    Ok(answers)
+}
+
+fn sample_shapes(
+    statement: &Statement,
+    messages: &[SendMessage<'_>],
+) -> Result<(Vec<OracleId>, Vec<OracleShape>), &'static str> {
     let ids: Vec<_> = messages.iter().map(|message| message.oracle).collect();
     if ids.windows(2).any(|pair| pair[0] >= pair[1]) {
         return Err("CPU SEND: invalid oracle order");
@@ -404,7 +485,16 @@ pub fn answer_send(
         }
         shapes.push(shape);
     }
-    let (bits, count) = send::seed_shape(statement.codes(), &shapes);
+    Ok((ids, shapes))
+}
+
+fn evaluate_samples(
+    statement: &Statement,
+    messages: &[SendMessage<'_>],
+    shapes: &[OracleShape],
+    seeds: &[SampleSeed],
+) -> Result<Vec<Ext3>, &'static str> {
+    let (bits, count) = send::seed_shape(statement.codes(), shapes);
     if count == 0 || seeds.len() != count as usize {
         return Err("CPU SEND: invalid seed count");
     }
@@ -442,7 +532,17 @@ pub fn answer_send(
             answers.push(value);
         }
     }
-    session.admit_send(&ids, seeds, &answers)?;
+    Ok(answers)
+}
+
+fn admit_samples(
+    session: &mut PscSession,
+    messages: &[SendMessage<'_>],
+    ids: &[OracleId],
+    seeds: &[SampleSeed],
+    answers: &[Ext3],
+) -> Result<(), &'static str> {
+    session.admit_send(ids, seeds, answers)?;
     for message in messages {
         for table in [message.main, message.mask].into_iter().flatten() {
             if table.answers != 0 {
@@ -450,7 +550,7 @@ pub fn answer_send(
             }
         }
     }
-    Ok(answers)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -690,6 +790,113 @@ mod tests {
         assert_eq!(answers, [mask.value(1, 3), extra.value(0, 3)]);
         assert_eq!(session.admit_send_masks(0).unwrap(), 7);
         assert_eq!(session.admit_send_masks(1).unwrap(), 3);
+    }
+
+    #[test]
+    fn writes_standalone_send_rounds() {
+        use flashprove_iop::code::Codes;
+        use flashprove_transcript::{first_value, run_value};
+
+        let mut session = PscSession::new(Statement::new(Codes {
+            base: vec![CODE],
+            mask: Vec::new(),
+        }));
+        let oracle = session
+            .sent(OracleShape {
+                code: Some(0),
+                main_rows: 3,
+                main_deg: 1,
+                mask_rows: 0,
+                mask_code: None,
+                answers: 2,
+            })
+            .unwrap();
+        let mut words: Vec<_> = (20..44).map(field).collect();
+        words[18..].fill(Fp::ZERO);
+        fill_send_sample_pads_from(CODE, RowField::Base, 3, 2, &mut words, |count| {
+            Ok((100..100 + count as u64).map(field).collect())
+        })
+        .unwrap();
+        let main = PreparedSendTable {
+            code: CODE,
+            field: RowField::Base,
+            rows: 3,
+            answers: 2,
+            messages: &words,
+            sampled: Cell::new(false),
+        };
+        let run = run_value(7, &[7; 32], &[8; 32]).unwrap();
+        let tree = commit_oracle(
+            OracleTreeShape {
+                log_n: 4,
+                log_n_zk: 0,
+                main_symbols: vec![3],
+                mask_symbols: vec![0],
+                tree_number: 0,
+                salt_bytes: 40,
+                stored: false,
+                run,
+                parameters: [7; 32],
+            },
+            &[OraclePart {
+                main: Some(main.row_batch(&[Fp::ZERO; 6])),
+                mask: None,
+            }],
+            vec![6; 16 * 40],
+        )
+        .unwrap();
+        let root = tree.root();
+        let committed = CommittedSend {
+            trees: vec![tree],
+            messages: vec![SendMessage {
+                oracle,
+                main: Some(&main),
+                mask: None,
+            }],
+        };
+        let before = first_value(7, &[7; 32], b"CPU SEND rounds", Some(&run)).unwrap();
+        let mut chain = Chain::new(7, before).unwrap();
+        let mut bytes = vec![0xab; 4];
+        let answers = committed
+            .write_own_rounds(&mut chain, &mut session, &mut bytes)
+            .unwrap();
+        assert_eq!(&bytes[..4], &[0xab; 4]);
+        assert_eq!(&bytes[4..36], &root);
+        assert_eq!(bytes.len(), 4 + 32 + 48);
+        assert_eq!(chain.rounds(), 2);
+        let hex = |words: &[u8]| {
+            words
+                .iter()
+                .map(|word| format!("{word:02x}"))
+                .collect::<String>()
+        };
+        let expected = include_str!("../tests/fixtures/mig02-cpp-send-transcript.txt");
+        let actual = format!(
+            "{}\n{}\n{}\n",
+            hex(&root),
+            hex(&bytes[36..]),
+            hex(chain.value())
+        );
+        assert_eq!(actual, expected);
+
+        let after = *chain.value();
+        let before_bytes = bytes.clone();
+        assert!(committed
+            .write_own_rounds(&mut chain, &mut session, &mut bytes)
+            .is_err());
+        assert_eq!(chain.rounds(), 2);
+        assert_eq!(*chain.value(), after);
+        assert_eq!(bytes, before_bytes);
+        assert_eq!(
+            session
+                .statement()
+                .oracle(oracle)
+                .sample_rows
+                .iter()
+                .map(|row| row.target)
+                .collect::<Vec<_>>(),
+            answers
+        );
     }
 
     #[test]

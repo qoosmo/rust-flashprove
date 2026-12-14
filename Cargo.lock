@@ -78,6 +78,7 @@ dependencies = [
  "flashprove-field",
  "flashprove-iop",
  "flashprove-merkle",
+ "flashprove-transcript",
  "getrandom",
 ]
 

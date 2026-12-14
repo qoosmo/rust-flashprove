@@ -3,3 +3,4 @@
 pub mod coins;
 pub mod oracle;
 pub mod send;
+pub mod sumcheck;
