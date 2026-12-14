@@ -1,0 +1,28 @@
+--- a/verifier/src/vf_subproof_segment.h
++++ b/verifier/src/vf_subproof_segment.h
+@@ -342,0 +343,25 @@
++  if (currentSegment->link >= 2 && currentSegment->link < 24 && currentSegment->link % 2 == 0 && getenv("FP_MIG01_PHYSICAL_REQ_TRACE")) {
++    size_t terms = 0;
++    auto emit = [&](const Ex &x) {
++      fprintf(stderr, "G%zu_REQ_VALUE %llu %llu %llu\n", (size_t)currentSegment->link / 2,
++              (unsigned long long)eC(x, 0), (unsigned long long)eC(x, 1),
++              (unsigned long long)eC(x, 2));
++    };
++    for (size_t ti = 0; ti < T.nt.size(); ++ti) {
++      const auto &id = (*currentSegment->arrayOf)[ti];
++      const HTree &tree = F.trees[ti];
++      for (size_t j = 0; j < tree.rows.size(); ++j) {
++        const HRow &r = tree.rows[j];
++        if (!r.rowForm || r.coef.size() != tree.R || r.L.size() != tree.K || r.L0 || isZ(r.coef[0]))
++          refuse("trace-G1-REQ-row");
++        const Ex pivot = r.coef[0];
++        const Ex inv = eInv(pivot);
++        fprintf(stderr, "G%zu_REQ_TERM %zu %s %zu %llu %llu\n", (size_t)currentSegment->link / 2, (size_t)id.first,
++                id.second.c_str(), j, (unsigned long long)tree.R, (unsigned long long)tree.K);
++        for (const auto &x : r.coef) emit(x * inv);
++        for (const auto &x : r.L) emit(x * pivot);
++        ++terms;
++      }
++    }
++    fprintf(stderr, "G%zu_REQ_END %zu\n", (size_t)currentSegment->link / 2, terms);
++  }

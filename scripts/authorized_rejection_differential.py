@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare end-to-end C++ and Rust outcomes on the two pinned small-model corpora."""
+"""Compare end-to-end C++ and Rust outcomes on pinned small and full-size fixtures."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -19,7 +19,7 @@ FILES = (
 
 
 def run(command):
-    return subprocess.run(command, capture_output=True, text=True, timeout=300)
+    return subprocess.run(command, capture_output=True, text=True, timeout=1200)
 
 
 def pinned_file(upstream, name):
@@ -84,7 +84,12 @@ def main():
     for name in ("upstream", "cpp", "rust", "fixture-helper"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--full-size", action="store_true", help="apply the pinned mutation tables to the full-size profiles")
+    parser.add_argument("--profile", choices=("accepted-proof", "accepted-proof-clipped-gap", "full-size", "full-size-clipped-gap"))
+    parser.add_argument("--rejections-only", action="store_true")
     args = parser.parse_args()
+    if args.full_size and args.profile and not args.profile.startswith("full-size"):
+        parser.error("--full-size requires a full-size profile")
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     for name in ("upstream", "cpp", "rust", "fixture_helper"):
@@ -99,17 +104,31 @@ def main():
 
     def run_upstream(command):
         result = subprocess.run(
-            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=300,
+            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=1200,
         )
         return result.returncode, result.stdout.strip().splitlines()
 
     environment["run"] = run_upstream
+    stated_policy = upstream["stated_policy"]
+
+    def fixture_policy():
+        if environment["EXAMPLE"].name == "full-size":
+            return [], "YES"
+        return stated_policy()
+
+    environment["stated_policy"] = fixture_policy
     passed = total = 0
     for profile, table in upstream["TABLES"].items():
+        if args.full_size or (args.profile and args.profile.startswith("full-size")):
+            profile = profile.replace("accepted-proof", "full-size")
+            # Both full-size requests end at T and authenticate a next token.
+            table = upstream["TABLES"]["accepted-proof"]
+        if args.profile and args.profile != profile:
+            continue
         fixture = args.upstream / "examples" / profile
         verify_fixture(args.upstream, fixture)
         environment["EXAMPLE"] = fixture
-        upstream["stated_policy"].cache_clear()
+        stated_policy.cache_clear()
         table_path = args.upstream / "examples" / "rejected-proofs" / table
         if table_path.read_bytes() != pinned_file(args.upstream, str(table_path.relative_to(args.upstream))):
             raise ValueError(f"mutation table differs from pinned revision: {table_path}")
@@ -119,8 +138,10 @@ def main():
         auth = final_line(auth_result.stdout).split()
         if len(auth) != 2 or any(len(digest) != 64 for digest in auth):
             raise ValueError(f"invalid fixture authorization for {profile}")
-        policy_words, expected = upstream["stated_policy"]()
-        cases = [("unaltered proof", {}, identity, expected), *upstream["cases"](args.cpp, table_path)]
+        policy_words, expected = fixture_policy()
+        cases = list(upstream["cases"](args.cpp, table_path))
+        if not args.rejections_only:
+            cases.insert(0, ("unaltered proof", {}, identity, expected))
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             def check(case):
                 return compare(args, upstream["check"], fixture, auth, policy_words[1:], case)

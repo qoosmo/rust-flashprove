@@ -306,7 +306,8 @@ def main():
         return 0
 
     args = sys.argv[1:]
-    attention = {"--a1": 1, "--a2": 2}.get(args[0] if args else "", 0)
+    stage = re.fullmatch(r"--a([1-9]|1[01])", args[0]) if args else None
+    attention = int(stage[1]) if stage else 0
     head = args[:1] == ["--head"]
     group = "H" if head else f"A{attention}"
     full = head or attention != 0 or args[:1] == ["--full-size"]
