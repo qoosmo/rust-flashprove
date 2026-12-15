@@ -17,7 +17,7 @@ use flashprove_iop::{
 };
 use flashprove_merkle::{prover::OracleCommitment, OracleTreeShape};
 use flashprove_transcript::{Chain, Draw, RoundKind, TranscriptError};
-use std::{cell::Cell, collections::BTreeSet, fmt};
+use std::{borrow::Cow, cell::Cell, collections::BTreeSet, fmt};
 
 #[derive(Debug)]
 pub enum SendPadError {
@@ -127,6 +127,7 @@ pub struct IndexedSendMask {
     mask_draw: u32,
     tail_draw: u32,
     pad_draws: Vec<u32>,
+    committed: Cell<bool>,
 }
 
 impl IndexedSendMask {
@@ -167,6 +168,7 @@ impl IndexedSendMask {
             mask_draw,
             tail_draw,
             pad_draws,
+            committed: Cell::new(false),
         })
     }
 
@@ -178,6 +180,31 @@ impl IndexedSendMask {
             messages: &self.messages,
             tails: &self.tails,
         }
+    }
+
+    /// Bind separately held CPU coefficient storage to this draw receipt.
+    pub fn prepare_held<'a>(
+        &'a self,
+        held: RowBatch<'a>,
+    ) -> Result<IndexedSendDraft<'a>, IndexedSendMaskError> {
+        if (held.code, held.rows, held.field) != (self.code, self.rows, RowField::Cubic)
+            || held.messages.len() != self.messages.len()
+            || held.tails.len() != self.tails.len()
+        {
+            return Err(IndexedSendMaskError::Shape);
+        }
+        Ok(IndexedSendDraft {
+            receipt: self,
+            table: PreparedSendTable {
+                code: held.code,
+                field: held.field,
+                rows: held.rows,
+                answers: self.answers,
+                messages: held.messages,
+                sampled: Cell::new(false),
+            },
+            tails: held.tails,
+        })
     }
 
     pub fn check_readback(
@@ -396,6 +423,18 @@ fn check_tables(
     Ok(())
 }
 
+/// A single mask oracle's held coefficients and indexed draw receipt.
+pub struct IndexedSendDraft<'a> {
+    receipt: &'a IndexedSendMask,
+    table: PreparedSendTable<'a>,
+    tails: &'a [Fp],
+}
+
+struct IndexedSendReadback<'a> {
+    draft: &'a IndexedSendDraft<'a>,
+    coins: &'a crate::coins::NumberedCoins,
+}
+
 /// One message before its shape is assigned a SEND oracle ID.
 pub struct SendDraft<'a> {
     pub notice: OracleNotice,
@@ -435,6 +474,7 @@ impl std::error::Error for SendCommitmentError {}
 pub struct CommittedSend<'a> {
     trees: Vec<OracleCommitment>,
     messages: Vec<SendMessage<'a>>,
+    indexed: Option<IndexedSendReadback<'a>>,
 }
 
 impl CommittedSend<'_> {
@@ -443,19 +483,43 @@ impl CommittedSend<'_> {
         &self.trees
     }
 
+    /// Release the encoded commitments after this SEND is complete.
+    pub(crate) fn into_trees(self) -> Vec<OracleCommitment> {
+        self.trees
+    }
+
     /// Answer in the same session that registered these commitments.
     pub fn answer(
         &self,
         session: &mut PscSession,
         seeds: &[SampleSeed],
     ) -> Result<Vec<Ext3>, &'static str> {
+        self.check_indexed_readback(session.statement())
+            .map_err(|_| "CPU SEND: indexed mask readback failed")?;
         answer_send(session, &self.messages, seeds)
+    }
+
+    fn check_indexed_readback(&self, statement: &Statement) -> Result<(), IndexedSendMaskError> {
+        if let Some(indexed) = &self.indexed {
+            let registered = statement
+                .checked_oracle(self.messages[0].oracle)
+                .map_err(|_| IndexedSendMaskError::Shape)?
+                .shape;
+            indexed.draft.receipt.check_readback(
+                indexed.coins,
+                statement.codes(),
+                registered,
+                indexed.draft.table.row_batch(indexed.draft.tails),
+            )?;
+        }
+        Ok(())
     }
 }
 
 #[derive(Debug)]
 pub enum SendWriteError {
     Sample(&'static str),
+    IndexedReadback(IndexedSendMaskError),
     InvalidPositionWork,
     WorkExhausted,
     Transcript(TranscriptError),
@@ -466,6 +530,7 @@ impl fmt::Display for SendWriteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Sample(error) => f.write_str(error),
+            Self::IndexedReadback(error) => write!(f, "{error}"),
             Self::InvalidPositionWork => {
                 f.write_str("CPU SEND: invalid positions work or nonce width")
             }
@@ -553,6 +618,8 @@ impl CommittedSend<'_> {
         use SendWriteError::{OutputSize, Sample, Transcript};
 
         let statement = session.statement();
+        self.check_indexed_readback(statement)
+            .map_err(SendWriteError::IndexedReadback)?;
         let (ids, shapes) = sample_shapes(statement, &self.messages).map_err(Sample)?;
         let (bits, count) = send::seed_shape(statement.codes(), &shapes);
         if count == 0 {
@@ -599,6 +666,53 @@ pub fn commit_send<'a>(
     book: &mut TreeBook,
     drafts: &[SendDraft<'a>],
     context: &SendCommitmentContext,
+) -> Result<CommittedSend<'a>, SendCommitmentError> {
+    commit_send_impl(session, book, drafts, context, None)
+}
+
+/// Commit one indexed mask-only oracle using its held coefficients and tail.
+/// All answer paths replay the registered oracle's draw receipt before writing
+/// or admitting a sample. Leaf salts still come from the CPU OS source.
+pub fn commit_indexed_send_mask<'a>(
+    session: &mut PscSession,
+    book: &mut TreeBook,
+    notice: OracleNotice,
+    draft: &'a IndexedSendDraft<'a>,
+    coins: &'a crate::coins::NumberedCoins,
+    context: &SendCommitmentContext,
+) -> Result<CommittedSend<'a>, SendCommitmentError> {
+    if notice.shape.main_rows != 0 || notice.shape.mask_rows == 0 {
+        return Err(SendCommitmentError::Geometry(
+            "CPU SEND: expected one indexed mask-only oracle",
+        ));
+    }
+    if draft.receipt.committed.get() {
+        return Err(SendCommitmentError::Geometry(
+            "CPU SEND: indexed draw already committed",
+        ));
+    }
+    let indexed = IndexedSendReadback { draft, coins };
+    let result = commit_send_impl(
+        session,
+        book,
+        &[SendDraft {
+            notice,
+            main: None,
+            mask: Some(&draft.table),
+        }],
+        context,
+        Some(indexed),
+    )?;
+    draft.receipt.committed.set(true);
+    Ok(result)
+}
+
+fn commit_send_impl<'a>(
+    session: &mut PscSession,
+    book: &mut TreeBook,
+    drafts: &[SendDraft<'a>],
+    context: &SendCommitmentContext,
+    indexed: Option<IndexedSendReadback<'a>>,
 ) -> Result<CommittedSend<'a>, SendCommitmentError> {
     use SendCommitmentError::{Assembly, Geometry, Salts, Tails};
 
@@ -666,12 +780,17 @@ pub fn commit_send<'a>(
             .iter()
             .map(|parts| {
                 let draw = |table: Option<&PreparedSendTable<'_>>| match table {
-                    Some(table) => {
-                        generate_row_tails(table.code, table.field, table.rows).map_err(Tails)
-                    }
-                    None => Ok(Vec::new()),
+                    Some(table) => generate_row_tails(table.code, table.field, table.rows)
+                        .map(Cow::Owned)
+                        .map_err(Tails),
+                    None => Ok(Cow::Borrowed(&[][..])),
                 };
-                Ok((draw(parts[0])?, draw(parts[1])?))
+                let main = draw(parts[0])?;
+                let mask = match &indexed {
+                    Some(indexed) => Cow::Borrowed(indexed.draft.tails),
+                    None => draw(parts[1])?,
+                };
+                Ok((main, mask))
             })
             .collect::<Result<Vec<_>, _>>()?;
         let parts: Vec<_> = tables
@@ -696,7 +815,11 @@ pub fn commit_send<'a>(
             mask: draft.mask,
         })
         .collect();
-    Ok(CommittedSend { trees, messages })
+    Ok(CommittedSend {
+        trees,
+        messages,
+        indexed,
+    })
 }
 
 /// Compute the CPU answers for a SEND round and admit the same claims in the
@@ -923,6 +1046,128 @@ mod tests {
             Err(Shape)
         );
         assert_eq!(coins.ledger().len(), 4);
+    }
+
+    #[test]
+    fn live_indexed_send_checks_held_storage_before_all_answer_paths() {
+        use crate::coins::{CoinContext, NumberedCoins};
+        use flashprove_iop::code::Codes;
+        use flashprove_transcript::first_value;
+        use IndexedSendMaskError::{MaskChanged, PadChanged, TailChanged};
+
+        let codes = Codes {
+            base: Vec::new(),
+            mask: vec![CODE],
+        };
+        let shape = OracleShape {
+            code: None,
+            main_rows: 0,
+            main_deg: 1,
+            mask_rows: 3,
+            mask_code: Some(0),
+            answers: 2,
+        };
+        let notice = OracleNotice {
+            leaf_class: 0,
+            shape,
+        };
+        let context = SendCommitmentContext {
+            parameters: [7; 32],
+            run: [8; 32],
+            salt_bytes: 40,
+        };
+        let first = first_value(
+            7,
+            &context.parameters,
+            b"CPU indexed SEND",
+            Some(&context.run),
+        )
+        .unwrap();
+
+        for corruption in [None, Some(MaskChanged), Some(PadChanged), Some(TailChanged)] {
+            let key = std::array::from_fn(|i| i as u8);
+            let mut coins = NumberedCoins::new(&key, CoinContext::default());
+            let mask = IndexedSendMask::draw_single(&mut coins, &codes, shape).unwrap();
+            let batch = mask.row_batch();
+            let mut messages = batch.messages.to_vec();
+            let mut tails = batch.tails.to_vec();
+            match corruption {
+                Some(MaskChanged) => messages[0] += Fp::ONE,
+                Some(PadChanged) => messages[66] += Fp::ONE,
+                Some(TailChanged) => tails[17] += Fp::ONE,
+                None => {}
+                _ => unreachable!(),
+            }
+            let draft = mask
+                .prepare_held(RowBatch {
+                    messages: &messages,
+                    tails: &tails,
+                    ..batch
+                })
+                .unwrap();
+            let mut session = PscSession::new(Statement::new(codes.clone()));
+            let mut book = TreeBook::new(0);
+            let committed =
+                commit_indexed_send_mask(&mut session, &mut book, notice, &draft, &coins, &context)
+                    .unwrap();
+            assert_eq!(book.trees(), 1);
+            assert!(!session.statement().oracle(0).sampled);
+            assert!(commit_indexed_send_mask(
+                &mut session,
+                &mut book,
+                notice,
+                &draft,
+                &coins,
+                &context,
+            )
+            .is_err());
+            assert_eq!(book.trees(), 1);
+
+            let mut chain = Chain::new(7, first).unwrap();
+            let mut proof = vec![0xab];
+            if let Some(expected) = corruption {
+                assert_eq!(
+                    committed.answer(&mut session, &[]),
+                    Err("CPU SEND: indexed mask readback failed")
+                );
+                assert!(matches!(
+                    committed.write_own_rounds(&mut chain, &mut session, &mut proof),
+                    Err(SendWriteError::IndexedReadback(actual)) if actual == expected
+                ));
+                assert!(matches!(
+                    committed.write_positions_round(
+                        &mut chain,
+                        &mut session,
+                        &mut proof,
+                        PositionWork { bits: 0, nonce_bytes: 1, max_nonce: 0 },
+                    ),
+                    Err(SendWriteError::IndexedReadback(actual)) if actual == expected
+                ));
+                assert_eq!(proof, [0xab]);
+                assert_eq!(chain.rounds(), 0);
+                assert_eq!(*chain.value(), first);
+                assert!(!session.statement().oracle(0).sampled);
+            } else {
+                let root = committed.trees()[0].root();
+                let answers = committed
+                    .write_own_rounds(&mut chain, &mut session, &mut proof)
+                    .unwrap();
+                assert_eq!(answers.len(), 2);
+                assert_eq!(&proof[1..33], &root);
+                for (index, answer) in answers.iter().enumerate() {
+                    assert_eq!(
+                        &proof[33 + index * 24..33 + (index + 1) * 24],
+                        &answer.to_le_bytes()
+                    );
+                }
+                assert_eq!(chain.rounds(), 2);
+                assert!(session.statement().oracle(0).sampled);
+                assert!(committed
+                    .write_own_rounds(&mut chain, &mut session, &mut proof)
+                    .is_err());
+            }
+            assert_eq!(coins.ledger().len(), 4);
+        }
     }
 
     fn field(word: u64) -> Fp {
@@ -1218,6 +1463,7 @@ mod tests {
         .unwrap();
         let root = tree.root();
         let committed = CommittedSend {
+            indexed: None,
             trees: vec![tree],
             messages: vec![SendMessage {
                 oracle,

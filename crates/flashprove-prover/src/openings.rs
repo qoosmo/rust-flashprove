@@ -44,7 +44,7 @@ impl std::error::Error for OpeningWriteError {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct OpeningCount {
     lists: usize,
     positions: u64,
@@ -169,6 +169,18 @@ impl OpeningLedger {
         commitment: impl Fn(u32) -> Option<&'a OracleCommitment>,
         proof: &mut Vec<u8>,
     ) -> Result<(), OpeningWriteError> {
+        let prepared = self.prepare_append(st, book, oracles, positions, commitment)?;
+        prepared.commit(self, proof)
+    }
+
+    pub(crate) fn prepare_append<'a>(
+        &mut self,
+        st: &Statement,
+        book: &TreeBook,
+        oracles: &[OracleId],
+        positions: &PositionList,
+        commitment: impl Fn(u32) -> Option<&'a OracleCommitment>,
+    ) -> Result<PreparedOpening, OpeningWriteError> {
         use OpeningWriteError::{Allocation, HidingBudget, InvalidLayout, Merkle};
         let trees = whole_trees(book, oracles)?;
         let mut output = Vec::new();
@@ -226,17 +238,50 @@ impl OpeningLedger {
             pending.push((
                 tree,
                 registered,
+                latest,
                 OpeningCount {
                     lists,
                     positions: total_positions,
                 },
             ));
         }
-        proof.try_reserve(output.len()).map_err(|_| Allocation)?;
-        proof.extend_from_slice(&output);
-        for (tree, registered, count) in pending {
+        Ok(PreparedOpening { output, pending })
+    }
+}
+
+pub(crate) struct PreparedOpening {
+    output: Vec<u8>,
+    pending: Vec<(u32, RegisteredTree, OpeningCount, OpeningCount)>,
+}
+
+impl PreparedOpening {
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.output
+    }
+
+    pub(crate) fn commit(
+        self,
+        ledger: &mut OpeningLedger,
+        proof: &mut Vec<u8>,
+    ) -> Result<(), OpeningWriteError> {
+        use OpeningWriteError::{Allocation, InvalidLayout};
+        for (tree, registered, previous, _) in &self.pending {
+            if registered.count.get() != *previous
+                || ledger
+                    .trees
+                    .get(tree)
+                    .is_some_and(|live| !Rc::ptr_eq(&live.count, &registered.count))
+            {
+                return Err(InvalidLayout("opening counters changed during staging"));
+            }
+        }
+        proof
+            .try_reserve(self.output.len())
+            .map_err(|_| Allocation)?;
+        proof.extend_from_slice(&self.output);
+        for (tree, registered, _, count) in self.pending {
             registered.count.set(count);
-            self.trees.insert(tree, registered);
+            ledger.trees.insert(tree, registered);
         }
         Ok(())
     }

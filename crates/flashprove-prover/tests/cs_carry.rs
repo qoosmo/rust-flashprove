@@ -233,3 +233,154 @@ fn zero_room_drafts_and_ordered_admission_match_cpp() {
         .collect();
     assert_eq!(actual, expected);
 }
+
+#[test]
+fn compound_switch_replays_and_rolls_back_a_late_opening_failure() {
+    use flashprove_iop::psc_session::PscSession;
+    use flashprove_prover::cs::{switch_no_kept, CsError, SwitchPlan, SwitchState};
+    use flashprove_prover::openings::OpeningWriteError;
+    use flashprove_prover::send::{PositionWork, SendCommitmentContext};
+    use flashprove_transcript::{Chain, RoundKind};
+
+    for batching in [false, true] {
+        let (st, mut book, commitments) = old_oracles();
+        let mut session = PscSession::new(st);
+        let destination = session.new_group("switched", 1, 1).unwrap();
+        let context = SendCommitmentContext {
+            parameters: [9; 32],
+            run: [7; 32],
+            salt_bytes: 40,
+        };
+        let input = input();
+        let witness = FoldWitness {
+            main: (10..12).map(word).collect(),
+            main_tail: (20..26).map(word).collect(),
+            mask: [(30..32).map(word).collect(), (40..42).map(word).collect()],
+            mask_tail: [(50..54).map(word).collect(), (60..64).map(word).collect()],
+        };
+        let target = SwitchTarget {
+            shape: OracleShape {
+                code: Some(1),
+                main_rows: 2,
+                main_deg: 3,
+                mask_rows: 0,
+                mask_code: None,
+                answers: 1,
+            },
+            main: Cut {
+                part: Part::Main,
+                bits: 0,
+                first_row: 0,
+            },
+            rest: Cut {
+                part: Part::Main,
+                bits: 0,
+                first_row: 1,
+            },
+        };
+        let plan = || SwitchPlan {
+            target: &target,
+            destination,
+            leaf_class: 0,
+            position_count: 2,
+            work: PositionWork {
+                bits: 0,
+                nonce_bytes: 1,
+                max_nonce: 0,
+            },
+            batching,
+            commitment_context: &context,
+        };
+        let mut chain = Chain::new(9, [7; 32]).unwrap();
+        let mut verifier = chain.clone();
+        let mut openings = OpeningLedger::default();
+        let mut proof = vec![0x33];
+        let error = switch_no_kept(
+            SwitchState {
+                chain: &mut chain,
+                session: &mut session,
+                book: &mut book,
+                openings: &mut openings,
+                proof: &mut proof,
+            },
+            plan(),
+            &input,
+            &witness,
+            |tree| (tree == 0).then_some(&commitments[0]),
+        );
+        assert!(matches!(
+            error,
+            Err(CsError::Opening(OpeningWriteError::MissingCommitment(1)))
+        ));
+        assert_eq!(chain.rounds(), 0);
+        assert_eq!(chain.value(), verifier.value());
+        assert_eq!(proof, [0x33]);
+        assert_eq!(book.trees(), 2);
+        assert!(session.statement().group(destination).members.is_empty());
+        assert!(session.statement().checked_oracle(3).is_err());
+
+        let mut invalid_destination = plan();
+        invalid_destination.destination = u32::MAX;
+        let error = switch_no_kept(
+            SwitchState {
+                chain: &mut chain,
+                session: &mut session,
+                book: &mut book,
+                openings: &mut openings,
+                proof: &mut proof,
+            },
+            invalid_destination,
+            &input,
+            &witness,
+            |tree| commitments.get(tree as usize),
+        );
+        assert!(matches!(error, Err(CsError::Shape(_))));
+        assert_eq!(proof, [0x33]);
+        assert_eq!(chain.rounds(), 0);
+        assert_eq!(book.trees(), 2);
+        assert!(session.statement().checked_oracle(3).is_err());
+
+        let switched = switch_no_kept(
+            SwitchState {
+                chain: &mut chain,
+                session: &mut session,
+                book: &mut book,
+                openings: &mut openings,
+                proof: &mut proof,
+            },
+            plan(),
+            &input,
+            &witness,
+            |tree| commitments.get(tree as usize),
+        )
+        .unwrap();
+        assert_eq!(switched.carrying, 3);
+        assert_eq!(book.trees(), 3);
+        assert_eq!(session.statement().group(destination).members, [3]);
+        assert_eq!(session.statement().group(destination).rows.len(), 7);
+        assert_eq!(&proof[1..33], &switched.commitment.root());
+        assert_eq!(&proof[33..57], &switched.answers[0].to_le_bytes());
+        verifier
+            .close_round(&proof[1..33], RoundKind::Seed, 0, 0)
+            .unwrap();
+        let mut draw = verifier
+            .close_round(&proof[33..57], RoundKind::Positions, 0, 0)
+            .unwrap();
+        let positions: Vec<_> = (0..2).map(|_| draw.position(4).unwrap()).collect();
+        assert_eq!(positions, switched.positions.draws());
+        assert_eq!(
+            batching.then(|| draw.extension().unwrap()),
+            switched.batching
+        );
+        assert_eq!(chain.value(), verifier.value());
+        route_opened_symbols(
+            session.statement(),
+            &book,
+            &[0, 1, 2],
+            &switched.positions,
+            |tree| commitments.get(tree as usize),
+            &proof[57..],
+        )
+        .unwrap();
+    }
+}

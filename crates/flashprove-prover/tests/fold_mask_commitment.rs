@@ -117,3 +117,82 @@ fn fresh_fold_mask_generates_private_inputs_and_checks_geometry() {
         Err(FreshFoldMaskError::Shape)
     ));
 }
+
+#[test]
+fn indexed_fold_draws_and_readback_match_cpp() {
+    use flashprove_prover::coins::{CoinContext, CoinKind, NumberedCoins};
+    use flashprove_prover::fold_mask::IndexedFoldMask;
+    use FreshFoldMaskError::{CoefficientsChanged, Shape, TailChanged};
+
+    let key = std::array::from_fn(|i| i as u8);
+    let context = CoinContext {
+        counter: 5,
+        version: 0x81902,
+        object: 1,
+        member: 3,
+    };
+    let mut coins = NumberedCoins::new(&key, context);
+    assert!(matches!(
+        IndexedFoldMask::draw(&mut coins, 3, 2, MASK_CODE, shape()),
+        Err(Shape)
+    ));
+    assert!(coins.ledger().is_empty());
+
+    let indexed = IndexedFoldMask::draw(&mut coins, 3, 1, MASK_CODE, shape()).unwrap();
+    let mut held_coefficients = indexed.coefficients().to_vec();
+    let mut held_tails = indexed.tails().to_vec();
+    let (fresh, provenance) = indexed.commit(&mut coins).unwrap();
+
+    let mut reference = include_str!("fixtures/mig02-cpp-indexed-fold-mask.txt").lines();
+    assert_eq!(coins.ledger().len(), 9);
+    for entry in coins.ledger() {
+        let line = format!(
+            "{} {} {}",
+            entry.stream,
+            u8::from(entry.kind == CoinKind::FieldElements),
+            entry.count
+        );
+        assert_eq!(Some(line.as_str()), reference.next());
+    }
+    let fields = |line: &str| {
+        line.split_whitespace()
+            .map(|x| Fp::from_canonical(x.parse().unwrap()).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let coefficients: Vec<_> = held_coefficients.iter().flat_map(|x| x.0).collect();
+    assert_eq!(coefficients, fields(reference.next().unwrap()));
+    let row_major_tails: Vec<_> = [0, 2, 1, 3]
+        .into_iter()
+        .flat_map(|i| held_tails[i].0)
+        .collect();
+    assert_eq!(row_major_tails, fields(reference.next().unwrap()));
+
+    let tree = fresh.commitment();
+    assert_eq!(Some(hex(&tree.root()).as_str()), reference.next());
+    let positions = PositionList::from_draws(vec![31, 0, 31], MASK_CODE.log_n).unwrap();
+    let opening = tree.open(&positions).unwrap();
+    assert_eq!(Some(hex(&opening).as_str()), reference.next());
+    assert!(reference.next().is_none());
+
+    provenance
+        .check_readback(&coins, &held_coefficients, &held_tails)
+        .unwrap();
+    let last = held_coefficients.len() - 1;
+    held_coefficients[last].0[1] += Fp::ONE;
+    assert!(matches!(
+        provenance.check_readback(&coins, &held_coefficients, &held_tails),
+        Err(CoefficientsChanged)
+    ));
+    held_coefficients[last].0[1] -= Fp::ONE;
+    held_tails[2].0[1] += Fp::ONE;
+    assert!(matches!(
+        provenance.check_readback(&coins, &held_coefficients, &held_tails),
+        Err(TailChanged)
+    ));
+    held_tails.pop();
+    assert!(matches!(
+        provenance.check_readback(&coins, &held_coefficients, &held_tails),
+        Err(Shape)
+    ));
+    assert_eq!(coins.ledger().len(), 9);
+}

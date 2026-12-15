@@ -1,6 +1,9 @@
 //! CPU commitments for FOLD's standalone fresh mask.
 
-use crate::coins::{generate_field_coins, generate_leaf_salts, FieldCoinError, LeafSaltError};
+use crate::coins::{
+    generate_field_coins, generate_leaf_salts, FieldCoinError, LeafSaltError, NumberedCoinError,
+    NumberedCoins,
+};
 use crate::fold_witness::FoldWitnessError;
 use crate::oracle::{commit_oracle, AssemblyError, OraclePart, RowBatch, RowField};
 use crate::sumcheck::{FoldHidingPolynomial, ProductSumcheckError};
@@ -17,6 +20,9 @@ pub enum FreshFoldMaskError {
     FieldCoins(FieldCoinError),
     LeafSalts(LeafSaltError),
     Assembly(AssemblyError),
+    NumberedCoins(NumberedCoinError),
+    CoefficientsChanged,
+    TailChanged,
 }
 
 impl std::fmt::Display for FreshFoldMaskError {
@@ -100,6 +106,147 @@ impl FreshFoldMask {
     pub fn into_parts(self) -> (OracleCommitment, FoldHidingPolynomial, Vec<Ext3>) {
         (self.commitment, self.hiding, self.tails)
     }
+}
+
+/// The draws that produced one FOLD mask's coefficients and encoding tail.
+pub struct FoldMaskProvenance {
+    coefficient_draws: Vec<u32>,
+    tail_draw: u32,
+    rows: usize,
+    tail_count: usize,
+}
+
+impl FoldMaskProvenance {
+    /// Replay the private draws against held coefficient and tail values.
+    /// Tail entries use the same row-bit order as the FOLD witness.
+    pub fn check_readback(
+        &self,
+        coins: &NumberedCoins,
+        coefficients: &[Ext3],
+        tails: &[Ext3],
+    ) -> Result<(), FreshFoldMaskError> {
+        if coefficients.len() != self.coefficient_draws.len() || tails.len() != self.tail_count {
+            return Err(FreshFoldMaskError::Shape);
+        }
+        let mut mismatches = 0;
+        for (&draw, coefficient) in self.coefficient_draws.iter().zip(coefficients) {
+            mismatches += coins
+                .count_mismatches(draw, &coefficient.0, &[])
+                .map_err(FreshFoldMaskError::NumberedCoins)?;
+        }
+        let tail_limbs = row_major_limbs(tails, self.rows)?;
+        let tail_mismatches = coins
+            .count_mismatches(self.tail_draw, &tail_limbs, &[])
+            .map_err(FreshFoldMaskError::NumberedCoins)?;
+        if mismatches != 0 {
+            return Err(FreshFoldMaskError::CoefficientsChanged);
+        }
+        if tail_mismatches != 0 {
+            return Err(FreshFoldMaskError::TailChanged);
+        }
+        Ok(())
+    }
+}
+
+/// Holds private draws until the standalone FOLD tree is ready to commit.
+pub struct IndexedFoldMask {
+    code: Code,
+    shape: OracleTreeShape,
+    mask_bits: u32,
+    coefficients: Vec<Ext3>,
+    tails: Vec<Ext3>,
+    provenance: FoldMaskProvenance,
+}
+
+impl IndexedFoldMask {
+    pub fn draw(
+        coins: &mut NumberedCoins,
+        main_bits: u32,
+        mask_bits: u32,
+        code: Code,
+        shape: OracleTreeShape,
+    ) -> Result<Self, FreshFoldMaskError> {
+        let (rows, _, tail_width) = validate(main_bits, mask_bits, code, &shape)?;
+        let count = 2 * main_bits as usize + 1;
+        let tail_count = rows
+            .checked_mul(tail_width)
+            .ok_or(FreshFoldMaskError::Shape)?;
+        let tail_limb_count = tail_count.checked_mul(3).ok_or(FreshFoldMaskError::Shape)?;
+        let mut coefficient_draws = zero_buffer(count, 0)?;
+        let mut coefficients = zero_buffer(count, Ext3::ZERO)?;
+        let mut tails = zero_buffer(tail_count, Ext3::ZERO)?;
+        let mut tail_limbs = zero_buffer(tail_limb_count, Fp::ZERO)?;
+        for (draw, coefficient) in coefficient_draws.iter_mut().zip(&mut coefficients) {
+            *draw = coins
+                .draw_fields(&mut coefficient.0)
+                .map_err(FreshFoldMaskError::NumberedCoins)?;
+        }
+        let tail_draw = coins
+            .draw_fields(&mut tail_limbs)
+            .map_err(FreshFoldMaskError::NumberedCoins)?;
+        for (row_major, entries) in tail_limbs.chunks_exact(3).enumerate() {
+            // The source index names a coefficient in row-major order.
+            let index = row_major / tail_width + rows * (row_major % tail_width);
+            tails[index] = Ext3([entries[0], entries[1], entries[2]]);
+        }
+        Ok(Self {
+            code,
+            shape,
+            mask_bits,
+            coefficients,
+            tails,
+            provenance: FoldMaskProvenance {
+                coefficient_draws,
+                tail_draw,
+                rows,
+                tail_count,
+            },
+        })
+    }
+
+    pub fn coefficients(&self) -> &[Ext3] {
+        &self.coefficients
+    }
+
+    pub fn tails(&self) -> &[Ext3] {
+        &self.tails
+    }
+
+    pub fn commit(
+        self,
+        coins: &mut NumberedCoins,
+    ) -> Result<(FreshFoldMask, FoldMaskProvenance), FreshFoldMaskError> {
+        self.provenance
+            .check_readback(coins, &self.coefficients, &self.tails)?;
+        let leaves = 1_usize
+            .checked_shl(self.shape.log_n)
+            .ok_or(FreshFoldMaskError::Shape)?;
+        let salt_count = leaves
+            .checked_mul(self.shape.salt_bytes)
+            .ok_or(FreshFoldMaskError::Shape)?;
+        let mut salts = zero_buffer(salt_count, 0)?;
+        coins
+            .draw_bytes(&mut salts)
+            .map_err(FreshFoldMaskError::NumberedCoins)?;
+        let mask = FreshFoldMask::commit(
+            self.mask_bits,
+            self.code,
+            self.shape,
+            self.coefficients,
+            self.tails,
+            salts,
+        )?;
+        Ok((mask, self.provenance))
+    }
+}
+
+fn zero_buffer<T: Clone>(len: usize, zero: T) -> Result<Vec<T>, FreshFoldMaskError> {
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(len)
+        .map_err(|_| FreshFoldMaskError::Table(FoldWitnessError::Allocation))?;
+    values.resize(len, zero);
+    Ok(values)
 }
 
 fn validate(

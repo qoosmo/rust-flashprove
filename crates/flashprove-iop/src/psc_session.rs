@@ -227,6 +227,19 @@ impl PscSession {
         &self.statement
     }
 
+    /// Stage a public-statement operation without borrowing or replacing
+    /// the session's private mask allocator. Operations that consume masks
+    /// must use the dedicated session methods.
+    pub fn edit_statement<T, E>(
+        &mut self,
+        edit: impl FnOnce(&mut Statement) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let mut candidate = self.statement.clone();
+        let result = edit(&mut candidate)?;
+        self.statement = candidate;
+        Ok(result)
+    }
+
     /// Admit the unused prefix of a sampled oracle's
     /// mask table. No sample pads may be allocated.
     ///

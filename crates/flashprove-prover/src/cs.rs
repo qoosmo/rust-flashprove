@@ -2,19 +2,33 @@
 
 use crate::coins::{generate_field_coins, FieldCoinError};
 use crate::fold_witness::FoldWitness;
-use crate::openings::{single_rows_symbols, OpenedRows, OpeningWriteError};
+use crate::openings::{single_rows_symbols, OpenedRows, OpeningLedger, OpeningWriteError};
+use crate::oracle::RowField;
+use crate::send::{
+    commit_send, PositionWork, PreparedSendTable, SendCommitmentContext, SendCommitmentError,
+    SendDraft, SendPadError, SendWriteError,
+};
 use flashprove_field::Ext3;
+use flashprove_iop::book::{OracleNotice, TreeBook};
 use flashprove_iop::code::{ceil_log2, Code};
 use flashprove_iop::cs::{cut_index, switch_parts_kept, switch_rows, SwitchPlaces, SwitchTarget};
 use flashprove_iop::fold::SingleRows;
+use flashprove_iop::psc_session::PscSession;
 use flashprove_iop::relation::{GroupId, OracleId, Part, Statement};
-use flashprove_merkle::PositionList;
+use flashprove_merkle::{prover::OracleCommitment, MerkleError, PositionList};
+use flashprove_transcript::{Chain, TranscriptError};
 
 #[derive(Debug)]
 pub enum CsError {
     Shape(&'static str),
     Coins(FieldCoinError),
     Opening(OpeningWriteError),
+    PrepareSend(SendPadError),
+    CommitSend(SendCommitmentError),
+    WriteSend(SendWriteError),
+    Transcript(TranscriptError),
+    Positions(MerkleError),
+    OutputSize,
 }
 
 impl std::fmt::Display for CsError {
@@ -23,6 +37,12 @@ impl std::fmt::Display for CsError {
             Self::Shape(error) => write!(f, "CS: {error}"),
             Self::Coins(error) => error.fmt(f),
             Self::Opening(error) => error.fmt(f),
+            Self::PrepareSend(error) => error.fmt(f),
+            Self::CommitSend(error) => error.fmt(f),
+            Self::WriteSend(error) => error.fmt(f),
+            Self::Transcript(error) => error.fmt(f),
+            Self::Positions(error) => error.fmt(f),
+            Self::OutputSize => f.write_str("CS output inventory overflows"),
         }
     }
 }
@@ -278,4 +298,192 @@ pub fn admit_carry(
     }
     *st = candidate;
     Ok(())
+}
+
+/// Mutable resources committed together by one code switch.
+pub struct SwitchState<'a> {
+    pub chain: &'a mut Chain,
+    pub session: &'a mut PscSession,
+    pub book: &'a mut TreeBook,
+    pub openings: &'a mut OpeningLedger,
+    pub proof: &'a mut Vec<u8>,
+}
+
+/// Caller-supplied public round plan and commitment domain.
+pub struct SwitchPlan<'a> {
+    pub target: &'a SwitchTarget,
+    pub destination: GroupId,
+    pub leaf_class: u32,
+    pub position_count: usize,
+    pub work: PositionWork,
+    /// True for CS, false for CS-sigma (LOC).
+    pub batching: bool,
+    pub commitment_context: &'a SendCommitmentContext,
+}
+
+pub struct CommittedSwitch {
+    pub carrying: OracleId,
+    pub commitment: OracleCommitment,
+    pub answers: Vec<Ext3>,
+    pub positions: PositionList,
+    pub batching: Option<Ext3>,
+}
+
+/// Run the compound SEND and CS or LOC positions round, append the old
+/// file-only openings, then admit the carry. All caller state is unchanged
+/// on error. Old commitments are looked up by their live tree numbers.
+pub fn switch_no_kept<'a>(
+    state: SwitchState<'_>,
+    plan: SwitchPlan<'_>,
+    input: &SingleRows,
+    witness: &FoldWitness,
+    old_commitment: impl Fn(u32) -> Option<&'a OracleCommitment>,
+) -> Result<CommittedSwitch, CsError> {
+    let SwitchState {
+        chain,
+        session,
+        book,
+        openings,
+        proof,
+    } = state;
+    if plan.position_count == 0 {
+        return Err(CsError::Shape("positions round requires a nonempty draw"));
+    }
+    let st = session.statement();
+    let g = geometry(st, input, plan.target)?;
+    let shape = plan.target.shape;
+    let draft = carry_draft(st, input, witness, plan.target, plan.batching)?;
+    let mut main: Vec<_> = draft.main.into_iter().flat_map(|x| x.0).collect();
+    let mut mask: Vec<_> = draft.mask.into_iter().flat_map(|x| x.0).collect();
+    let main_code = st.codes().base[shape.code.expect("validated code") as usize];
+    let mask_code = shape.mask_code.map(|id| st.codes().mask[id as usize]);
+    let main = PreparedSendTable::prepare(
+        main_code,
+        RowField::Cubic,
+        shape.main_rows as usize,
+        if mask_code.is_none() {
+            shape.answers
+        } else {
+            0
+        },
+        &mut main,
+    )
+    .map_err(CsError::PrepareSend)?;
+    let mask = mask_code
+        .map(|code| {
+            PreparedSendTable::prepare(
+                code,
+                RowField::Cubic,
+                shape.mask_rows as usize,
+                shape.answers,
+                &mut mask,
+            )
+        })
+        .transpose()
+        .map_err(CsError::PrepareSend)?;
+    let mut next_chain = chain.clone();
+    let mut next_book = book.clone();
+    let mut output = Vec::new();
+    let old_oracles: Vec<_> = input
+        .layout
+        .members
+        .iter()
+        .copied()
+        .chain(std::iter::once(input.fresh))
+        .collect();
+
+    let switched = session.edit_statement(|st| {
+        let mut send_session = PscSession::new(st.clone());
+        let committed = commit_send(
+            &mut send_session,
+            &mut next_book,
+            &[SendDraft {
+                notice: OracleNotice {
+                    shape,
+                    leaf_class: plan.leaf_class,
+                },
+                main: Some(&main),
+                mask: mask.as_ref(),
+            }],
+            plan.commitment_context,
+        )
+        .map_err(CsError::CommitSend)?;
+        let commitment_shape = committed.trees()[0].shape();
+        let carrying = next_book.tree(commitment_shape.tree_number).parts[0];
+        let (answers, mut draw) = committed
+            .write_positions_round(&mut next_chain, &mut send_session, &mut output, plan.work)
+            .map_err(CsError::WriteSend)?;
+        let mut drawn = Vec::new();
+        drawn
+            .try_reserve_exact(plan.position_count)
+            .map_err(|_| CsError::OutputSize)?;
+        for _ in 0..plan.position_count {
+            drawn.push(
+                draw.position(g.old_main.log_n as u8)
+                    .map_err(CsError::Transcript)?,
+            );
+        }
+        let positions =
+            PositionList::from_draws(drawn, g.old_main.log_n).map_err(CsError::Positions)?;
+        let batching = plan
+            .batching
+            .then(|| draw.extension())
+            .transpose()
+            .map_err(CsError::Transcript)?;
+
+        let mut next_st = send_session.statement().clone();
+        let prepared = openings
+            .prepare_append(
+                &next_st,
+                &next_book,
+                &old_oracles,
+                &positions,
+                &old_commitment,
+            )
+            .map_err(CsError::Opening)?;
+        let opened = openings
+            .route(
+                &next_st,
+                &next_book,
+                &old_oracles,
+                &positions,
+                &old_commitment,
+                prepared.bytes(),
+            )
+            .map_err(CsError::Opening)?;
+        admit_carry(
+            &mut next_st,
+            input,
+            plan.target,
+            plan.destination,
+            carrying,
+            &positions,
+            &opened,
+        )?;
+        let total = output
+            .len()
+            .checked_add(prepared.bytes().len())
+            .ok_or(CsError::OutputSize)?;
+        proof.try_reserve(total).map_err(|_| CsError::OutputSize)?;
+        let commitment = committed
+            .into_trees()
+            .pop()
+            .expect("single SEND oracle has one tree");
+
+        prepared
+            .commit(openings, &mut output)
+            .map_err(CsError::Opening)?;
+        *st = next_st;
+        Ok(CommittedSwitch {
+            carrying,
+            commitment,
+            answers,
+            positions,
+            batching,
+        })
+    })?;
+    proof.extend_from_slice(&output);
+    *chain = next_chain;
+    *book = next_book;
+    Ok(switched)
 }
