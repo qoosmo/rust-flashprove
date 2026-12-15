@@ -182,6 +182,21 @@ impl FoldHidingPolynomial {
         })
     }
 
+    pub(crate) fn ordered_coefficients(&self) -> impl ExactSizeIterator<Item = Ext3> + '_ {
+        let (last, earlier) = self
+            .coefficients
+            .split_last()
+            .expect("nonempty hiding polynomial");
+        let prefix = 2 * earlier.len();
+        (0..prefix + 3).map(move |index| {
+            if index < prefix {
+                earlier[index / 2][1 + index % 2]
+            } else {
+                last[index - prefix]
+            }
+        })
+    }
+
     pub(crate) fn variables(&self) -> usize {
         self.coefficients.len()
     }
@@ -306,6 +321,10 @@ impl MaskedProductSumcheck {
         proof.extend_from_slice(payload);
         *chain = next;
         Ok(prover)
+    }
+
+    pub(crate) fn hiding(&self) -> &FoldHidingPolynomial {
+        &self.hiding
     }
 
     /// Supply the existing mask coefficients and messages in row-bit order,

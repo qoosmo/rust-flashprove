@@ -6,11 +6,14 @@ use crate::coins::{
 };
 use crate::fold_witness::FoldWitnessError;
 use crate::oracle::{commit_oracle, AssemblyError, OraclePart, RowBatch, RowField};
-use crate::sumcheck::{FoldHidingPolynomial, ProductSumcheckError};
+use crate::sumcheck::{
+    FoldHidingPolynomial, MaskedProductSumcheck, ProductSumcheck, ProductSumcheckError,
+};
 use flashprove_field::{Ext3, Fp};
 use flashprove_iop::code::Code;
 use flashprove_iop::fold::fold_mask_columns;
 use flashprove_merkle::{prover::OracleCommitment, OracleTreeShape};
+use flashprove_transcript::Chain;
 
 #[derive(Debug)]
 pub enum FreshFoldMaskError {
@@ -108,6 +111,70 @@ impl FreshFoldMask {
     }
 }
 
+/// Standalone FOLD with draw receipts retained through the first round.
+pub struct IndexedFoldRun<'a> {
+    prover: MaskedProductSumcheck,
+    fresh: OracleCommitment,
+    tails: Vec<Ext3>,
+    provenance: &'a FoldMaskProvenance,
+    coins: &'a NumberedCoins,
+    first_round: bool,
+}
+
+impl<'a> IndexedFoldRun<'a> {
+    pub fn write_start(
+        product: ProductSumcheck,
+        mask: FreshFoldMask,
+        provenance: &'a FoldMaskProvenance,
+        coins: &'a NumberedCoins,
+        chain: &mut Chain,
+        proof: &mut Vec<u8>,
+    ) -> Result<Self, FreshFoldMaskError> {
+        let (fresh, hiding, tails) = mask.into_parts();
+        provenance.check_draws(coins, hiding.ordered_coefficients(), &tails)?;
+        let prover =
+            MaskedProductSumcheck::write_start(product, hiding, Some(fresh.root()), chain, proof)
+                .map_err(FreshFoldMaskError::Hiding)?;
+        Ok(Self {
+            prover,
+            fresh,
+            tails,
+            provenance,
+            coins,
+            first_round: true,
+        })
+    }
+
+    pub fn write_round(
+        &mut self,
+        chain: &mut Chain,
+        proof: &mut Vec<u8>,
+    ) -> Result<Ext3, FreshFoldMaskError> {
+        if self.first_round {
+            self.provenance.check_draws(
+                self.coins,
+                self.prover.hiding().ordered_coefficients(),
+                &self.tails,
+            )?;
+        }
+        let draw = self
+            .prover
+            .write_round(chain, proof)
+            .map_err(FreshFoldMaskError::Hiding)?;
+        self.first_round = false;
+        Ok(draw)
+    }
+
+    pub fn into_finished(
+        self,
+    ) -> Result<(MaskedProductSumcheck, OracleCommitment, Vec<Ext3>), FreshFoldMaskError> {
+        if self.prover.end_values().is_none() {
+            return Err(FreshFoldMaskError::Shape);
+        }
+        Ok((self.prover, self.fresh, self.tails))
+    }
+}
+
 /// The draws that produced one FOLD mask's coefficients and encoding tail.
 pub struct FoldMaskProvenance {
     coefficient_draws: Vec<u32>,
@@ -123,6 +190,15 @@ impl FoldMaskProvenance {
         &self,
         coins: &NumberedCoins,
         coefficients: &[Ext3],
+        tails: &[Ext3],
+    ) -> Result<(), FreshFoldMaskError> {
+        self.check_draws(coins, coefficients.iter().copied(), tails)
+    }
+
+    fn check_draws(
+        &self,
+        coins: &NumberedCoins,
+        coefficients: impl ExactSizeIterator<Item = Ext3>,
         tails: &[Ext3],
     ) -> Result<(), FreshFoldMaskError> {
         if coefficients.len() != self.coefficient_draws.len() || tails.len() != self.tail_count {

@@ -60,3 +60,13 @@ cover the switch drafts and input claims.
 cargo test --release --locked --offline -p flashprove-prover
 cargo clippy --locked --offline -p flashprove-prover --all-targets --no-deps -- -D warnings
 ```
+
+## Indexed standalone FOLD transcript
+
+`IndexedFoldRun` checks the committed hiding coefficients and tail before
+writing the root and hiding sum. It repeats readback on the held polynomial
+and tail before the first quadratic round. The Rust integration test
+rejects a mismatched receipt without emitting bytes, then runs a valid
+three-round FOLD without consuming private draws. All 39 prover release
+tests and targeted strict Clippy pass. The C++ indexed fixture covers
+the inputs and commitment. Full group FOLD frame wiring remains open.

@@ -196,3 +196,50 @@ fn indexed_fold_draws_and_readback_match_cpp() {
     ));
     assert_eq!(coins.ledger().len(), 9);
 }
+
+#[test]
+fn indexed_fold_checks_the_committed_mask_before_emitting_rounds() {
+    use flashprove_prover::coins::{CoinContext, NumberedCoins};
+    use flashprove_prover::fold_mask::{IndexedFoldMask, IndexedFoldRun};
+
+    let make_mask = |key| {
+        let mut coins = NumberedCoins::new(&[key; 32], CoinContext::default());
+        let (mask, receipt) = IndexedFoldMask::draw(&mut coins, 3, 1, MASK_CODE, shape())
+            .unwrap()
+            .commit(&mut coins)
+            .unwrap();
+        (coins, mask, receipt)
+    };
+    let product = || ProductSumcheck::new(vec![Ext3::ONE; 8], vec![Ext3::ONE; 8]).unwrap();
+    let (coins, mask, receipt) = make_mask(1);
+    let (_, wrong_mask, _) = make_mask(2);
+    let mut chain = Chain::new(9, [7; 32]).unwrap();
+    let mut proof = Vec::new();
+    assert!(matches!(
+        IndexedFoldRun::write_start(
+            product(),
+            wrong_mask,
+            &receipt,
+            &coins,
+            &mut chain,
+            &mut proof
+        ),
+        Err(FreshFoldMaskError::CoefficientsChanged)
+    ));
+    assert!(proof.is_empty());
+    assert_eq!(chain.rounds(), 0);
+    let root = mask.commitment().root();
+    let mut run =
+        IndexedFoldRun::write_start(product(), mask, &receipt, &coins, &mut chain, &mut proof)
+            .unwrap();
+    assert_eq!(&proof[..32], &root);
+    for _ in 0..3 {
+        run.write_round(&mut chain, &mut proof).unwrap();
+    }
+    let (sumcheck, commitment, tails) = run.into_finished().unwrap();
+    assert_eq!(sumcheck.end_values().unwrap().0, [Ext3::ONE; 2]);
+    assert_eq!(commitment.root(), root);
+    assert_eq!(tails.len(), 4);
+    assert_eq!(chain.rounds(), 4);
+    assert_eq!(coins.ledger().len(), 9);
+}
