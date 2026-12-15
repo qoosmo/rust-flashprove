@@ -4,8 +4,7 @@ Kept-oracle code-switch preparation copies the retained table into the new
 code, clears its new SEND pads, and places the old padding and tails in the
 carrying table. Pinned C++ matches 38 output coefficients. Transactional
 Rust admission preserves the old sample target and redirects its pad to
-the carrying table. The compound switch driver still supports the no-kept
-case.
+the carrying table. The earlier checkpoint covered these operations apart from compound emission.
 
 The standalone group FOLD driver accepts structured claims from the
 admitted layout, lowers them over the actual columns, and evaluates kept
@@ -26,8 +25,7 @@ messages followed by their tails. The 144-byte payload matches pinned
 C++ field and transcript arithmetic. Rust also tests the composite
 zero-work positions round and Merkle openings, including retry after a
 missing commitment. The caller supplies already committed and checked
-mask rows. Fresh mask preparation, proof-of-work and complete IOPP frame
-orchestration remain open.
+mask rows. Proof-of-work and complete IOPP frame orchestration remain open.
 
 ## Reproduce
 
@@ -53,3 +51,28 @@ cargo clippy --locked --offline -p flashprove-prover --all-targets --no-deps -- 
 The workspace release suite passed 864 tests with zero failures and five
 ignored. The prover passed 46 tests. Touched-file formatting and strict
 prover Clippy passed.
+
+## Compound kept switches and indexed BASE masks
+
+`switch_with_kept` sends the carrying and replacement oracles as one batch,
+records their identities in registration order, opens the old trees and
+admits the carry atomically. Rust replay covers shared and separate trees,
+two answers on one replacement, pad redirection and late failure retry.
+C++ parity remains at the component level.
+
+`IndexedBaseMask` draws the main and mask rows, encoding tails and salts
+in pinned CPU order. Pinned C++ matches five draw records, the 32-byte
+root and the 416-byte opening. Readback checks the held rows before
+passing them to the BASE writer. Frame-level mask registration and
+one-time spending, work-bearing positions and full IOPP remain open.
+
+```bash
+"${CXX:-g++-15}" "${send_flags[@]}" -std=c++17 -O2 -pthread -DBLK_FIELD=2 \
+  -I"$upstream/blocks" crates/flashprove-prover/tests/fixtures/mig02-cpp-indexed-base-mask.cpp \
+  -o "$out/base-mask"
+"$out/base-mask" | cmp - crates/flashprove-prover/tests/fixtures/mig02-cpp-indexed-base-mask.txt
+```
+
+The workspace release suite now passes 866 tests with zero failures and
+five ignored. All 48 prover tests, touched-file formatting and targeted
+strict Clippy passed.

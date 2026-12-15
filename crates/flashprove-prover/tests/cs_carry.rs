@@ -578,3 +578,220 @@ fn kept_draft_matches_cpp_and_admission_preserves_old_sample() {
         Ext3::ZERO
     );
 }
+
+#[test]
+fn compound_kept_switch_preserves_send_identities_across_tree_layouts() {
+    use flashprove_iop::psc_session::PscSession;
+    use flashprove_prover::cs::{
+        switch_with_kept, CsError, KeptResend, KeptWitness, SwitchPlan, SwitchState,
+    };
+    use flashprove_prover::openings::OpeningWriteError;
+    use flashprove_prover::send::{PositionWork, SendCommitmentContext};
+    use flashprove_transcript::{Chain, RoundKind};
+
+    for leaf_class in [0, 1] {
+        let (mut st, mut book, mut commitments) = old_oracles();
+        let prior = OracleShape {
+            code: Some(0),
+            main_rows: 1,
+            main_deg: 3,
+            mask_rows: 0,
+            mask_code: None,
+            answers: 2,
+        };
+        let old = book
+            .enter(
+                &mut st,
+                &[OracleNotice {
+                    shape: prior,
+                    leaf_class: 0,
+                }],
+            )
+            .unwrap()[0];
+        let (bits, _) = seed_shape(st.codes(), &[prior]);
+        let seeds = [
+            SampleSeed {
+                z: vec![word(2); bits as usize],
+                beta: word(3),
+            },
+            SampleSeed {
+                z: vec![word(4); bits as usize],
+                beta: word(5),
+            },
+        ];
+        admit_all(&mut st, &[old], &seeds, &[word(99), word(98)]).unwrap();
+        commitments.push(
+            OracleCommitment::build(
+                OracleTreeShape {
+                    log_n: 4,
+                    log_n_zk: 0,
+                    main_symbols: vec![3],
+                    mask_symbols: vec![0],
+                    tree_number: 2,
+                    salt_bytes: 40,
+                    stored: false,
+                    run: [7; 32],
+                    parameters: [9; 32],
+                },
+                (0..16).flat_map(|x| [fp(x + 1), fp(2), fp(3)]).collect(),
+                vec![9; 16 * 40],
+            )
+            .unwrap(),
+        );
+        let mut session = PscSession::new(st);
+        let destination = session.new_group("kept switch", 2, 1).unwrap();
+        let context = SendCommitmentContext {
+            parameters: [9; 32],
+            run: [7; 32],
+            salt_bytes: 40,
+        };
+        let mut input = input();
+        input.layout.members.push(old);
+        input.layout.kept.push(true);
+        input.layout.main_first.push(GroupLayout::NONE);
+        input.layout.mask_first.push(GroupLayout::NONE);
+        input.kept_rows = 1;
+        let witness = FoldWitness {
+            main: (10..12).map(word).collect(),
+            main_tail: (20..26).map(word).collect(),
+            mask: [(30..32).map(word).collect(), (40..42).map(word).collect()],
+            mask_tail: [(50..54).map(word).collect(), (60..64).map(word).collect()],
+        };
+        let target = SwitchTarget {
+            shape: OracleShape {
+                code: Some(2),
+                main_rows: 1,
+                main_deg: 3,
+                mask_rows: 1,
+                mask_code: Some(1),
+                answers: 1,
+            },
+            main: Cut {
+                part: Part::Main,
+                bits: 0,
+                first_row: 0,
+            },
+            rest: Cut {
+                part: Part::Mask,
+                bits: 0,
+                first_row: 0,
+            },
+        };
+        let kept = [KeptResend {
+            witness: KeptWitness {
+                old,
+                main: &[word(100), word(101)],
+                tail: &[word(7); 6],
+            },
+            leaf_class,
+            kept_again: true,
+        }];
+        let plan = || SwitchPlan {
+            target: &target,
+            destination,
+            leaf_class: 0,
+            position_count: 2,
+            work: PositionWork {
+                bits: 0,
+                nonce_bytes: 1,
+                max_nonce: 0,
+            },
+            batching: leaf_class == 0,
+            commitment_context: &context,
+        };
+        let mut chain = Chain::new(9, [7; 32]).unwrap();
+        let mut replay = chain.clone();
+        let mut openings = OpeningLedger::default();
+        let mut proof = vec![0x33];
+        let failed = switch_with_kept(
+            SwitchState {
+                chain: &mut chain,
+                session: &mut session,
+                book: &mut book,
+                openings: &mut openings,
+                proof: &mut proof,
+            },
+            plan(),
+            &input,
+            &witness,
+            &kept,
+            |tree| (tree < 2).then(|| &commitments[tree as usize]),
+        );
+        assert!(matches!(
+            failed,
+            Err(CsError::Opening(OpeningWriteError::MissingCommitment(2)))
+        ));
+        assert_eq!(proof, [0x33]);
+        assert_eq!(chain.rounds(), 0);
+        assert_eq!(book.trees(), 3);
+        assert!(session.statement().group(destination).members.is_empty());
+
+        let output = switch_with_kept(
+            SwitchState {
+                chain: &mut chain,
+                session: &mut session,
+                book: &mut book,
+                openings: &mut openings,
+                proof: &mut proof,
+            },
+            plan(),
+            &input,
+            &witness,
+            &kept,
+            |tree| commitments.get(tree as usize),
+        )
+        .unwrap();
+        assert_eq!(output.carrying, 4);
+        assert_eq!(output.kept.len(), 1);
+        let transfer = output.kept[0];
+        assert_eq!(
+            (transfer.old, transfer.new, transfer.kept_again),
+            (3, 5, true)
+        );
+        assert_eq!(output.answers.len(), 3);
+        assert_eq!(session.statement().oracle(4).sample_rows.len(), 1);
+        assert_eq!(session.statement().oracle(5).sample_rows.len(), 2);
+        let group = session.statement().group(destination);
+        assert_eq!(group.members, [4, 5]);
+        assert_eq!(group.rows.len(), 11);
+        assert_eq!(group.rows[1].target, word(99));
+        assert_eq!(group.rows[2].target, word(98));
+        assert_eq!(group.rows[1].coefficient(4, Part::Mask, 24), word(3));
+        assert_eq!(group.rows[2].coefficient(4, Part::Mask, 25), word(5));
+        let roots: Vec<_> = output.commitments().flat_map(|tree| tree.root()).collect();
+        assert_eq!(roots.len(), 32 * (leaf_class as usize + 1));
+        assert_eq!(&proof[1..1 + roots.len()], &roots);
+        replay.close_round(&roots, RoundKind::Seed, 0, 0).unwrap();
+        let answer_start = 1 + roots.len();
+        let answer_end = answer_start + 72;
+        let mut draw = replay
+            .close_round(&proof[answer_start..answer_end], RoundKind::Positions, 0, 0)
+            .unwrap();
+        assert_eq!(
+            (0..2)
+                .map(|_| draw.position(4).unwrap())
+                .collect::<Vec<_>>(),
+            output.positions.draws(),
+        );
+        assert_eq!(
+            (leaf_class == 0).then(|| draw.extension().unwrap()),
+            output.batching
+        );
+        assert_eq!(replay.value(), chain.value());
+        route_opened_symbols(
+            session.statement(),
+            &book,
+            &[0, 1, old, 2],
+            &output.positions,
+            |tree| commitments.get(tree as usize),
+            &proof[answer_end..],
+        )
+        .unwrap();
+        if leaf_class == 0 {
+            assert!(output.batch(&mut session, 13).is_err());
+            let (layout, _) = output.batch(&mut session, 14).unwrap();
+            assert_eq!(layout.members, [4, 5]);
+            assert_eq!(layout.kept, [false, true]);
+        }
+    }
+}

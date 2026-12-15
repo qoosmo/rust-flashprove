@@ -165,6 +165,7 @@ pub fn carry_draft(
 
 /// The old kept main table and its encoded random tail, both row-major.
 /// Base-field tables use the first limb of each extension-field value.
+#[derive(Clone, Copy)]
 pub struct KeptWitness<'a> {
     pub old: OracleId,
     pub main: &'a [Ext3],
@@ -431,6 +432,8 @@ pub struct SwitchPlan<'a> {
 pub struct CommittedSwitch {
     pub carrying: OracleId,
     pub commitment: OracleCommitment,
+    pub kept: Vec<KeptTransfer>,
+    additional_commitments: Vec<OracleCommitment>,
     pub answers: Vec<Ext3>,
     pub positions: PositionList,
     pub batching: Option<Ext3>,
@@ -438,6 +441,11 @@ pub struct CommittedSwitch {
 }
 
 impl CommittedSwitch {
+    /// All new commitments in SEND root order, including shared trees once.
+    pub fn commitments(&self) -> impl Iterator<Item = &OracleCommitment> {
+        std::iter::once(&self.commitment).chain(&self.additional_commitments)
+    }
+
     /// Begin the destination proximity test and batch its ordered claims with
     /// the challenge drawn during CS. A row-count mismatch leaves it open.
     pub fn batch(
@@ -452,7 +460,19 @@ impl CommittedSwitch {
             let input = statement
                 .begin_run(self.destination)
                 .map_err(CsError::Shape)?;
-            if !input.layout.members.contains(&self.carrying) || input.rows.len() != expected_rows {
+            if !input.layout.members.contains(&self.carrying)
+                || self.kept.iter().any(|transfer| {
+                    input
+                        .layout
+                        .members
+                        .iter()
+                        .zip(&input.layout.kept)
+                        .all(|(&member, &kept)| {
+                            member != transfer.new || kept != transfer.kept_again
+                        })
+                })
+                || input.rows.len() != expected_rows
+            {
                 return Err(CsError::Shape(
                     "CS batching inventory differs from the switch plan",
                 ));
@@ -474,6 +494,26 @@ pub fn switch_no_kept<'a>(
     witness: &FoldWitness,
     old_commitment: impl Fn(u32) -> Option<&'a OracleCommitment>,
 ) -> Result<CommittedSwitch, CsError> {
+    switch_with_kept(state, plan, input, witness, &[], old_commitment)
+}
+
+/// One retained table to send again in the compound SEND batch.
+pub struct KeptResend<'a> {
+    pub witness: KeptWitness<'a>,
+    pub leaf_class: u32,
+    pub kept_again: bool,
+}
+
+/// Write carrying and retained SEND commitments in old member order, open
+/// the old oracles after the positions draw, and transfer their claims.
+pub fn switch_with_kept<'a>(
+    state: SwitchState<'_>,
+    plan: SwitchPlan<'_>,
+    input: &SingleRows,
+    witness: &FoldWitness,
+    kept: &[KeptResend<'_>],
+    old_commitment: impl Fn(u32) -> Option<&'a OracleCommitment>,
+) -> Result<CommittedSwitch, CsError> {
     let SwitchState {
         chain,
         session,
@@ -485,11 +525,49 @@ pub fn switch_no_kept<'a>(
         return Err(CsError::Shape("positions round requires a nonempty draw"));
     }
     let st = session.statement();
-    let g = geometry(st, input, plan.target)?;
+    let old_width = st
+        .codes()
+        .base
+        .get(input.code as usize)
+        .ok_or(CsError::Shape("missing old base code"))?
+        .log_n as u8;
     let shape = plan.target.shape;
-    let draft = carry_draft(st, input, witness, plan.target, plan.batching)?;
-    let mut main: Vec<_> = draft.main.into_iter().flat_map(|x| x.0).collect();
-    let mut mask: Vec<_> = draft.mask.into_iter().flat_map(|x| x.0).collect();
+    let witnesses: Vec<_> = kept.iter().map(|resend| resend.witness).collect();
+    let drafts = prepare_carry(st, input, witness, plan.target, &witnesses, plan.batching)?;
+    let mut main: Vec<_> = drafts.carrying.main.into_iter().flat_map(|x| x.0).collect();
+    let mut mask: Vec<_> = drafts.carrying.mask.into_iter().flat_map(|x| x.0).collect();
+    let mut kept_messages: Vec<Vec<_>> = drafts
+        .kept
+        .iter()
+        .map(|draft| {
+            let degree = draft.shape.main_deg as usize;
+            draft
+                .main
+                .iter()
+                .flat_map(|value| value.0[..degree].iter().copied())
+                .collect()
+        })
+        .collect();
+    let kept_prepared = kept_messages
+        .iter_mut()
+        .zip(&drafts.kept)
+        .map(|(messages, draft)| {
+            let field = if draft.shape.main_deg == 1 {
+                RowField::Base
+            } else {
+                RowField::Cubic
+            };
+            let code = st.codes().base[draft.shape.code.expect("validated kept code") as usize];
+            PreparedSendTable::prepare(
+                code,
+                field,
+                draft.shape.main_rows as usize,
+                draft.shape.answers,
+                messages,
+            )
+            .map_err(CsError::PrepareSend)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let main_code = st.codes().base[shape.code.expect("validated code") as usize];
     let mask_code = shape.mask_code.map(|id| st.codes().mask[id as usize]);
     let main = PreparedSendTable::prepare(
@@ -516,6 +594,25 @@ pub fn switch_no_kept<'a>(
         })
         .transpose()
         .map_err(CsError::PrepareSend)?;
+    let mut send_drafts = vec![SendDraft {
+        notice: OracleNotice {
+            shape,
+            leaf_class: plan.leaf_class,
+        },
+        main: Some(&main),
+        mask: mask.as_ref(),
+    }];
+    for ((draft, prepared), plan) in drafts.kept.iter().zip(&kept_prepared).zip(kept) {
+        send_drafts.push(SendDraft {
+            notice: OracleNotice {
+                shape: draft.shape,
+                leaf_class: plan.leaf_class,
+            },
+            main: Some(prepared),
+            mask: None,
+        });
+    }
+    let first_tree = book.trees();
     let mut next_chain = chain.clone();
     let mut next_book = book.clone();
     let mut output = Vec::new();
@@ -532,19 +629,40 @@ pub fn switch_no_kept<'a>(
         let committed = commit_send(
             &mut send_session,
             &mut next_book,
-            &[SendDraft {
-                notice: OracleNotice {
-                    shape,
-                    leaf_class: plan.leaf_class,
-                },
-                main: Some(&main),
-                mask: mask.as_ref(),
-            }],
+            &send_drafts,
             plan.commitment_context,
         )
         .map_err(CsError::CommitSend)?;
-        let commitment_shape = committed.trees()[0].shape();
-        let carrying = next_book.tree(commitment_shape.tree_number).parts[0];
+        let mut ids: Vec<_> = (first_tree..next_book.trees())
+            .flat_map(|tree| next_book.tree(tree as u32).parts.iter().copied())
+            .collect();
+        ids.sort_unstable();
+        if ids.len() != send_drafts.len() || ids.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(CsError::Shape(
+                "SEND identities differ from the switch draft inventory",
+            ));
+        }
+        let carrying = ids[0];
+        let carrying_tree = next_book.place(carrying).expect("registered oracle").tree;
+        if committed
+            .trees()
+            .first()
+            .map(|tree| tree.shape().tree_number)
+            != Some(carrying_tree)
+        {
+            return Err(CsError::Shape(
+                "carrying tree is not the first new SEND root",
+            ));
+        }
+        let transfers: Vec<_> = kept
+            .iter()
+            .zip(&ids[1..])
+            .map(|(resend, &new)| KeptTransfer {
+                old: resend.witness.old,
+                new,
+                kept_again: resend.kept_again,
+            })
+            .collect();
         let (answers, mut draw) = committed
             .write_positions_round(&mut next_chain, &mut send_session, &mut output, plan.work)
             .map_err(CsError::WriteSend)?;
@@ -553,13 +671,10 @@ pub fn switch_no_kept<'a>(
             .try_reserve_exact(plan.position_count)
             .map_err(|_| CsError::OutputSize)?;
         for _ in 0..plan.position_count {
-            drawn.push(
-                draw.position(g.old_main.log_n as u8)
-                    .map_err(CsError::Transcript)?,
-            );
+            drawn.push(draw.position(old_width).map_err(CsError::Transcript)?);
         }
         let positions =
-            PositionList::from_draws(drawn, g.old_main.log_n).map_err(CsError::Positions)?;
+            PositionList::from_draws(drawn, u32::from(old_width)).map_err(CsError::Positions)?;
         let batching = plan
             .batching
             .then(|| draw.extension())
@@ -586,12 +701,13 @@ pub fn switch_no_kept<'a>(
                 prepared.bytes(),
             )
             .map_err(CsError::Opening)?;
-        admit_carry(
+        admit_carry_kept(
             &mut next_st,
             input,
             plan.target,
             plan.destination,
             carrying,
+            &transfers,
             &positions,
             &opened,
         )?;
@@ -600,10 +716,9 @@ pub fn switch_no_kept<'a>(
             .checked_add(prepared.bytes().len())
             .ok_or(CsError::OutputSize)?;
         proof.try_reserve(total).map_err(|_| CsError::OutputSize)?;
-        let commitment = committed
-            .into_trees()
-            .pop()
-            .expect("single SEND oracle has one tree");
+        let mut commitments = committed.into_trees().into_iter();
+        let commitment = commitments.next().expect("validated first SEND tree");
+        let additional_commitments = commitments.collect();
 
         prepared
             .commit(openings, &mut output)
@@ -612,6 +727,8 @@ pub fn switch_no_kept<'a>(
         Ok(CommittedSwitch {
             carrying,
             commitment,
+            kept: transfers,
+            additional_commitments,
             answers,
             positions,
             batching,

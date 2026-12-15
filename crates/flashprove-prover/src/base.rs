@@ -1,12 +1,15 @@
 //! CPU payload preparation for the terminal BASE proximity check.
 
+use crate::coins::{NumberedCoinError, NumberedCoins};
 use crate::openings::{OpeningLedger, OpeningWriteError};
-use flashprove_field::Ext3;
+use crate::oracle::{commit_oracle, AssemblyError, OraclePart, RowBatch, RowField};
+use flashprove_field::{Ext3, Fp};
 use flashprove_iop::{
     book::TreeBook,
+    code::Code,
     relation::{OracleId, Statement},
 };
-use flashprove_merkle::{prover::OracleCommitment, MerkleError, PositionList};
+use flashprove_merkle::{prover::OracleCommitment, MerkleError, OracleTreeShape, PositionList};
 use flashprove_transcript::{Chain, RoundKind, TranscriptError};
 
 /// Rows are in protocol order: the main row followed by mask rows.
@@ -23,6 +26,9 @@ pub enum BaseWriteError {
     Transcript(TranscriptError),
     Positions(MerkleError),
     Opening(OpeningWriteError),
+    Coins(NumberedCoinError),
+    Commitment(AssemblyError),
+    ChangedMask,
 }
 
 impl std::fmt::Display for BaseWriteError {
@@ -34,11 +40,182 @@ impl std::fmt::Display for BaseWriteError {
             Self::Transcript(error) => write!(f, "{error}"),
             Self::Positions(error) => write!(f, "{error}"),
             Self::Opening(error) => write!(f, "{error}"),
+            Self::Coins(error) => write!(f, "BASE private draw failed: {error:?}"),
+            Self::Commitment(error) => write!(f, "{error}"),
+            Self::ChangedMask => f.write_str("BASE: masking rows differ from their draws"),
         }
     }
 }
 
 impl std::error::Error for BaseWriteError {}
+
+struct BaseMaskDraw {
+    stream: u32,
+    limbs: Vec<Fp>,
+    rows: Vec<Vec<Ext3>>,
+}
+
+impl BaseMaskDraw {
+    fn draw(coins: &mut NumberedCoins, rows: usize, width: u64) -> Result<Self, BaseWriteError> {
+        let width = usize::try_from(width).map_err(|_| BaseWriteError::Shape)?;
+        let len = width
+            .checked_mul(3)
+            .and_then(|size| size.checked_mul(rows))
+            .ok_or(BaseWriteError::Allocation)?;
+        let mut limbs = Vec::new();
+        limbs
+            .try_reserve_exact(len)
+            .map_err(|_| BaseWriteError::Allocation)?;
+        limbs.resize(len, Fp::ZERO);
+        let stream = coins
+            .draw_fields(&mut limbs)
+            .map_err(BaseWriteError::Coins)?;
+        let rows = (0..rows)
+            .map(|row| {
+                limbs[row * 3 * width..(row + 1) * 3 * width]
+                    .chunks_exact(3)
+                    .map(|c| Ext3([c[0], c[1], c[2]]))
+                    .collect()
+            })
+            .collect();
+        Ok(Self {
+            stream,
+            limbs,
+            rows,
+        })
+    }
+
+    fn check(&self, coins: &NumberedCoins) -> Result<(), BaseWriteError> {
+        let held: Vec<_> = self
+            .rows
+            .iter()
+            .flatten()
+            .flat_map(|entry| entry.0)
+            .collect();
+        if held != self.limbs
+            || coins
+                .count_mismatches(self.stream, &held, &[])
+                .map_err(BaseWriteError::Coins)?
+                != 0
+        {
+            return Err(BaseWriteError::ChangedMask);
+        }
+        Ok(())
+    }
+}
+
+/// A standalone BASE mask commitment and the private rows used to make it.
+pub struct IndexedBaseMask {
+    tree: OracleCommitment,
+    main: BaseMaskDraw,
+    main_tail: BaseMaskDraw,
+    masks: Option<(BaseMaskDraw, BaseMaskDraw)>,
+}
+
+impl IndexedBaseMask {
+    /// Draw the main and mask messages, the mask tail, the engine's main
+    /// tail, and the leaf salts in pinned CPU order.
+    pub fn commit(
+        coins: &mut NumberedCoins,
+        main: Code,
+        mask: Option<(Code, usize)>,
+        shape: OracleTreeShape,
+    ) -> Result<Self, BaseWriteError> {
+        if !main.ok()
+            || shape.stored
+            || shape.log_n != main.log_n
+            || shape.main_symbols != [3]
+            || shape.validate().is_err()
+        {
+            return Err(BaseWriteError::Shape);
+        }
+        match mask {
+            Some((code, count))
+                if code.ok()
+                    && code.log_n <= main.log_n
+                    && (1..=2).contains(&count)
+                    && shape.log_n_zk == code.log_n
+                    && shape.mask_symbols == [3 * count] => {}
+            None if shape.log_n_zk == 0 && shape.mask_symbols == [0] => {}
+            _ => return Err(BaseWriteError::Shape),
+        }
+        let main_words = BaseMaskDraw::draw(coins, 1, main.ell)?;
+        let masks = if let Some((code, count)) = mask {
+            Some((
+                BaseMaskDraw::draw(coins, count, code.ell)?,
+                BaseMaskDraw::draw(coins, count, code.r)?,
+            ))
+        } else {
+            None
+        };
+        let main_tail = BaseMaskDraw::draw(coins, 1, main.r)?;
+        let len = 1_usize
+            .checked_shl(shape.log_n)
+            .and_then(|n| n.checked_mul(shape.salt_bytes))
+            .ok_or(BaseWriteError::Allocation)?;
+        let mut salts = Vec::new();
+        salts
+            .try_reserve_exact(len)
+            .map_err(|_| BaseWriteError::Allocation)?;
+        salts.resize(len, 0_u8);
+        coins
+            .draw_bytes(&mut salts)
+            .map_err(BaseWriteError::Coins)?;
+        let mask_rows = mask
+            .zip(masks.as_ref())
+            .map(|((code, rows), (messages, tails))| RowBatch {
+                code,
+                rows,
+                field: RowField::Cubic,
+                messages: &messages.limbs,
+                tails: &tails.limbs,
+            });
+        let part = OraclePart {
+            main: Some(RowBatch {
+                code: main,
+                rows: 1,
+                field: RowField::Cubic,
+                messages: &main_words.limbs,
+                tails: &main_tail.limbs,
+            }),
+            mask: mask_rows,
+        };
+        let tree = commit_oracle(shape, &[part], salts).map_err(BaseWriteError::Commitment)?;
+        Ok(Self {
+            tree,
+            main: main_words,
+            main_tail,
+            masks,
+        })
+    }
+
+    pub fn commitment(&self) -> &OracleCommitment {
+        &self.tree
+    }
+
+    /// Check the held rows against their original numbered draws, then
+    /// expose them in the exact order expected by the BASE writer.
+    pub fn with_checked_rows<T>(
+        &self,
+        coins: &NumberedCoins,
+        use_rows: impl FnOnce(BaseRows<'_>) -> Result<T, BaseWriteError>,
+    ) -> Result<T, BaseWriteError> {
+        self.main.check(coins)?;
+        self.main_tail.check(coins)?;
+        let mut messages = vec![self.main.rows[0].as_slice()];
+        let mut tails = vec![self.main_tail.rows[0].as_slice()];
+        if let Some((mask, tail)) = &self.masks {
+            mask.check(coins)?;
+            tail.check(coins)?;
+            messages.extend(mask.rows.iter().map(Vec::as_slice));
+            tails.extend(tail.rows.iter().map(Vec::as_slice));
+        }
+        use_rows(BaseRows {
+            messages: &messages,
+            tails: &tails,
+        })
+    }
+}
 
 /// Close the algebraic BASE lambda round and append the masked messages
 /// followed by the masked tails. The caller supplies the committed mask's
@@ -372,5 +549,76 @@ mod tests {
             suffix = &suffix[used..];
         }
         assert!(suffix.is_empty());
+    }
+    #[test]
+    fn indexed_base_mask_matches_pinned_cpu_commitment() {
+        use crate::coins::{CoinContext, CoinKind};
+
+        let key = std::array::from_fn(|i| i as u8);
+        let context = CoinContext {
+            counter: 5,
+            version: 0x81902,
+            object: 1,
+            member: 3,
+        };
+        let mut coins = NumberedCoins::new(&key, context);
+        let main = Code {
+            log_n: 4,
+            ell: 2,
+            r: 2,
+        };
+        let zk = Code {
+            log_n: 3,
+            ell: 2,
+            r: 2,
+        };
+        let shape = OracleTreeShape {
+            tree_number: 3,
+            log_n: 4,
+            log_n_zk: 3,
+            main_symbols: vec![3],
+            mask_symbols: vec![6],
+            salt_bytes: 40,
+            stored: false,
+            run: [7; 32],
+            parameters: [9; 32],
+        };
+        let mut mask = IndexedBaseMask::commit(&mut coins, main, Some((zk, 2)), shape).unwrap();
+        let mut fixture = include_str!("../tests/fixtures/mig02-cpp-indexed-base-mask.txt").lines();
+        for draw in coins.ledger() {
+            let line = format!(
+                "{} {} {}",
+                draw.stream,
+                u8::from(draw.kind == CoinKind::FieldElements),
+                draw.count
+            );
+            assert_eq!(fixture.next(), Some(line.as_str()));
+        }
+        let hex = |bytes: &[u8]| {
+            bytes
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        };
+        let tree = mask.commitment();
+        assert_eq!(fixture.next(), Some(hex(&tree.root()).as_str()));
+        let positions = PositionList::from_draws(vec![15, 0, 15], 4).unwrap();
+        assert_eq!(
+            fixture.next(),
+            Some(hex(&tree.open(&positions).unwrap()).as_str())
+        );
+        assert_eq!(fixture.next(), None);
+        mask.with_checked_rows(&coins, |rows| {
+            assert_eq!(rows.messages.len(), 3);
+            assert_eq!(rows.tails.len(), 3);
+            Ok(())
+        })
+        .unwrap();
+        mask.main.rows[0][0] += Ext3::ONE;
+        assert!(matches!(
+            mask.with_checked_rows::<()>(&coins, |_| panic!("corrupt mask reached writer")),
+            Err(BaseWriteError::ChangedMask)
+        ));
+        assert_eq!(coins.ledger().len(), 5);
     }
 }
