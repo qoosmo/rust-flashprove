@@ -9,8 +9,7 @@ those resources unchanged. The Rust composition test replays the
 rounds and verifies the file-only openings. The pinned C++ vectors
 from the earlier checkpoints still cover the individual components.
 The composed driver takes position count and work settings from its
-caller. Kept-oracle transfers, other oracles in the same SEND, BAT
-completion, and proof frame wiring remain open.
+caller. Kept-oracle transfers, other oracles in the same SEND, and proof frame wiring remain open.
 
 The indexed standalone FOLD path makes seven coefficient draws, one
 encoding-tail draw, and one leaf-salt draw for the test geometry.
@@ -45,3 +44,19 @@ The workspace release suite passed 856 tests with zero failures and five
 ignored. All 38 prover tests and strict targeted Clippy passed. The
 integrated CS composition was replayed in Rust. Pinned C++ parity for
 that composition remains at the component level.
+
+## CS batching handoff
+
+`CommittedSwitch::batch` begins the destination run, checks the planned
+row count against the ordered claims, and applies BAT with the challenge
+drawn during CS. A wrong count leaves the run open for retry. LOC has no
+batching challenge. The composition test independently evaluates the
+batched target and checks rejection and retry behavior. All 38 prover
+release tests and targeted strict Clippy passed. The new batching
+handoff has Rust composition coverage. The existing pinned C++ vectors
+cover the switch drafts and input claims.
+
+```bash
+cargo test --release --locked --offline -p flashprove-prover
+cargo clippy --locked --offline -p flashprove-prover --all-targets --no-deps -- -D warnings
+```

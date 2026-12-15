@@ -9,12 +9,13 @@ use crate::send::{
     SendDraft, SendPadError, SendWriteError,
 };
 use flashprove_field::Ext3;
+use flashprove_iop::bat;
 use flashprove_iop::book::{OracleNotice, TreeBook};
 use flashprove_iop::code::{ceil_log2, Code};
 use flashprove_iop::cs::{cut_index, switch_parts_kept, switch_rows, SwitchPlaces, SwitchTarget};
 use flashprove_iop::fold::SingleRows;
 use flashprove_iop::psc_session::PscSession;
-use flashprove_iop::relation::{GroupId, OracleId, Part, Statement};
+use flashprove_iop::relation::{GroupId, GroupLayout, GroupRow, OracleId, Part, Statement};
 use flashprove_merkle::{prover::OracleCommitment, MerkleError, PositionList};
 use flashprove_transcript::{Chain, TranscriptError};
 
@@ -327,6 +328,34 @@ pub struct CommittedSwitch {
     pub answers: Vec<Ext3>,
     pub positions: PositionList,
     pub batching: Option<Ext3>,
+    destination: GroupId,
+}
+
+impl CommittedSwitch {
+    /// Begin the destination proximity test and batch its ordered claims with
+    /// the challenge drawn during CS. A row-count mismatch leaves it open.
+    pub fn batch(
+        &self,
+        session: &mut PscSession,
+        expected_rows: usize,
+    ) -> Result<(GroupLayout, GroupRow), CsError> {
+        let challenge = self
+            .batching
+            .ok_or(CsError::Shape("LOC has no batching challenge"))?;
+        session.edit_statement(|statement| {
+            let input = statement
+                .begin_run(self.destination)
+                .map_err(CsError::Shape)?;
+            if !input.layout.members.contains(&self.carrying) || input.rows.len() != expected_rows {
+                return Err(CsError::Shape(
+                    "CS batching inventory differs from the switch plan",
+                ));
+            }
+            let layout = input.layout.clone();
+            let row = bat::combine(statement, self.destination, input, challenge);
+            Ok((layout, row))
+        })
+    }
 }
 
 /// Run the compound SEND and CS or LOC positions round, append the old
@@ -480,6 +509,7 @@ pub fn switch_no_kept<'a>(
             answers,
             positions,
             batching,
+            destination: plan.destination,
         })
     })?;
     proof.extend_from_slice(&output);

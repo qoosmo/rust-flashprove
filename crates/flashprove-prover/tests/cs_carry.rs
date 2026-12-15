@@ -382,5 +382,26 @@ fn compound_switch_replays_and_rolls_back_a_late_opening_failure() {
             &proof[57..],
         )
         .unwrap();
+
+        let mut statement = session.statement().clone();
+        let run = statement.begin_run(destination).unwrap();
+        let count = run.rows.len();
+        assert!(switched.batch(&mut session, count + 1).is_err());
+        assert!(!session.statement().group(destination).in_run);
+        if let Some(theta) = switched.batching {
+            let expected_target = run
+                .rows
+                .iter()
+                .rev()
+                .fold(Ext3::ZERO, |sum, row| sum * theta + row.target);
+            let (layout, row) = switched.batch(&mut session, count).unwrap();
+            assert_eq!(layout.members, [switched.carrying]);
+            assert_eq!(row.target, expected_target);
+            assert!(session.statement().group(destination).in_run);
+            assert!(switched.batch(&mut session, count).is_err());
+        } else {
+            assert!(switched.batch(&mut session, count).is_err());
+            assert!(!session.statement().group(destination).in_run);
+        }
     }
 }
