@@ -3,14 +3,19 @@
 use crate::coins::{NumberedCoinError, NumberedCoins};
 use crate::openings::{OpeningLedger, OpeningWriteError};
 use crate::oracle::{commit_oracle, AssemblyError, OraclePart, RowBatch, RowField};
+use crate::send::{PositionWork, SendWriteError};
 use flashprove_field::{Ext3, Fp};
 use flashprove_iop::{
-    book::TreeBook,
+    book::{OracleNotice, TreeBook},
     code::Code,
+    fold::SingleRows,
+    psc_session::PscSession,
     relation::{OracleId, Statement},
+    shapes::OracleShape,
 };
 use flashprove_merkle::{prover::OracleCommitment, MerkleError, OracleTreeShape, PositionList};
 use flashprove_transcript::{Chain, RoundKind, TranscriptError};
+use std::cell::Cell;
 
 /// Rows are in protocol order: the main row followed by mask rows.
 pub struct BaseRows<'a> {
@@ -29,6 +34,8 @@ pub enum BaseWriteError {
     Coins(NumberedCoinError),
     Commitment(AssemblyError),
     ChangedMask,
+    State(&'static str),
+    Work(SendWriteError),
 }
 
 impl std::fmt::Display for BaseWriteError {
@@ -42,6 +49,8 @@ impl std::fmt::Display for BaseWriteError {
             Self::Opening(error) => write!(f, "{error}"),
             Self::Coins(error) => write!(f, "BASE private draw failed: {error:?}"),
             Self::Commitment(error) => write!(f, "{error}"),
+            Self::State(error) => write!(f, "BASE: {error}"),
+            Self::Work(error) => write!(f, "{error}"),
             Self::ChangedMask => f.write_str("BASE: masking rows differ from their draws"),
         }
     }
@@ -107,9 +116,25 @@ impl BaseMaskDraw {
 /// A standalone BASE mask commitment and the private rows used to make it.
 pub struct IndexedBaseMask {
     tree: OracleCommitment,
+    main_code: Code,
+    mask_codes: Option<(Code, usize)>,
     main: BaseMaskDraw,
     main_tail: BaseMaskDraw,
     masks: Option<(BaseMaskDraw, BaseMaskDraw)>,
+    spent: Cell<bool>,
+}
+
+struct MaskSpend<'a> {
+    flag: &'a Cell<bool>,
+    committed: bool,
+}
+
+impl Drop for MaskSpend<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.flag.set(false);
+        }
+    }
 }
 
 impl IndexedBaseMask {
@@ -183,9 +208,12 @@ impl IndexedBaseMask {
         let tree = commit_oracle(shape, &[part], salts).map_err(BaseWriteError::Commitment)?;
         Ok(Self {
             tree,
+            main_code: main,
+            mask_codes: mask,
             main: main_words,
             main_tail,
             masks,
+            spent: Cell::new(false),
         })
     }
 
@@ -229,6 +257,18 @@ pub fn write_base_masked_rows(
     chain: &mut Chain,
     proof: &mut Vec<u8>,
 ) -> Result<std::ops::Range<usize>, BaseWriteError> {
+    write_base_masked_rows_inner(forms, target, input, mask, None, chain, proof)
+}
+
+fn write_base_masked_rows_inner(
+    forms: &[&[Ext3]],
+    target: Ext3,
+    input: BaseRows<'_>,
+    mask: BaseRows<'_>,
+    standalone_root: Option<[u8; 32]>,
+    chain: &mut Chain,
+    proof: &mut Vec<u8>,
+) -> Result<std::ops::Range<usize>, BaseWriteError> {
     let rows = forms.len();
     if !(1..=3).contains(&rows)
         || [input.messages, input.tails, mask.messages, mask.tails]
@@ -257,7 +297,11 @@ pub fn write_base_masked_rows(
     if evaluate(input.messages) != target {
         return Err(BaseWriteError::Target);
     }
-    let mask_target = evaluate(mask.messages).to_le_bytes();
+    let mut lambda_payload = Vec::with_capacity(56);
+    if let Some(root) = standalone_root {
+        lambda_payload.extend_from_slice(&root);
+    }
+    lambda_payload.extend_from_slice(&evaluate(mask.messages).to_le_bytes());
     let count = input
         .messages
         .iter()
@@ -267,13 +311,17 @@ pub fn write_base_masked_rows(
         .ok_or(BaseWriteError::Allocation)?;
     let mut next = chain.clone();
     let lambda = next
-        .close_round(&mask_target, RoundKind::Algebraic, 0, 0)
+        .close_round(&lambda_payload, RoundKind::Algebraic, 0, 0)
         .and_then(|mut draw| draw.extension())
         .map_err(BaseWriteError::Transcript)?;
     proof
-        .try_reserve(count.checked_add(24).ok_or(BaseWriteError::Allocation)?)
+        .try_reserve(
+            count
+                .checked_add(lambda_payload.len())
+                .ok_or(BaseWriteError::Allocation)?,
+        )
         .map_err(|_| BaseWriteError::Allocation)?;
-    proof.extend_from_slice(&mask_target);
+    proof.extend_from_slice(&lambda_payload);
     let start = proof.len();
     for (old, random) in input
         .messages
@@ -311,23 +359,53 @@ pub fn write_base<'a>(
     chain: &mut Chain,
     proof: &mut Vec<u8>,
 ) -> Result<PositionList, BaseWriteError> {
+    write_base_inner(
+        claim,
+        input,
+        mask,
+        openings,
+        commitment,
+        chain,
+        proof,
+        None,
+        PositionWork {
+            bits: 0,
+            nonce_bytes: 1,
+            max_nonce: 0,
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_base_inner<'a>(
+    claim: (&[&[Ext3]], Ext3),
+    input: BaseRows<'_>,
+    mask: BaseRows<'_>,
+    openings: BaseOpenings<'_>,
+    commitment: impl Fn(u32) -> Option<&'a OracleCommitment>,
+    chain: &mut Chain,
+    proof: &mut Vec<u8>,
+    root: Option<[u8; 32]>,
+    work: PositionWork,
+) -> Result<PositionList, BaseWriteError> {
     if openings.position_count == 0 || openings.oracles.is_empty() {
         return Err(BaseWriteError::Shape);
     }
     let bits = u8::try_from(openings.log_n).map_err(|_| BaseWriteError::Shape)?;
     let mut staged_chain = chain.clone();
     let mut message = Vec::new();
-    let range = write_base_masked_rows(
+    let range = write_base_masked_rows_inner(
         claim.0,
         claim.1,
         input,
         mask,
+        root,
         &mut staged_chain,
         &mut message,
     )?;
-    let mut draw = staged_chain
-        .close_round(&message[range], RoundKind::Positions, 0, 0)
-        .map_err(BaseWriteError::Transcript)?;
+    let mut draw = work
+        .close(&mut staged_chain, &mut message, range.start)
+        .map_err(BaseWriteError::Work)?;
     let mut drawn = Vec::new();
     drawn
         .try_reserve_exact(openings.position_count)
@@ -360,6 +438,180 @@ pub fn write_base<'a>(
     proof.extend_from_slice(&message);
     *chain = staged_chain;
     Ok(positions)
+}
+
+/// A standalone BASE absorbs its root in the lambda round. A previously
+/// sent mask uses the registered oracle without absorbing its root again.
+pub enum BaseMaskSource {
+    Standalone { leaf_class: u32 },
+    Sent(OracleId),
+}
+
+pub struct BaseTransaction<'a> {
+    pub session: &'a mut PscSession,
+    pub book: &'a mut TreeBook,
+    pub ledger: &'a mut OpeningLedger,
+    pub chain: &'a mut Chain,
+    pub proof: &'a mut Vec<u8>,
+    pub source: BaseMaskSource,
+    pub position_count: usize,
+    pub work: PositionWork,
+}
+
+pub struct BaseOutput {
+    pub mask_oracle: OracleId,
+    pub positions: PositionList,
+}
+
+/// Bind a checked BASE masking commitment, write the BASE rounds and old
+/// openings, and spend the masking oracle exactly once. Statement, book,
+/// ledger, transcript and proof changes are published together.
+pub fn write_registered_base<'a>(
+    rows: &SingleRows,
+    witness: BaseRows<'_>,
+    mask: &IndexedBaseMask,
+    coins: &NumberedCoins,
+    tx: BaseTransaction<'_>,
+    commitment: impl Fn(u32) -> Option<&'a OracleCommitment>,
+) -> Result<BaseOutput, BaseWriteError> {
+    if mask.spent.replace(true) {
+        return Err(BaseWriteError::State(
+            "private masking commitment was already used",
+        ));
+    }
+    let mut spend = MaskSpend {
+        flag: &mask.spent,
+        committed: false,
+    };
+    let BaseTransaction {
+        session,
+        book,
+        ledger,
+        chain,
+        proof,
+        source,
+        position_count,
+        work,
+    } = tx;
+    let codes = session.statement().codes();
+    let main = *codes
+        .base
+        .get(rows.code as usize)
+        .ok_or(BaseWriteError::Shape)?;
+    let count = rows.masks as usize;
+    let mask_codes = if count == 0 {
+        None
+    } else {
+        Some((
+            *codes
+                .mask
+                .get(rows.mask_code as usize)
+                .ok_or(BaseWriteError::Shape)?,
+            count,
+        ))
+    };
+    if rows.kept_rows != 0
+        || !rows.kept.is_empty()
+        || rows.layout.kept.iter().any(|&kept| kept)
+        || count > 2
+        || rows.d.len() != count
+        || mask.main_code != main
+        || mask.mask_codes != mask_codes
+    {
+        return Err(BaseWriteError::Shape);
+    }
+    let shape = OracleShape {
+        code: Some(rows.code),
+        main_rows: 1,
+        main_deg: 3,
+        mask_code: mask_codes.map(|_| rows.mask_code),
+        mask_rows: u64::from(rows.masks),
+        answers: 0,
+    };
+    let mut oracles = rows.layout.members.clone();
+    if count == 2 {
+        oracles.push(rows.fresh);
+    }
+    if oracles.is_empty() {
+        return Err(BaseWriteError::Shape);
+    }
+    let mut coefficients = Vec::new();
+    coefficients
+        .try_reserve_exact(main.ell as usize)
+        .map_err(|_| BaseWriteError::Allocation)?;
+    coefficients.extend((0..main.ell).map(|index| rows.c.at(index)));
+    let forms: Vec<_> = std::iter::once(coefficients.as_slice())
+        .chain(rows.d.iter().map(Vec::as_slice))
+        .collect();
+
+    let mut next_book = book.clone();
+    let mut next_chain = chain.clone();
+    let output = mask.with_checked_rows(coins, |checked| {
+        session.edit_statement(|statement| {
+            let tree = mask.commitment();
+            let (oracle, root) = match source {
+                BaseMaskSource::Standalone { leaf_class } => {
+                    let ids = next_book
+                        .enter(statement, &[OracleNotice { shape, leaf_class }])
+                        .map_err(BaseWriteError::State)?;
+                    (ids[0], Some(tree.root()))
+                }
+                BaseMaskSource::Sent(oracle) => (oracle, None),
+            };
+            if oracles.contains(&oracle)
+                || statement
+                    .checked_oracle(oracle)
+                    .map_err(BaseWriteError::State)?
+                    .shape
+                    != shape
+            {
+                return Err(BaseWriteError::Shape);
+            }
+            let placing = next_book.place(oracle).ok_or(BaseWriteError::Shape)?;
+            if placing.tree != tree.shape().tree_number
+                || (root.is_none()
+                    && commitment(placing.tree).is_none_or(|sent| sent.root() != tree.root()))
+            {
+                return Err(BaseWriteError::Shape);
+            }
+            statement
+                .spend_as_mask(oracle)
+                .map_err(BaseWriteError::State)?;
+            oracles.push(oracle);
+            let positions = write_base_inner(
+                (&forms, rows.target),
+                witness,
+                checked,
+                BaseOpenings {
+                    statement,
+                    book: &next_book,
+                    oracles: &oracles,
+                    ledger,
+                    log_n: main.log_n,
+                    position_count,
+                },
+                |number| {
+                    if number == placing.tree {
+                        Some(tree)
+                    } else {
+                        commitment(number)
+                    }
+                },
+                &mut next_chain,
+                proof,
+                root,
+                work,
+            )?;
+            Ok(BaseOutput {
+                mask_oracle: oracle,
+                positions,
+            })
+        })
+    })?;
+    *book = next_book;
+    *chain = next_chain;
+    spend.committed = true;
+    Ok(output)
 }
 
 #[cfg(test)]
@@ -416,6 +668,26 @@ mod tests {
         assert_eq!(
             hex,
             include_str!("../tests/fixtures/mig02-cpp-base-payload.txt").trim()
+        );
+        let mut chain = Chain::new(9, first).unwrap();
+        let mut registered = Vec::new();
+        write_base_masked_rows_inner(
+            &forms,
+            e(48),
+            input(),
+            mask(),
+            Some([6; 32]),
+            &mut chain,
+            &mut registered,
+        )
+        .unwrap();
+        let hex: String = registered
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(
+            hex,
+            include_str!("../tests/fixtures/mig02-cpp-registered-base-payload.txt").trim()
         );
     }
     #[test]
@@ -620,5 +892,210 @@ mod tests {
             Err(BaseWriteError::ChangedMask)
         ));
         assert_eq!(coins.ledger().len(), 5);
+    }
+
+    #[test]
+    fn registered_base_binds_root_and_spends_once_after_successful_opening() {
+        use crate::coins::CoinContext;
+        use flashprove_iop::{code::Codes, relation::GroupLayout};
+        use flashprove_merkle::{check_opening, read_opening};
+
+        for already_sent in [false, true] {
+            let code = Code {
+                log_n: 3,
+                ell: 2,
+                r: 2,
+            };
+            let mut statement = Statement::new(Codes {
+                base: vec![code],
+                mask: vec![],
+            });
+            let mut book = TreeBook::new(0);
+            let shape = OracleShape {
+                code: Some(0),
+                main_rows: 1,
+                main_deg: 3,
+                mask_code: None,
+                mask_rows: 0,
+                answers: 0,
+            };
+            let notice = OracleNotice {
+                shape,
+                leaf_class: 0,
+            };
+            book.enter(&mut statement, &[notice]).unwrap();
+            if already_sent {
+                book.enter(&mut statement, &[notice]).unwrap();
+            }
+            let tree_shape = |tree_number| OracleTreeShape {
+                tree_number,
+                log_n: 3,
+                log_n_zk: 0,
+                main_symbols: vec![3],
+                mask_symbols: vec![0],
+                salt_bytes: 40,
+                stored: false,
+                run: [7; 32],
+                parameters: [9; 32],
+            };
+            let messages = [Ext3::ONE, Ext3::ZERO];
+            let tails = [Ext3::ZERO; 2];
+            let old = commit_oracle(
+                tree_shape(0),
+                &[OraclePart {
+                    main: Some(RowBatch {
+                        code,
+                        field: RowField::Cubic,
+                        rows: 1,
+                        messages: &[Fp::ONE, Fp::ZERO, Fp::ZERO, Fp::ZERO, Fp::ZERO, Fp::ZERO],
+                        tails: &[Fp::ZERO; 6],
+                    }),
+                    mask: None,
+                }],
+                vec![8; 8 * 40],
+            )
+            .unwrap();
+            let mut coins = NumberedCoins::new(&[1; 32], CoinContext::default());
+            let masking = IndexedBaseMask::commit(&mut coins, code, None, tree_shape(1)).unwrap();
+            let mut c = flashprove_iop::tensor::Form::default();
+            c.add_entry(0, Ext3::ONE);
+            let rows = SingleRows {
+                code: 0,
+                mask_code: 0,
+                layout: GroupLayout {
+                    k: 0,
+                    h: 0,
+                    log_ell: 1,
+                    log_ell_zk: 0,
+                    members: vec![0],
+                    kept: vec![false],
+                    main_first: vec![0],
+                    mask_first: vec![GroupLayout::NONE],
+                },
+                gamma: vec![],
+                masks: 0,
+                fresh: u32::MAX,
+                c,
+                kept: vec![],
+                d: vec![],
+                target: Ext3::ONE,
+                kept_rows: 0,
+            };
+            let mut session = PscSession::new(statement);
+            let mut ledger = OpeningLedger::default();
+            let mut chain = Chain::new(9, [7; 32]).unwrap();
+            let mut verifier = chain.clone();
+            let mut proof = vec![0x34];
+            let work = PositionWork {
+                bits: 1,
+                nonce_bytes: 1,
+                max_nonce: 255,
+            };
+            let mut write = |enable_old| {
+                write_registered_base(
+                    &rows,
+                    BaseRows {
+                        messages: &[&messages],
+                        tails: &[&tails],
+                    },
+                    &masking,
+                    &coins,
+                    BaseTransaction {
+                        session: &mut session,
+                        book: &mut book,
+                        ledger: &mut ledger,
+                        chain: &mut chain,
+                        proof: &mut proof,
+                        source: if already_sent {
+                            BaseMaskSource::Sent(1)
+                        } else {
+                            BaseMaskSource::Standalone { leaf_class: 0 }
+                        },
+                        position_count: 2,
+                        work,
+                    },
+                    |number| match number {
+                        0 if enable_old => Some(&old),
+                        1 if already_sent => Some(masking.commitment()),
+                        _ => None,
+                    },
+                )
+            };
+            assert!(matches!(
+                write(false),
+                Err(BaseWriteError::Opening(
+                    OpeningWriteError::MissingCommitment(0)
+                ))
+            ));
+            let output = write(true).unwrap();
+            assert_eq!(output.mask_oracle, 1);
+            assert_eq!(book.trees(), 2);
+            assert!(session.statement().oracle(1).spent_as_mask);
+            let lambda_end = 1 + 24 + if already_sent { 0 } else { 32 };
+            if !already_sent {
+                assert_eq!(&proof[1..33], &masking.commitment().root());
+            }
+            verifier
+                .close_round(&proof[1..lambda_end], RoundKind::Algebraic, 0, 0)
+                .unwrap();
+            let nonce_at = lambda_end + 4 * 24;
+            let mut draw = verifier
+                .close_round(
+                    &proof[lambda_end..nonce_at],
+                    RoundKind::Positions,
+                    1,
+                    u64::from(proof[nonce_at]),
+                )
+                .unwrap();
+            assert_eq!(
+                output.positions.draws(),
+                [draw.position(3).unwrap(), draw.position(3).unwrap()]
+            );
+            assert_eq!(chain.value(), verifier.value());
+            let mut suffix = &proof[nonce_at + 1..];
+            for tree in [&old, masking.commitment()] {
+                let (opening, used) =
+                    read_opening(suffix, tree.shape(), &output.positions).unwrap();
+                check_opening(
+                    &tree.root(),
+                    tree.shape(),
+                    &output.positions,
+                    &opening,
+                    None,
+                )
+                .unwrap();
+                suffix = &suffix[used..];
+            }
+            assert!(suffix.is_empty());
+
+            let before = proof.len();
+            let error = write_registered_base(
+                &rows,
+                BaseRows {
+                    messages: &[&messages],
+                    tails: &[&tails],
+                },
+                &masking,
+                &coins,
+                BaseTransaction {
+                    session: &mut session,
+                    book: &mut book,
+                    ledger: &mut ledger,
+                    chain: &mut chain,
+                    proof: &mut proof,
+                    source: BaseMaskSource::Sent(1),
+                    position_count: 2,
+                    work,
+                },
+                |number| match number {
+                    0 => Some(&old),
+                    1 => Some(masking.commitment()),
+                    _ => None,
+                },
+            );
+            assert!(matches!(error, Err(BaseWriteError::State(_))));
+            assert_eq!(proof.len(), before);
+            assert_eq!(chain.rounds(), 2);
+        }
     }
 }

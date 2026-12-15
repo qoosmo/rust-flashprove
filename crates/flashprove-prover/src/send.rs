@@ -590,6 +590,49 @@ pub struct PositionWork {
     pub max_nonce: u64,
 }
 
+impl PositionWork {
+    fn validate(self) -> Result<(), SendWriteError> {
+        if self.bits > 64
+            || !(1..=8).contains(&self.nonce_bytes)
+            || (self.nonce_bytes < 8 && self.max_nonce >= (1_u64 << (8 * self.nonce_bytes)))
+        {
+            return Err(SendWriteError::InvalidPositionWork);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn close(
+        self,
+        chain: &mut Chain,
+        payload: &mut Vec<u8>,
+        start: usize,
+    ) -> Result<Draw, SendWriteError> {
+        use SendWriteError::{OutputSize, Transcript, WorkExhausted};
+        self.validate()?;
+        if start > payload.len() {
+            return Err(SendWriteError::InvalidPositionWork);
+        }
+        if self.bits == 0 {
+            return chain
+                .close_round(&payload[start..], RoundKind::Positions, 0, 0)
+                .map_err(Transcript);
+        }
+        let width = usize::from(self.nonce_bytes);
+        payload.try_reserve(width).map_err(|_| OutputSize)?;
+        for nonce in 0..=self.max_nonce {
+            match chain.close_round(&payload[start..], RoundKind::Positions, self.bits, nonce) {
+                Ok(draw) => {
+                    payload.extend_from_slice(&nonce.to_le_bytes()[..width]);
+                    return Ok(draw);
+                }
+                Err(TranscriptError::WorkNotSatisfied) => {}
+                Err(error) => return Err(Transcript(error)),
+            }
+        }
+        Err(WorkExhausted)
+    }
+}
+
 impl CommittedSend<'_> {
     /// Write a standalone SEND with its own answer round. The chain and
     /// session must belong to the commitment context used by `commit_send`.
@@ -617,32 +660,9 @@ impl CommittedSend<'_> {
         proof: &mut Vec<u8>,
         work: PositionWork,
     ) -> Result<(Vec<Ext3>, Draw), SendWriteError> {
-        use SendWriteError::{InvalidPositionWork, Transcript, WorkExhausted};
-        if work.bits > 64
-            || !(1..=8).contains(&work.nonce_bytes)
-            || (work.nonce_bytes < 8 && work.max_nonce >= (1_u64 << (8 * work.nonce_bytes)))
-        {
-            return Err(InvalidPositionWork);
-        }
+        work.validate()?;
         self.write_rounds(chain, session, proof, |next, payload| {
-            if work.bits == 0 {
-                return next
-                    .close_round(payload, RoundKind::Positions, 0, 0)
-                    .map_err(Transcript);
-            }
-            for nonce in 0..=work.max_nonce {
-                match next.close_round(payload, RoundKind::Positions, work.bits, nonce) {
-                    Ok(draw) => {
-                        payload.extend_from_slice(
-                            &nonce.to_le_bytes()[..usize::from(work.nonce_bytes)],
-                        );
-                        return Ok(draw);
-                    }
-                    Err(TranscriptError::WorkNotSatisfied) => {}
-                    Err(error) => return Err(Transcript(error)),
-                }
-            }
-            Err(WorkExhausted)
+            work.close(next, payload, 0)
         })
     }
 
@@ -1702,6 +1722,29 @@ mod tests {
     #[test]
     fn writes_standalone_send_rounds() {
         check_written_send_rounds(false);
+    }
+
+    #[test]
+    fn positions_work_hashes_only_the_current_message() {
+        let mut chain = Chain::new(9, [7; 32]).unwrap();
+        let mut replay = chain.clone();
+        let mut proof = b"earlier".to_vec();
+        let message = Ext3::ONE.to_le_bytes();
+        proof.extend_from_slice(&message);
+        let start = b"earlier".len();
+        let work = PositionWork {
+            bits: 8,
+            nonce_bytes: 2,
+            max_nonce: u64::from(u16::MAX),
+        };
+        let mut draw = work.close(&mut chain, &mut proof, start).unwrap();
+        let nonce = u16::from_le_bytes(proof[proof.len() - 2..].try_into().unwrap());
+        let mut expected = replay
+            .close_round(&message, RoundKind::Positions, 8, nonce.into())
+            .unwrap();
+        assert_eq!(draw.position(4).unwrap(), expected.position(4).unwrap());
+        assert_eq!(chain.value(), replay.value());
+        assert_eq!(&proof[..start], b"earlier");
     }
 
     #[test]

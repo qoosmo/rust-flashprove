@@ -12,7 +12,7 @@ static void emit(E value) {
   for (u8 byte : bytes) std::printf("%02x", unsigned(byte));
 }
 
-int main() {
+int main(int argc, char **) {
   FirstQuery query;
   query.label = 9;
   u8 bytes[32];
@@ -27,6 +27,12 @@ int main() {
   u8 target_bytes[24];
   E_to_bytes(target, target_bytes);
   auto message = chain.message();
+  if (argc == 2) {
+    u8 root[32];
+    std::fill(root, root + 32, 6);
+    message.push(root, sizeof(root));
+    for (u8 byte : root) std::printf("%02x", unsigned(byte));
+  }
   message.push(target_bytes, sizeof(target_bytes));
   chain.close(message, ChainKind::ALGEBRAIC);
   const E lambda = chain.draw_E();
