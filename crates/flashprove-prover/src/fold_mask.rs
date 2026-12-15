@@ -4,14 +4,17 @@ use crate::coins::{
     generate_field_coins, generate_leaf_salts, FieldCoinError, LeafSaltError, NumberedCoinError,
     NumberedCoins,
 };
-use crate::fold_witness::FoldWitnessError;
+use crate::fold_witness::{
+    gather_fold_members, FoldWitness, FoldWitnessError, FoldWitnessMember, FoldWitnessWidths,
+};
 use crate::oracle::{commit_oracle, AssemblyError, OraclePart, RowBatch, RowField};
 use crate::sumcheck::{
     FoldHidingPolynomial, MaskedProductSumcheck, ProductSumcheck, ProductSumcheckError,
 };
 use flashprove_field::{Ext3, Fp};
 use flashprove_iop::code::Code;
-use flashprove_iop::fold::fold_mask_columns;
+use flashprove_iop::fold::{fold_low, fold_mask_columns, fold_mask_weights, FoldVerifierRounds};
+use flashprove_iop::relation::{GroupLayout, GroupRow};
 use flashprove_merkle::{prover::OracleCommitment, OracleTreeShape};
 use flashprove_transcript::Chain;
 
@@ -26,6 +29,7 @@ pub enum FreshFoldMaskError {
     NumberedCoins(NumberedCoinError),
     CoefficientsChanged,
     TailChanged,
+    TargetMismatch,
 }
 
 impl std::fmt::Display for FreshFoldMaskError {
@@ -38,6 +42,8 @@ impl std::error::Error for FreshFoldMaskError {}
 
 /// A committed mask and its private inputs for the epsilon round and witness.
 pub struct FreshFoldMask {
+    code: Code,
+    mask_bits: u32,
     commitment: OracleCommitment,
     hiding: FoldHidingPolynomial,
     tails: Vec<Ext3>,
@@ -95,6 +101,8 @@ impl FreshFoldMask {
         let commitment =
             commit_oracle(shape, &[part], salts).map_err(FreshFoldMaskError::Assembly)?;
         Ok(Self {
+            code,
+            mask_bits,
             commitment,
             hiding,
             tails,
@@ -168,11 +176,231 @@ impl<'a> IndexedFoldRun<'a> {
     pub fn into_finished(
         self,
     ) -> Result<(MaskedProductSumcheck, OracleCommitment, Vec<Ext3>), FreshFoldMaskError> {
-        if self.prover.end_values().is_none() {
+        if self.prover.end_main_rows().is_none() {
             return Err(FreshFoldMaskError::Shape);
         }
         Ok((self.prover, self.fresh, self.tails))
     }
+}
+
+/// Dense group coefficients in the admitted layout's row-bit order.
+pub struct GroupFoldInput<'a> {
+    pub layout: &'a GroupLayout,
+    pub members: &'a [FoldWitnessMember<'a>],
+    pub widths: FoldWitnessWidths,
+    pub main_coefficients: Vec<Ext3>,
+    pub mask_coefficients: Vec<Ext3>,
+    pub kept_value: Ext3,
+    pub target: Ext3,
+}
+
+impl<'a> GroupFoldInput<'a> {
+    /// Lower an admitted group claim against its matching layout and witness members.
+    /// Coefficients outside actual columns and kept rows are paired with zero.
+    pub fn from_group_row(
+        layout: &'a GroupLayout,
+        members: &'a [FoldWitnessMember<'a>],
+        widths: FoldWitnessWidths,
+        row: &GroupRow,
+    ) -> Result<Self, FreshFoldMaskError> {
+        use flashprove_iop::code::ceil_log2;
+
+        let main_rows = 1_usize
+            .checked_shl(layout.k)
+            .ok_or(FreshFoldMaskError::Shape)?;
+        let mask_rows = 1_usize
+            .checked_shl(layout.h)
+            .ok_or(FreshFoldMaskError::Shape)?;
+        let main_len = main_rows
+            .checked_mul(widths.main)
+            .ok_or(FreshFoldMaskError::Shape)?;
+        let vars = layout
+            .k
+            .checked_add(layout.log_ell)
+            .ok_or(FreshFoldMaskError::Shape)?;
+        if layout.k == 0
+            || layout.h > layout.k
+            || vars >= u64::BITS
+            || members.len() != layout.members.len()
+            || layout.kept.len() != members.len()
+            || layout.main_first.len() != members.len()
+            || layout.mask_first.len() != members.len()
+            || widths.main == 0
+            || widths.mask == 0
+            || layout.log_ell != ceil_log2(widths.main as u64)
+            || layout.log_ell_zk != ceil_log2(widths.mask as u64)
+            || mask_rows.checked_mul(widths.mask) != Some(row.d.len())
+            || !row.c.fits(vars)
+        {
+            return Err(FreshFoldMaskError::Shape);
+        }
+
+        let mut kept_value = Ext3::ZERO;
+        for kept in &row.kept {
+            let index = layout
+                .members
+                .iter()
+                .position(|&id| id == kept.oracle)
+                .ok_or(FreshFoldMaskError::Shape)?;
+            let part = members[index].main;
+            if !layout.kept[index]
+                || layout.main_first[index] != GroupLayout::NONE
+                || part.rows == 0
+                || part.rows.checked_mul(widths.main) != Some(part.messages.len())
+                || part.rows.checked_mul(widths.main_tail) != Some(part.tails.len())
+            {
+                return Err(FreshFoldMaskError::Shape);
+            }
+            let row_bits = ceil_log2(part.rows as u64);
+            let kept_vars = row_bits + layout.log_ell;
+            if kept_vars >= u64::BITS || !kept.c.fits(kept_vars) {
+                return Err(FreshFoldMaskError::Shape);
+            }
+            for (column, values) in part.messages.chunks_exact(part.rows).enumerate() {
+                let offset = (column as u64) << row_bits;
+                for (index, &value) in values.iter().enumerate() {
+                    kept_value += kept.c.at(offset | index as u64) * value;
+                }
+            }
+        }
+
+        let mut main_coefficients = zero_buffer(main_len, Ext3::ZERO)?;
+        for (index, value) in main_coefficients.iter_mut().enumerate() {
+            *value = row.c.at(index as u64);
+        }
+        let mut mask_coefficients = zero_buffer(row.d.len(), Ext3::ZERO)?;
+        mask_coefficients.copy_from_slice(&row.d);
+        Ok(Self {
+            layout,
+            members,
+            widths,
+            main_coefficients,
+            mask_coefficients,
+            kept_value,
+            target: row.target,
+        })
+    }
+}
+
+/// Public carry and private witnesses of the standalone group FOLD.
+pub struct GroupFoldOutput {
+    pub gamma: Vec<Ext3>,
+    pub target: Ext3,
+    pub main_coefficients: Vec<Ext3>,
+    /// Ordered coefficients for the old and fresh masks.
+    pub mask_coefficients: [Vec<Ext3>; 2],
+    pub kept_factor: Ext3,
+    pub witness: FoldWitness,
+    pub fresh_tree: OracleCommitment,
+}
+
+/// Write a complete standalone FOLD with pre-sum and pre-round indexed
+/// readback. Install the resulting proof and transcript only on success.
+pub fn write_indexed_group_fold(
+    input: GroupFoldInput<'_>,
+    mask: FreshFoldMask,
+    provenance: &FoldMaskProvenance,
+    coins: &NumberedCoins,
+    chain: &mut Chain,
+    proof: &mut Vec<u8>,
+) -> Result<GroupFoldOutput, FreshFoldMaskError> {
+    let GroupFoldInput {
+        layout,
+        members,
+        widths,
+        main_coefficients,
+        mask_coefficients,
+        kept_value,
+        target,
+    } = input;
+    if mask.mask_bits != layout.h
+        || mask.code.ell != widths.mask as u64
+        || mask.code.r != widths.mask_tail as u64
+        || mask.hiding.variables() != layout.k as usize
+        || mask.code.log_ell() != layout.log_ell_zk
+        || flashprove_iop::code::ceil_log2(widths.main as u64) != layout.log_ell
+    {
+        return Err(FreshFoldMaskError::Shape);
+    }
+    let (main, old_mask) =
+        gather_fold_members(layout, members, widths).map_err(FreshFoldMaskError::Table)?;
+    if old_mask.messages.len() != mask_coefficients.len() {
+        return Err(FreshFoldMaskError::Shape);
+    }
+    let product = ProductSumcheck::from_rows(main_coefficients, main.messages, layout.k)
+        .map_err(FreshFoldMaskError::Hiding)?;
+    if product.claim() + dot(&mask_coefficients, &old_mask.messages) + kept_value != target {
+        return Err(FreshFoldMaskError::TargetMismatch);
+    }
+    let hiding_sum = mask.hiding.sum();
+    let mut staged_chain = chain.clone();
+    let mut staged_proof = Vec::new();
+    let mut run = IndexedFoldRun::write_start(
+        product,
+        mask,
+        provenance,
+        coins,
+        &mut staged_chain,
+        &mut staged_proof,
+    )?;
+    run.prover = run
+        .prover
+        .with_existing_rows(layout.h, mask_coefficients, old_mask.messages, kept_value)
+        .map_err(FreshFoldMaskError::Hiding)?;
+    let epsilon = run.prover.epsilon();
+    let mut verifier = FoldVerifierRounds::new(hiding_sum, epsilon, target);
+    let mut gamma = Vec::with_capacity(layout.k as usize);
+    for _ in 0..layout.k {
+        let round = run.prover.round().ok_or(FreshFoldMaskError::Shape)?;
+        let challenge = run.write_round(&mut staged_chain, &mut staged_proof)?;
+        verifier.round(round.constant, round.quadratic, challenge);
+        gamma.push(challenge);
+    }
+    let (prover, fresh_tree, fresh_tail) = run.into_finished()?;
+    let (coefficients, main_messages) = prover.end_main_rows().ok_or(FreshFoldMaskError::Shape)?;
+    let existing = prover
+        .end_existing_rows()
+        .ok_or(FreshFoldMaskError::Shape)?;
+    let fresh_messages = prover
+        .hiding()
+        .witness_table(layout.h, widths.mask)
+        .map_err(FreshFoldMaskError::Table)?;
+    let witness = FoldWitness {
+        main: main_messages.to_vec(),
+        main_tail: fold_low(main.tails, &gamma, layout.k),
+        mask: [
+            existing.mask_messages.to_vec(),
+            fold_low(fresh_messages, &gamma, layout.h),
+        ],
+        mask_tail: [
+            fold_low(old_mask.tails, &gamma, layout.h),
+            fold_low(fresh_tail, &gamma, layout.h),
+        ],
+    };
+    let output = GroupFoldOutput {
+        target: verifier.claim(),
+        main_coefficients: coefficients.iter().map(|&x| x * epsilon).collect(),
+        mask_coefficients: [
+            existing.mask_coefficients,
+            fold_mask_weights(layout.k, layout.h, widths.mask as u64, &gamma),
+        ],
+        kept_factor: existing.kept_factor,
+        witness,
+        fresh_tree,
+        gamma,
+    };
+    proof
+        .try_reserve(staged_proof.len())
+        .map_err(|_| FreshFoldMaskError::Hiding(ProductSumcheckError::OutputSize))?;
+    proof.extend_from_slice(&staged_proof);
+    *chain = staged_chain;
+    Ok(output)
+}
+
+fn dot(left: &[Ext3], right: &[Ext3]) -> Ext3 {
+    left.iter()
+        .zip(right)
+        .fold(Ext3::ZERO, |sum, (&l, &r)| sum + l * r)
 }
 
 /// The draws that produced one FOLD mask's coefficients and encoding tail.

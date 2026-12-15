@@ -1,4 +1,4 @@
-//! CPU carry tables and claim admission for code switches without kept oracles.
+//! CPU carry tables and claim admission for code switches.
 
 use crate::coins::{generate_field_coins, FieldCoinError};
 use crate::fold_witness::FoldWitness;
@@ -12,7 +12,10 @@ use flashprove_field::Ext3;
 use flashprove_iop::bat;
 use flashprove_iop::book::{OracleNotice, TreeBook};
 use flashprove_iop::code::{ceil_log2, Code};
-use flashprove_iop::cs::{cut_index, switch_parts_kept, switch_rows, SwitchPlaces, SwitchTarget};
+use flashprove_iop::cs::{
+    cut_index, switch_kept, switch_parts_kept, switch_rows_kept, KeptTransfer, SwitchPlaces,
+    SwitchTarget,
+};
 use flashprove_iop::fold::SingleRows;
 use flashprove_iop::psc_session::PscSession;
 use flashprove_iop::relation::{GroupId, GroupLayout, GroupRow, OracleId, Part, Statement};
@@ -64,6 +67,7 @@ struct Geometry {
     mask_width: usize,
     main_room: u64,
     rest: SwitchPlaces,
+    rest_len: u64,
 }
 
 fn geometry(
@@ -72,10 +76,6 @@ fn geometry(
     target: &SwitchTarget,
 ) -> Result<Geometry, CsError> {
     let invalid = || CsError::Shape("invalid carry shape");
-    if input.kept_rows != 0 || !input.kept.is_empty() || input.layout.kept.iter().any(|&kept| kept)
-    {
-        return Err(CsError::Shape("kept oracle transfers are unsupported"));
-    }
     let codes = st.codes();
     let old_main = *codes.base.get(input.code as usize).ok_or_else(invalid)?;
     let old_mask = *codes
@@ -147,6 +147,7 @@ fn geometry(
         mask_width,
         main_room,
         rest,
+        rest_len: parts.length,
     })
 }
 
@@ -159,7 +160,47 @@ pub fn carry_draft(
     target: &SwitchTarget,
     uniform_room: bool,
 ) -> Result<CarryDraft, CsError> {
+    prepare_carry(st, input, witness, target, &[], uniform_room).map(|tables| tables.carrying)
+}
+
+/// The old kept main table and its encoded random tail, both row-major.
+/// Base-field tables use the first limb of each extension-field value.
+pub struct KeptWitness<'a> {
+    pub old: OracleId,
+    pub main: &'a [Ext3],
+    pub tail: &'a [Ext3],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct KeptDraft {
+    pub old: OracleId,
+    pub shape: flashprove_iop::shapes::OracleShape,
+    pub main: Vec<Ext3>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct SwitchDrafts {
+    pub carrying: CarryDraft,
+    pub kept: Vec<KeptDraft>,
+}
+
+/// Prepare the carrying table and re-send the kept main tables in old
+/// member order. Old pads and tails migrate to the rest cut. Kept drafts
+/// have zero pads ready for fresh SEND randomness.
+pub fn prepare_carry(
+    st: &Statement,
+    input: &SingleRows,
+    witness: &FoldWitness,
+    target: &SwitchTarget,
+    kept: &[KeptWitness<'_>],
+    uniform_room: bool,
+) -> Result<SwitchDrafts, CsError> {
     let g = geometry(st, input, target)?;
+    if kept.iter().map(|entry| entry.old).ne(switch_kept(input)) {
+        return Err(CsError::Shape(
+            "kept witness order differs from the old group",
+        ));
+    }
     if witness.main.len() as u64 != g.old_main.ell
         || witness.main_tail.len() as u64 != g.old_main.r
         || witness
@@ -175,15 +216,55 @@ pub fn carry_draft(
             "FOLD witness width differs from the old codes",
         ));
     }
+    let mut drafts = Vec::with_capacity(kept.len());
+    let mut old_pads = Vec::new();
+    let main_width = g.old_main.ell as usize;
+    for entry in kept {
+        let old = st.checked_oracle(entry.old).map_err(CsError::Shape)?.shape;
+        let rows = usize::try_from(old.main_rows)
+            .map_err(|_| CsError::Shape("kept row count overflows"))?;
+        let target_code = target.shape.code.expect("validated target code");
+        let target_width = st.codes().base[target_code as usize].ell;
+        if target_width != g.old_main.ell
+            || !matches!(old.main_deg, 1 | 3)
+            || rows.checked_mul(main_width) != Some(entry.main.len())
+            || rows.checked_mul(g.old_main.r as usize) != Some(entry.tail.len())
+            || (old.main_deg == 1
+                && entry.main.iter().chain(entry.tail).any(|value| {
+                    value.0[1] != flashprove_field::Fp::ZERO
+                        || value.0[2] != flashprove_field::Fp::ZERO
+                }))
+        {
+            return Err(CsError::Shape("invalid kept witness table"));
+        }
+        let pads = flashprove_iop::send::pad(st.codes(), &old).map_err(CsError::Shape)?;
+        let bits = ceil_log2(old.main_rows);
+        let mut main = entry.main.to_vec();
+        for pad in pads {
+            let row = pad.index & ((1_u64 << bits) - 1);
+            let column = pad.index >> bits;
+            let at = row as usize * main_width + column as usize;
+            old_pads.push(std::mem::replace(&mut main[at], Ext3::ZERO));
+        }
+        drafts.push(KeptDraft {
+            old: entry.old,
+            shape: flashprove_iop::shapes::OracleShape {
+                code: Some(target_code),
+                ..old
+            },
+            main,
+        });
+    }
     let rest = witness
         .mask
         .iter()
         .flatten()
         .chain(&witness.main_tail)
-        .chain(witness.mask_tail.iter().flatten());
-    let rest_count = witness.mask.iter().map(Vec::len).sum::<usize>()
-        + witness.main_tail.len()
-        + witness.mask_tail.iter().map(Vec::len).sum::<usize>();
+        .chain(kept.iter().flat_map(|entry| entry.tail))
+        .chain(witness.mask_tail.iter().flatten())
+        .chain(&old_pads);
+    let rest_count =
+        usize::try_from(g.rest_len).map_err(|_| CsError::Shape("rest length overflows"))?;
     let rest_room =
         usize::try_from(g.rest.len()).map_err(|_| CsError::Shape("rest room overflows"))?;
     let main_room =
@@ -224,7 +305,10 @@ pub fn carry_draft(
             value,
         );
     }
-    Ok(CarryDraft { main, mask })
+    Ok(SwitchDrafts {
+        carrying: CarryDraft { main, mask },
+        kept: drafts,
+    })
 }
 
 fn zeroed(rows: u64, width: usize) -> Result<Vec<Ext3>, CsError> {
@@ -258,6 +342,22 @@ pub fn admit_carry(
     positions: &PositionList,
     opened: &OpenedRows,
 ) -> Result<(), CsError> {
+    admit_carry_kept(st, input, target, to, carrying, &[], positions, opened)
+}
+
+/// Admit the carrying oracle and its kept replacements, transferring the
+/// old sample claims before the position-generator claims.
+#[allow(clippy::too_many_arguments)]
+pub fn admit_carry_kept(
+    st: &mut Statement,
+    input: &SingleRows,
+    target: &SwitchTarget,
+    to: GroupId,
+    carrying: OracleId,
+    transfers: &[KeptTransfer],
+    positions: &PositionList,
+    opened: &OpenedRows,
+) -> Result<(), CsError> {
     let g = geometry(st, input, target)?;
     if positions.log_n() != g.old_main.log_n
         || positions.all() != opened.positions()
@@ -269,7 +369,7 @@ pub fn admit_carry(
         ));
     }
     let y = single_rows_symbols(input, opened).map_err(CsError::Opening)?;
-    let per_position = 1 + input.masks as usize;
+    let per_position = 1 + input.kept_rows as usize + input.masks as usize;
     let values: Vec<_> = positions
         .draws()
         .iter()
@@ -285,11 +385,17 @@ pub fn admit_carry(
     candidate
         .join(to, carrying, false)
         .map_err(CsError::Shape)?;
-    for row in switch_rows(
+    for transfer in transfers {
+        candidate
+            .join(to, transfer.new, transfer.kept_again)
+            .map_err(CsError::Shape)?;
+    }
+    for row in switch_rows_kept(
         &candidate,
         input,
         target,
         carrying,
+        transfers,
         positions.draws(),
         &values,
     )

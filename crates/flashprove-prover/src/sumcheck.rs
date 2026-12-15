@@ -52,6 +52,7 @@ pub struct QuadraticRound {
 pub struct ProductSumcheck {
     left: Vec<Ext3>,
     right: Vec<Ext3>,
+    variables: u32,
 }
 
 impl ProductSumcheck {
@@ -59,7 +60,30 @@ impl ProductSumcheck {
         if left.len() != right.len() || !left.len().is_power_of_two() {
             return Err(ProductSumcheckError::TableLength);
         }
-        Ok(Self { left, right })
+        let variables = left.len().trailing_zeros();
+        Ok(Self {
+            left,
+            right,
+            variables,
+        })
+    }
+
+    pub(crate) fn from_rows(
+        left: Vec<Ext3>,
+        right: Vec<Ext3>,
+        variables: u32,
+    ) -> Result<Self, ProductSumcheckError> {
+        let rows = 1_usize
+            .checked_shl(variables)
+            .ok_or(ProductSumcheckError::TableLength)?;
+        if left.is_empty() || left.len() != right.len() || left.len() % rows != 0 {
+            return Err(ProductSumcheckError::TableLength);
+        }
+        Ok(Self {
+            left,
+            right,
+            variables,
+        })
     }
 
     /// Evaluate the current sum over the remaining Boolean variables.
@@ -72,7 +96,7 @@ impl ProductSumcheck {
 
     /// Compute the next polynomial without binding the variable.
     pub fn round(&self) -> Option<QuadraticRound> {
-        if self.left.len() == 1 {
+        if self.variables == 0 {
             return None;
         }
         Some(product_coefficients(&self.left, &self.right))
@@ -80,11 +104,12 @@ impl ProductSumcheck {
 
     /// Bind the current variable to the verifier's challenge.
     pub fn bind(&mut self, challenge: Ext3) -> Result<(), ProductSumcheckError> {
-        if self.left.len() == 1 {
+        if self.variables == 0 {
             return Err(ProductSumcheckError::Finished);
         }
         self.left = fold_low(std::mem::take(&mut self.left), &[challenge], 1);
         self.right = fold_low(std::mem::take(&mut self.right), &[challenge], 1);
+        self.variables -= 1;
         Ok(())
     }
 
@@ -103,7 +128,7 @@ impl ProductSumcheck {
 
     /// The two multilinear evaluations once all variables have been bound.
     pub fn end_values(&self) -> Option<[Ext3; 2]> {
-        (self.left.len() == 1).then(|| [self.left[0], self.right[0]])
+        (self.variables == 0 && self.left.len() == 1).then(|| [self.left[0], self.right[0]])
     }
 }
 
@@ -277,7 +302,7 @@ impl MaskedProductSumcheck {
         hiding: FoldHidingPolynomial,
         epsilon: Ext3,
     ) -> Result<Self, ProductSumcheckError> {
-        if product.left.len().trailing_zeros() as usize != hiding.coefficients.len() {
+        if product.variables as usize != hiding.coefficients.len() {
             return Err(ProductSumcheckError::HidingShape);
         }
         Ok(Self {
@@ -340,7 +365,7 @@ impl MaskedProductSumcheck {
         if self.bound != 0 {
             return Err(ProductSumcheckError::AlreadyBound);
         }
-        let k = self.product.left.len().trailing_zeros();
+        let k = self.product.variables;
         if mask_bits > k
             || coefficients.len() != messages.len()
             || coefficients.len() % (1 << mask_bits) != 0
@@ -417,9 +442,19 @@ impl MaskedProductSumcheck {
             .map(|product| (product, self.prefix))
     }
 
+    pub(crate) fn end_main_rows(&self) -> Option<(&[Ext3], &[Ext3])> {
+        (self.product.variables == 0).then_some((&self.product.left, &self.product.right))
+    }
+
+    pub(crate) fn epsilon(&self) -> Ext3 {
+        self.epsilon
+    }
+
     /// Returns the existing rows' endpoint once all challenges are bound.
     pub fn end_existing_rows(&self) -> Option<FoldExistingRowsEnd<'_>> {
-        self.product.end_values()?;
+        if self.product.variables != 0 {
+            return None;
+        }
         let existing = self.existing.as_ref()?;
         let mask_scale = self.epsilon * existing.later;
         Some(FoldExistingRowsEnd {

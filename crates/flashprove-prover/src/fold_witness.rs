@@ -65,10 +65,30 @@ pub fn assemble_fold_witness(
     fresh_tail: Vec<Ext3>,
     gamma: &[Ext3],
 ) -> Result<FoldWitness, FoldWitnessError> {
+    if gamma.len() != layout.k as usize || hiding.variables() != layout.k as usize {
+        return Err(FoldWitnessError::Shape);
+    }
+    let (main, mask) = gather_fold_members(layout, members, widths)?;
+    if mask.used.len().checked_mul(widths.mask_tail) != Some(fresh_tail.len()) {
+        return Err(FoldWitnessError::Shape);
+    }
+    let fresh_mask = hiding.witness_table(layout.h, widths.mask)?;
+    let (main, main_tail) = main.fold(gamma, layout.k);
+    let (old_mask, old_tail) = mask.fold(gamma, layout.h);
+    Ok(FoldWitness {
+        main,
+        main_tail,
+        mask: [old_mask, fold_low(fresh_mask, gamma, layout.h)],
+        mask_tail: [old_tail, fold_low(fresh_tail, gamma, layout.h)],
+    })
+}
+pub(crate) fn gather_fold_members(
+    layout: &GroupLayout,
+    members: &[FoldWitnessMember<'_>],
+    widths: FoldWitnessWidths,
+) -> Result<(GatheredPart, GatheredPart), FoldWitnessError> {
     if layout.k == 0
         || layout.h > layout.k
-        || gamma.len() != layout.k as usize
-        || hiding.variables() != layout.k as usize
         || members.len() != layout.members.len()
         || layout.main_first.len() != members.len()
         || layout.mask_first.len() != members.len()
@@ -84,9 +104,6 @@ pub fn assemble_fold_witness(
     let mask_rows = 1_usize
         .checked_shl(layout.h)
         .ok_or(FoldWitnessError::Shape)?;
-    if mask_rows.checked_mul(widths.mask_tail) != Some(fresh_tail.len()) {
-        return Err(FoldWitnessError::Shape);
-    }
     let mut main = GatheredPart::new(main_rows, widths.main, widths.main_tail)?;
     let mut mask = GatheredPart::new(mask_rows, widths.mask, widths.mask_tail)?;
     for (i, member) in members.iter().enumerate() {
@@ -104,15 +121,7 @@ pub fn assemble_fold_witness(
     if !main.used.contains(&true) {
         return Err(FoldWitnessError::Shape);
     }
-    let fresh_mask = hiding.witness_table(layout.h, widths.mask)?;
-    let (main, main_tail) = main.fold(gamma, layout.k);
-    let (old_mask, old_tail) = mask.fold(gamma, layout.h);
-    Ok(FoldWitness {
-        main,
-        main_tail,
-        mask: [old_mask, fold_low(fresh_mask, gamma, layout.h)],
-        mask_tail: [old_tail, fold_low(fresh_tail, gamma, layout.h)],
-    })
+    Ok((main, mask))
 }
 
 fn check_part(part: WitnessPart<'_>, len: usize, tail_len: usize) -> Result<(), FoldWitnessError> {
@@ -140,10 +149,10 @@ pub(crate) fn zero_table(rows: usize, cols: usize) -> Result<Vec<Ext3>, FoldWitn
     )
 }
 
-struct GatheredPart {
+pub(crate) struct GatheredPart {
     used: Vec<bool>,
-    messages: Vec<Ext3>,
-    tails: Vec<Ext3>,
+    pub(crate) messages: Vec<Ext3>,
+    pub(crate) tails: Vec<Ext3>,
     len: usize,
     tail_len: usize,
 }

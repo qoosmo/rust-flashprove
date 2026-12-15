@@ -13,12 +13,21 @@ static void emit(const E &x) {
               (unsigned long long)x.c[1].v, (unsigned long long)x.c[2].v);
 }
 
-int main() {
-  Codes codes{{{4, 2, 6}, {6, 32, 4}}, {{3, 2, 4}, {6, 32, 4}}};
+int main(int argc, char **) {
+  Codes codes{{{4, 2, 6}, {6, 32, 4}, {6, 2, 4}}, {{3, 2, 4}, {6, 32, 4}}};
   Setting setting = setting_goldilocks();
   Plan plan(setting);
+  if (argc == 2) {
+    plan.send_root("kept");
+    auto &positions = plan.close("kept positions", RoundKind::POSITIONS, ErrorKind::QUERY,
+                                 Bound((u64)0), Priced::ON_THE_CALLERS_WORD);
+    positions.draw_positions = 2;
+    positions.log_n = 4;
+  }
   Binder binder(9, plan);
-  binder.configuration(Digest{});
+  Digest configuration{};
+  configuration.w[0] = 77;
+  binder.configuration(configuration);
   const Public<Codes> bound = binder.parameter("codes", codes);
   ToyCoins coins(37);
   Writer file;
@@ -40,6 +49,46 @@ int main() {
   for (size_t i = 0; i < 6; ++i) witness.main_tail.set(0, i, word(20 + i));
   witness.mask = {{word(30), word(31)}, {word(40), word(41)}};
   witness.mask_tail = {{word(50), word(51), word(52), word(53)}, {word(60), word(61), word(62), word(63)}};
+  if (argc == 2) {
+    OracleDraft prior;
+    prior.shape.code = 0;
+    prior.shape.main_rows = 2;
+    prior.shape.main_deg = 3;
+    prior.shape.answers = 1;
+    Table table(3, 2, 2);
+    for (size_t i = 0; i < 4; ++i)
+      table.set(i / 2, i % 2, E{{F{100 + i}, F{110 + i}, F{120 + i}}});
+    prior.main = engine.put(table);
+    const auto old = send_oracles(prover, {prior})[0];
+    const auto place = prover.book.place(old);
+    const Table tail = engine.tail(prover.commit[place.tree], place.part);
+    for (size_t row = 0; row < tail.rows; ++row)
+      for (size_t j = 0; j < tail.len; ++j) emit(tail.at(row, j));
+    input.layout.members = {old};
+    input.layout.kept = {true};
+    input.kept_rows = 2;
+    SwitchTarget target;
+    target.shape.code = 2;
+    target.shape.main_rows = 1;
+    target.shape.main_deg = 3;
+    target.shape.mask_rows = 1;
+    target.shape.mask_code = 1;
+    target.shape.answers = 1;
+    target.main = Cut{Part::MAIN, 0, 0};
+    target.rest = Cut{Part::MASK, 0, 0};
+    OracleShape replacement = prior.shape;
+    replacement.code = 2;
+    target.kept.push_back({replacement, 0, true});
+    switch_target_check(prover.st, input, target);
+    const auto drafts = switch_drafts(prover, input, witness, target, false);
+    const Table main = engine.get(drafts[0].main);
+    const Table &mask = drafts[0].mask;
+    const Table kept = engine.get(drafts[1].main);
+    for (const Table *t : {&main, &mask, &kept})
+      for (size_t row = 0; row < t->rows; ++row)
+        for (size_t j = 0; j < t->len; ++j) emit(t->at(row, j));
+    return 0;
+  }
   const PositionList at = PositionList::from_draws({15, 8, 0, 8}, 4);
   std::vector<E> symbols;
   for (u64 x : at.all()) {

@@ -131,45 +131,81 @@ pub struct IndexedSendMask {
 }
 
 impl IndexedSendMask {
-    /// Draw the full mask, fresh sample pads, and the mask encoding tail.
-    /// This method covers a single oracle. Compound SEND draw ordering
-    /// requires separate mask, pad, and tail phases across the whole batch.
+    /// Draw the full mask, fresh sample pads, and mask encoding tail.
     pub fn draw_single(
         coins: &mut crate::coins::NumberedCoins,
         codes: &flashprove_iop::code::Codes,
         shape: OracleShape,
     ) -> Result<Self, IndexedSendMaskError> {
+        let mut masks = Self::draw_masks(coins, codes, &[shape])?;
+        Ok(masks.pop().expect("one requested mask"))
+    }
+
+    /// Prepare the private storage of a mask-only SEND batch in draft order.
+    ///
+    /// Draw every full mask first, then each oracle's sample pads, then every
+    /// mask tail. Leaf salts and commitment registration are separate.
+    pub fn draw_batch(
+        coins: &mut crate::coins::NumberedCoins,
+        codes: &flashprove_iop::code::Codes,
+        shapes: &[OracleShape],
+    ) -> Result<Vec<Self>, IndexedSendMaskError> {
+        if shapes.is_empty() || shapes.iter().any(|shape| shape.main_rows != 0) {
+            return Err(IndexedSendMaskError::Shape);
+        }
+        Self::draw_masks(coins, codes, shapes)
+    }
+
+    fn draw_masks(
+        coins: &mut crate::coins::NumberedCoins,
+        codes: &flashprove_iop::code::Codes,
+        shapes: &[OracleShape],
+    ) -> Result<Vec<Self>, IndexedSendMaskError> {
         use IndexedSendMaskError::{Allocation, Coins};
 
-        let (code, rows, pad_offsets) = indexed_mask_locations(codes, shape)?;
-        let mut messages = indexed_mask_buffer(code, rows, code.ell)?;
-        let mut tails = indexed_mask_buffer(code, rows, code.r)?;
-        let mut pad_draws = Vec::new();
-        pad_draws
-            .try_reserve_exact(pad_offsets.len())
+        let mut masks = Vec::new();
+        let mut pad_locations = Vec::new();
+        masks
+            .try_reserve_exact(shapes.len())
+            .map_err(|_| Allocation)?;
+        pad_locations
+            .try_reserve_exact(shapes.len())
             .map_err(|_| Allocation)?;
 
-        let mask_draw = coins.draw_fields(&mut messages).map_err(Coins)?;
-        for offset in pad_offsets {
-            // The full mask draw reserves these entries for independently drawn pads.
-            pad_draws.push(
-                coins
-                    .draw_fields(&mut messages[offset..offset + RowField::Cubic.degree()])
-                    .map_err(Coins)?,
-            );
+        // Check every shape and reserve table storage before drawing any coins.
+        for &shape in shapes {
+            let (code, rows, pad_offsets) = indexed_mask_locations(codes, shape)?;
+            let mut pad_draws = Vec::new();
+            pad_draws
+                .try_reserve_exact(pad_offsets.len())
+                .map_err(|_| Allocation)?;
+            masks.push(Self {
+                code,
+                rows,
+                answers: shape.answers,
+                messages: indexed_mask_buffer(code, rows, code.ell)?,
+                tails: indexed_mask_buffer(code, rows, code.r)?,
+                mask_draw: u32::MAX,
+                tail_draw: u32::MAX,
+                pad_draws,
+                committed: Cell::new(false),
+            });
+            pad_locations.push(pad_offsets);
         }
-        let tail_draw = coins.draw_fields(&mut tails).map_err(Coins)?;
-        Ok(Self {
-            code,
-            rows,
-            answers: shape.answers,
-            messages,
-            tails,
-            mask_draw,
-            tail_draw,
-            pad_draws,
-            committed: Cell::new(false),
-        })
+        for mask in &mut masks {
+            mask.mask_draw = coins.draw_fields(&mut mask.messages).map_err(Coins)?;
+        }
+        for (mask, offsets) in masks.iter_mut().zip(pad_locations) {
+            for offset in offsets {
+                // Replace the reserved entries with separately drawn pads.
+                let pad = &mut mask.messages[offset..offset + RowField::Cubic.degree()];
+                mask.pad_draws.push(coins.draw_fields(pad).map_err(Coins)?);
+            }
+        }
+        for mask in &mut masks {
+            mask.tail_draw = coins.draw_fields(&mut mask.tails).map_err(Coins)?;
+        }
+        Ok(masks)
     }
 
     pub fn row_batch(&self) -> RowBatch<'_> {
@@ -431,7 +467,7 @@ pub struct IndexedSendDraft<'a> {
 }
 
 struct IndexedSendReadback<'a> {
-    draft: &'a IndexedSendDraft<'a>,
+    drafts: Vec<&'a IndexedSendDraft<'a>>,
     coins: &'a crate::coins::NumberedCoins,
 }
 
@@ -501,16 +537,18 @@ impl CommittedSend<'_> {
 
     fn check_indexed_readback(&self, statement: &Statement) -> Result<(), IndexedSendMaskError> {
         if let Some(indexed) = &self.indexed {
-            let registered = statement
-                .checked_oracle(self.messages[0].oracle)
-                .map_err(|_| IndexedSendMaskError::Shape)?
-                .shape;
-            indexed.draft.receipt.check_readback(
-                indexed.coins,
-                statement.codes(),
-                registered,
-                indexed.draft.table.row_batch(indexed.draft.tails),
-            )?;
+            for (message, draft) in self.messages.iter().zip(&indexed.drafts) {
+                let registered = statement
+                    .checked_oracle(message.oracle)
+                    .map_err(|_| IndexedSendMaskError::Shape)?
+                    .shape;
+                draft.receipt.check_readback(
+                    indexed.coins,
+                    statement.codes(),
+                    registered,
+                    draft.table.row_batch(draft.tails),
+                )?;
+            }
         }
         Ok(())
     }
@@ -681,29 +719,63 @@ pub fn commit_indexed_send_mask<'a>(
     coins: &'a crate::coins::NumberedCoins,
     context: &SendCommitmentContext,
 ) -> Result<CommittedSend<'a>, SendCommitmentError> {
-    if notice.shape.main_rows != 0 || notice.shape.mask_rows == 0 {
-        return Err(SendCommitmentError::Geometry(
-            "CPU SEND: expected one indexed mask-only oracle",
-        ));
+    commit_indexed_send_masks(session, book, &[(notice, draft)], coins, context)
+}
+
+/// Commit a mask-only indexed batch in the order given to `IndexedSendMask::draw_batch`.
+/// The held coefficients and tails feed the commitments and each receipt is
+/// replayed before any answers are written or admitted.
+pub fn commit_indexed_send_masks<'a>(
+    session: &mut PscSession,
+    book: &mut TreeBook,
+    batch: &[(OracleNotice, &'a IndexedSendDraft<'a>)],
+    coins: &'a crate::coins::NumberedCoins,
+    context: &SendCommitmentContext,
+) -> Result<CommittedSend<'a>, SendCommitmentError> {
+    use SendCommitmentError::Geometry;
+
+    if batch.is_empty() {
+        return Err(Geometry("CPU SEND: empty indexed batch"));
     }
-    if draft.receipt.committed.get() {
-        return Err(SendCommitmentError::Geometry(
-            "CPU SEND: indexed draw already committed",
-        ));
+    if batch
+        .iter()
+        .any(|(notice, _)| notice.shape.main_rows != 0 || notice.shape.mask_rows == 0)
+    {
+        return Err(Geometry("CPU SEND: expected indexed mask-only oracles"));
     }
-    let indexed = IndexedSendReadback { draft, coins };
-    let result = commit_send_impl(
-        session,
-        book,
-        &[SendDraft {
+    if batch.iter().any(|(_, draft)| draft.receipt.committed.get()) {
+        return Err(Geometry("CPU SEND: indexed draw already committed"));
+    }
+    let receipts = || batch.iter().map(|(_, draft)| draft.receipt);
+    let mut previous = None;
+    for draw in receipts()
+        .map(|receipt| receipt.mask_draw)
+        .chain(receipts().flat_map(|receipt| receipt.pad_draws.iter().copied()))
+        .chain(receipts().map(|receipt| receipt.tail_draw))
+    {
+        if previous.is_some_and(|last| draw <= last) {
+            return Err(Geometry(
+                "CPU SEND: indexed draw reused or out of phase order",
+            ));
+        }
+        previous = Some(draw);
+    }
+    let drafts: Vec<_> = batch
+        .iter()
+        .map(|&(notice, draft)| SendDraft {
             notice,
             main: None,
             mask: Some(&draft.table),
-        }],
-        context,
-        Some(indexed),
-    )?;
-    draft.receipt.committed.set(true);
+        })
+        .collect();
+    let indexed = IndexedSendReadback {
+        drafts: batch.iter().map(|&(_, draft)| draft).collect(),
+        coins,
+    };
+    let result = commit_send_impl(session, book, &drafts, context, Some(indexed))?;
+    for receipt in receipts() {
+        receipt.committed.set(true);
+    }
     Ok(result)
 }
 
@@ -772,13 +844,14 @@ fn commit_send_impl<'a>(
             .parts
             .iter()
             .map(|&id| {
-                let draft = &drafts[(id - first_oracle) as usize];
-                [draft.main, draft.mask]
+                let index = (id - first_oracle) as usize;
+                let draft = &drafts[index];
+                (index, [draft.main, draft.mask])
             })
             .collect();
         let tails = tables
             .iter()
-            .map(|parts| {
+            .map(|&(index, parts)| {
                 let draw = |table: Option<&PreparedSendTable<'_>>| match table {
                     Some(table) => generate_row_tails(table.code, table.field, table.rows)
                         .map(Cow::Owned)
@@ -787,7 +860,7 @@ fn commit_send_impl<'a>(
                 };
                 let main = draw(parts[0])?;
                 let mask = match &indexed {
-                    Some(indexed) => Cow::Borrowed(indexed.draft.tails),
+                    Some(indexed) => Cow::Borrowed(indexed.drafts[index].tails),
                     None => draw(parts[1])?,
                 };
                 Ok((main, mask))
@@ -796,7 +869,7 @@ fn commit_send_impl<'a>(
         let parts: Vec<_> = tables
             .iter()
             .zip(&tails)
-            .map(|(tables, (main, mask))| OraclePart {
+            .map(|((_, tables), (main, mask))| OraclePart {
                 main: tables[0].map(|table| table.row_batch(main)),
                 mask: tables[1].map(|table| table.row_batch(mask)),
             })
@@ -1046,6 +1119,233 @@ mod tests {
             Err(Shape)
         );
         assert_eq!(coins.ledger().len(), 4);
+    }
+
+    #[test]
+    fn indexed_send_batch_matches_pinned_cpp_draw_phases() {
+        use crate::coins::{CoinContext, CoinKind, NumberedCoins};
+        use flashprove_iop::code::Codes;
+
+        let codes = Codes {
+            base: Vec::new(),
+            mask: vec![CODE],
+        };
+        let first = OracleShape {
+            code: None,
+            main_rows: 0,
+            main_deg: 1,
+            mask_rows: 3,
+            mask_code: Some(0),
+            answers: 2,
+        };
+        let second = OracleShape {
+            mask_rows: 2,
+            answers: 1,
+            ..first
+        };
+        let key = std::array::from_fn(|i| i as u8);
+        let mut coins = NumberedCoins::new(
+            &key,
+            CoinContext {
+                counter: 5,
+                version: 0x81902,
+                object: 1,
+                member: 3,
+            },
+        );
+        assert!(matches!(
+            IndexedSendMask::draw_batch(
+                &mut coins,
+                &codes,
+                &[
+                    first,
+                    OracleShape {
+                        answers: 9,
+                        ..second
+                    }
+                ],
+            ),
+            Err(IndexedSendMaskError::Shape)
+        ));
+        assert!(coins.ledger().is_empty());
+
+        let masks = IndexedSendMask::draw_batch(&mut coins, &codes, &[first, second]).unwrap();
+        let mut fixture =
+            include_str!("../tests/fixtures/mig02-cpp-indexed-send-batch.txt").lines();
+        let mut parse = || {
+            fixture
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .map(|word| word.parse::<u64>().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(coins.ledger().len(), 7);
+        for draw in coins.ledger() {
+            assert_eq!(
+                parse(),
+                [
+                    u64::from(draw.stream),
+                    u64::from(draw.kind == CoinKind::FieldElements),
+                    draw.count
+                ]
+            );
+        }
+        assert_eq!(masks.len(), 2);
+        for (mask, shape) in masks.iter().zip([first, second]) {
+            let batch = mask.row_batch();
+            assert!(batch.messages.iter().map(|word| word.value()).eq(parse()));
+            assert!(batch.tails.iter().map(|word| word.value()).eq(parse()));
+            let messages = batch.messages.to_vec();
+            let tails = batch.tails.to_vec();
+            mask.check_readback(
+                &coins,
+                &codes,
+                shape,
+                RowBatch {
+                    messages: &messages,
+                    tails: &tails,
+                    ..batch
+                },
+            )
+            .unwrap();
+        }
+        assert!(fixture.next().is_none());
+        assert_eq!(coins.ledger().len(), 7);
+    }
+
+    #[test]
+    fn live_indexed_batch_checks_every_receipt_and_commits_each_tail() {
+        use crate::coins::{CoinContext, NumberedCoins};
+        use flashprove_iop::code::{point, Codes};
+        use flashprove_merkle::{check_opening, read_opening, PositionList};
+
+        let codes = Codes {
+            base: Vec::new(),
+            mask: vec![CODE],
+        };
+        let first = OracleShape {
+            code: None,
+            main_rows: 0,
+            main_deg: 1,
+            mask_rows: 3,
+            mask_code: Some(0),
+            answers: 2,
+        };
+        let second = OracleShape {
+            mask_rows: 2,
+            answers: 1,
+            ..first
+        };
+        let context = SendCommitmentContext {
+            parameters: [7; 32],
+            run: [8; 32],
+            salt_bytes: 40,
+        };
+        let notices = [
+            OracleNotice {
+                leaf_class: 0,
+                shape: first,
+            },
+            OracleNotice {
+                leaf_class: 1,
+                shape: second,
+            },
+        ];
+        for corrupt in [false, true] {
+            let key = std::array::from_fn(|i| i as u8);
+            let mut coins = NumberedCoins::new(&key, CoinContext::default());
+            let masks = IndexedSendMask::draw_batch(&mut coins, &codes, &[first, second]).unwrap();
+            let first_batch = masks[0].row_batch();
+            let second_batch = masks[1].row_batch();
+            let mut tails = second_batch.tails.to_vec();
+            if corrupt {
+                tails[0] += Fp::ONE;
+            }
+            let first_held = masks[0].prepare_held(first_batch).unwrap();
+            let second_held = masks[1]
+                .prepare_held(RowBatch {
+                    tails: &tails,
+                    ..second_batch
+                })
+                .unwrap();
+            let batch = [(notices[0], &first_held), (notices[1], &second_held)];
+            let mut book = TreeBook::new(0);
+            let mut session = PscSession::new(Statement::new(codes.clone()));
+            assert!(commit_indexed_send_masks(
+                &mut session,
+                &mut book,
+                &[batch[1], batch[0]],
+                &coins,
+                &context,
+            )
+            .is_err());
+            assert_eq!(book.trees(), 0);
+            let committed =
+                commit_indexed_send_masks(&mut session, &mut book, &batch, &coins, &context)
+                    .unwrap();
+            let mut chain = Chain::new(7, [5; 32]).unwrap();
+            let mut proof = vec![0xab];
+            let result = committed.write_positions_round(
+                &mut chain,
+                &mut session,
+                &mut proof,
+                PositionWork {
+                    bits: 0,
+                    nonce_bytes: 1,
+                    max_nonce: 0,
+                },
+            );
+            assert_eq!(coins.ledger().len(), 7);
+            if corrupt {
+                assert!(matches!(
+                    result,
+                    Err(SendWriteError::IndexedReadback(
+                        IndexedSendMaskError::TailChanged
+                    ))
+                ));
+                assert_eq!(chain.rounds(), 0);
+                assert_eq!(proof, [0xab]);
+                for oracle in 0..2 {
+                    assert!(!session.statement().oracle(oracle).sampled);
+                }
+                continue;
+            }
+            let (answers, _) = result.unwrap();
+            assert_eq!(answers.len(), 3);
+            assert_eq!(chain.rounds(), 2);
+            assert_eq!(proof.len(), 1 + 64 + 3 * 24);
+            assert_eq!(book.trees(), 2);
+            for (index, (tree, batch)) in committed
+                .trees()
+                .iter()
+                .zip(masks.iter().map(IndexedSendMask::row_batch))
+                .enumerate()
+            {
+                assert_eq!(&proof[1 + 32 * index..1 + 32 * (index + 1)], &tree.root());
+                let list = PositionList::from_draws(vec![3], tree.shape().log_n).unwrap();
+                let bytes = tree.open(&list).unwrap();
+                let (opening, _) = read_opening(&bytes, tree.shape(), &list).unwrap();
+                check_opening(&tree.root(), tree.shape(), &list, &opening, None).unwrap();
+                let z = point(CODE.log_n, 3);
+                let mut expected = Vec::new();
+                for row in 0..batch.rows {
+                    for limb in 0..3 {
+                        let coefficients =
+                            (0..CODE.r as usize)
+                                .map(|i| batch.tails[(row * CODE.r as usize + i) * 3 + limb])
+                                .chain((0..CODE.ell as usize).map(|i| {
+                                    batch.messages[(row * CODE.ell as usize + i) * 3 + limb]
+                                }));
+                        let value = coefficients.rev().fold(Fp::ZERO, |a, x| a * z + x);
+                        expected.push(value);
+                    }
+                }
+                assert_eq!(opening.mask_column(0), expected);
+            }
+            assert_eq!(session.statement().oracle(0).sample_rows.len(), 2);
+            assert_eq!(session.statement().oracle(1).sample_rows.len(), 1);
+        }
     }
 
     #[test]

@@ -243,3 +243,257 @@ fn indexed_fold_checks_the_committed_mask_before_emitting_rounds() {
     assert_eq!(chain.rounds(), 4);
     assert_eq!(coins.ledger().len(), 9);
 }
+
+#[test]
+fn indexed_group_fold_binds_multicolumn_claim_and_witness() {
+    use flashprove_iop::fold::{fold_low, FoldVerifierRounds};
+    use flashprove_iop::relation::GroupLayout;
+    use flashprove_prover::coins::{CoinContext, NumberedCoins};
+    use flashprove_prover::fold_mask::{write_indexed_group_fold, GroupFoldInput, IndexedFoldMask};
+    use flashprove_prover::fold_witness::{FoldWitnessMember, FoldWitnessWidths, WitnessPart};
+
+    let layout = GroupLayout {
+        k: 3,
+        h: 1,
+        log_ell: 2,
+        log_ell_zk: 3,
+        members: vec![0, 1],
+        kept: vec![false, true],
+        main_first: vec![0, GroupLayout::NONE],
+        mask_first: vec![0, 1],
+    };
+    let values = |count, offset| -> Vec<_> {
+        (0..count)
+            .map(|i| extension(offset + i, i * i + 1, 2 * i))
+            .collect()
+    };
+    let main = values(24, 20);
+    let main_tail = values(16, 50);
+    let kept = values(3, 70);
+    let kept_tail = values(2, 80);
+    let old_mask = values(14, 90);
+    let old_tail = values(4, 120);
+    let select =
+        |values: &[Ext3], row| -> Vec<_> { values.iter().skip(row).step_by(2).copied().collect() };
+    let old_mask_a = select(&old_mask, 0);
+    let old_mask_b = select(&old_mask, 1);
+    let old_tail_a = select(&old_tail, 0);
+    let old_tail_b = select(&old_tail, 1);
+    let members = [
+        FoldWitnessMember {
+            main: WitnessPart {
+                rows: 8,
+                messages: &main,
+                tails: &main_tail,
+            },
+            mask: WitnessPart {
+                rows: 1,
+                messages: &old_mask_a,
+                tails: &old_tail_a,
+            },
+        },
+        FoldWitnessMember {
+            main: WitnessPart {
+                rows: 1,
+                messages: &kept,
+                tails: &kept_tail,
+            },
+            mask: WitnessPart {
+                rows: 1,
+                messages: &old_mask_b,
+                tails: &old_tail_b,
+            },
+        },
+    ];
+    let c = values(24, 140);
+    let d = values(14, 180);
+    let kept_value = extension(10, 8, 6);
+    let inner = |left: &[Ext3], right: &[Ext3]| {
+        assert_eq!(left.len(), right.len());
+        left.iter()
+            .zip(right)
+            .fold(Ext3::ZERO, |sum, (&x, &y)| sum + x * y)
+    };
+    let target = inner(&c, &main) + inner(&d, &old_mask) + kept_value;
+    let input = |target| GroupFoldInput {
+        layout: &layout,
+        members: &members,
+        widths: FoldWitnessWidths {
+            main: 3,
+            main_tail: 2,
+            mask: 7,
+            mask_tail: 2,
+        },
+        main_coefficients: c.clone(),
+        mask_coefficients: d.clone(),
+        kept_value,
+        target,
+    };
+    let mut coins = NumberedCoins::new(&[17; 32], CoinContext::default());
+    let mut prepare = || {
+        IndexedFoldMask::draw(&mut coins, 3, 1, MASK_CODE, shape())
+            .unwrap()
+            .commit(&mut coins)
+            .unwrap()
+    };
+    let (invalid_mask, invalid_receipts) = prepare();
+    let (mask, receipts) = prepare();
+
+    let mut chain = Chain::new(19, [9; 32]).unwrap();
+    let mut replay = chain.clone();
+    let mut proof = vec![7];
+    assert!(matches!(
+        write_indexed_group_fold(
+            input(target + Ext3::ONE),
+            invalid_mask,
+            &invalid_receipts,
+            &coins,
+            &mut chain,
+            &mut proof
+        ),
+        Err(FreshFoldMaskError::TargetMismatch)
+    ));
+    assert_eq!(proof, [7]);
+    assert_eq!(chain.value(), replay.value());
+
+    let out = write_indexed_group_fold(
+        input(target),
+        mask,
+        &receipts,
+        &coins,
+        &mut chain,
+        &mut proof,
+    )
+    .unwrap();
+    let proof = &proof[1..];
+    assert_eq!(proof.len(), 56 + 3 * 48);
+    assert_eq!(proof[..32], out.fresh_tree.root());
+    let hiding_sum = Ext3::from_le_bytes(&proof[32..56]).unwrap();
+    let epsilon = replay
+        .close_round(&proof[..56], RoundKind::Epsilon, 0, 0)
+        .unwrap()
+        .extension()
+        .unwrap();
+    let mut verifier = FoldVerifierRounds::new(hiding_sum, epsilon, target);
+    for (payload, &expected) in proof[56..].chunks_exact(48).zip(&out.gamma) {
+        let c0 = Ext3::from_le_bytes(&payload[..24]).unwrap();
+        let c2 = Ext3::from_le_bytes(&payload[24..]).unwrap();
+        let challenge = replay
+            .close_round(payload, RoundKind::Algebraic, 0, 0)
+            .unwrap()
+            .extension()
+            .unwrap();
+        assert_eq!(challenge, expected);
+        verifier.round(c0, c2, challenge);
+    }
+    assert_eq!(chain.value(), replay.value());
+    assert_eq!(out.witness.main, fold_low(main, &out.gamma, 3));
+    assert_eq!(out.witness.main_tail, fold_low(main_tail, &out.gamma, 3));
+    assert_eq!(out.witness.mask[0], fold_low(old_mask, &out.gamma, 1));
+    assert_eq!(out.witness.mask_tail[0], fold_low(old_tail, &out.gamma, 1));
+    assert_eq!(out.target, verifier.claim());
+    assert_eq!(
+        out.target,
+        inner(&out.main_coefficients, &out.witness.main)
+            + inner(&out.mask_coefficients[0], &out.witness.mask[0])
+            + inner(&out.mask_coefficients[1], &out.witness.mask[1])
+            + out.kept_factor * kept_value
+    );
+}
+
+#[test]
+fn structured_group_row_lowers_actual_columns_and_kept_values() {
+    use flashprove_iop::relation::{GroupLayout, GroupRow, KeptForm};
+    use flashprove_iop::tensor::{Form, Tensor};
+    use flashprove_prover::fold_mask::GroupFoldInput;
+    use flashprove_prover::fold_witness::{FoldWitnessMember, FoldWitnessWidths, WitnessPart};
+
+    let layout = GroupLayout {
+        k: 3,
+        h: 1,
+        log_ell: 2,
+        log_ell_zk: 3,
+        members: vec![3, 7],
+        kept: vec![false, true],
+        main_first: vec![0, GroupLayout::NONE],
+        mask_first: vec![GroupLayout::NONE; 2],
+    };
+    let absent = WitnessPart {
+        rows: 0,
+        messages: &[],
+        tails: &[],
+    };
+    let kept = [extension(3, 5, 7); 9];
+    let members = [
+        FoldWitnessMember {
+            main: WitnessPart {
+                rows: 8,
+                messages: &[Ext3::ONE; 24],
+                tails: &[],
+            },
+            mask: absent,
+        },
+        FoldWitnessMember {
+            main: WitnessPart {
+                rows: 3,
+                messages: &kept,
+                tails: &[],
+            },
+            mask: absent,
+        },
+    ];
+    let widths = FoldWitnessWidths {
+        main: 3,
+        main_tail: 0,
+        mask: 7,
+        mask_tail: 0,
+    };
+
+    let mut c = Form::default();
+    c.add(Tensor::eq(&[extension(2, 3, 4); 5], Ext3::ONE));
+    c.add_entry(23, Ext3::ONE);
+    c.add_entry(23, Ext3::ONE);
+    c.add_entry(24, extension(101, 102, 103)); // padded column
+    let mut kept_form = Form::default();
+    kept_form.add_entry(10, Ext3::ONE); // row 2, column 2, padded stride 4
+    kept_form.add_entry(11, extension(121, 122, 123)); // padded row
+    kept_form.add_entry(12, extension(131, 132, 133)); // padded column
+    let mut row = GroupRow {
+        c,
+        kept: vec![KeptForm {
+            oracle: 7,
+            c: kept_form,
+        }],
+        d: (0..14).map(|i| extension(i, 9, 10)).collect(),
+        target: extension(11, 13, 17),
+        ..GroupRow::default()
+    };
+    let lowered = GroupFoldInput::from_group_row(&layout, &members, widths, &row).unwrap();
+    assert_eq!(
+        lowered.main_coefficients,
+        (0..24).map(|i| row.c.at(i)).collect::<Vec<_>>()
+    );
+    assert_eq!(lowered.mask_coefficients, row.d);
+    assert_eq!(lowered.kept_value, kept[8]);
+    assert_eq!(lowered.target, row.target);
+
+    for invalid_oracle in [3, 99] {
+        row.kept[0].oracle = invalid_oracle;
+        assert!(matches!(
+            GroupFoldInput::from_group_row(&layout, &members, widths, &row),
+            Err(FreshFoldMaskError::Shape)
+        ));
+    }
+    row.kept[0].oracle = 7;
+    row.c.add_entry(32, Ext3::ONE);
+    assert!(matches!(
+        GroupFoldInput::from_group_row(&layout, &members, widths, &row),
+        Err(FreshFoldMaskError::Shape)
+    ));
+    row.c.entries.pop();
+    row.d.pop();
+    assert!(matches!(
+        GroupFoldInput::from_group_row(&layout, &members, widths, &row),
+        Err(FreshFoldMaskError::Shape)
+    ));
+}
