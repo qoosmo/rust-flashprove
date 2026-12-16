@@ -15,7 +15,7 @@ use flashprove_iop::{
 };
 use flashprove_merkle::{prover::OracleCommitment, MerkleError, OracleTreeShape, PositionList};
 use flashprove_transcript::{Chain, RoundKind, TranscriptError};
-use std::cell::Cell;
+use std::{cell::Cell, sync::Arc};
 
 /// Rows are in protocol order: the main row followed by mask rows.
 pub struct BaseRows<'a> {
@@ -115,13 +115,109 @@ impl BaseMaskDraw {
 
 /// A standalone BASE mask commitment and the private rows used to make it.
 pub struct IndexedBaseMask {
-    tree: OracleCommitment,
+    tree: Arc<OracleCommitment>,
+    part: usize,
     main_code: Code,
     mask_codes: Option<(Code, usize)>,
     main: BaseMaskDraw,
     main_tail: BaseMaskDraw,
     masks: Option<(BaseMaskDraw, BaseMaskDraw)>,
     spent: Cell<bool>,
+}
+
+/// Numbered BASE mask rows that may be packed into the preceding CS tree.
+pub(crate) struct PreparedBaseMask {
+    main_code: Code,
+    mask_codes: Option<(Code, usize)>,
+    main: BaseMaskDraw,
+    main_tail: BaseMaskDraw,
+    masks: Option<(BaseMaskDraw, BaseMaskDraw)>,
+}
+
+impl PreparedBaseMask {
+    pub(crate) fn draw(
+        coins: &mut NumberedCoins,
+        main: Code,
+        mask: Option<(Code, usize)>,
+    ) -> Result<Self, BaseWriteError> {
+        if !main.ok()
+            || mask.is_some_and(|(code, count)| {
+                !code.ok() || code.log_n > main.log_n || !(1..=2).contains(&count)
+            })
+        {
+            return Err(BaseWriteError::Shape);
+        }
+        let main_words = BaseMaskDraw::draw(coins, 1, main.ell)?;
+        let masks = if let Some((code, count)) = mask {
+            Some((
+                BaseMaskDraw::draw(coins, count, code.ell)?,
+                BaseMaskDraw::draw(coins, count, code.r)?,
+            ))
+        } else {
+            None
+        };
+        let main_tail = BaseMaskDraw::draw(coins, 1, main.r)?;
+        Ok(Self {
+            main_code: main,
+            mask_codes: mask,
+            main: main_words,
+            main_tail,
+            masks,
+        })
+    }
+
+    pub(crate) fn parts(&self) -> OraclePart<'_> {
+        let mask =
+            self.mask_codes
+                .zip(self.masks.as_ref())
+                .map(|((code, rows), (messages, tails))| RowBatch {
+                    code,
+                    rows,
+                    field: RowField::Cubic,
+                    messages: &messages.limbs,
+                    tails: &tails.limbs,
+                });
+        OraclePart {
+            main: Some(RowBatch {
+                code: self.main_code,
+                rows: 1,
+                field: RowField::Cubic,
+                messages: &self.main.limbs,
+                tails: &self.main_tail.limbs,
+            }),
+            mask,
+        }
+    }
+
+    /// Attach to the tree produced using these exact parts.
+    pub(crate) fn attach(
+        self,
+        tree: Arc<OracleCommitment>,
+        part: usize,
+    ) -> Result<IndexedBaseMask, BaseWriteError> {
+        let shape = tree.shape();
+        let mask_symbols = self.mask_codes.map_or(0, |(_, rows)| rows * 3);
+        if shape.stored
+            || shape.log_n != self.main_code.log_n
+            || shape.main_symbols.get(part) != Some(&3)
+            || shape.mask_symbols.get(part) != Some(&mask_symbols)
+            || self
+                .mask_codes
+                .is_some_and(|(code, _)| shape.log_n_zk != code.log_n)
+        {
+            return Err(BaseWriteError::Shape);
+        }
+        Ok(IndexedBaseMask {
+            tree,
+            part,
+            main_code: self.main_code,
+            mask_codes: self.mask_codes,
+            main: self.main,
+            main_tail: self.main_tail,
+            masks: self.masks,
+            spent: Cell::new(false),
+        })
+    }
 }
 
 struct MaskSpend<'a> {
@@ -164,16 +260,7 @@ impl IndexedBaseMask {
             None if shape.log_n_zk == 0 && shape.mask_symbols == [0] => {}
             _ => return Err(BaseWriteError::Shape),
         }
-        let main_words = BaseMaskDraw::draw(coins, 1, main.ell)?;
-        let masks = if let Some((code, count)) = mask {
-            Some((
-                BaseMaskDraw::draw(coins, count, code.ell)?,
-                BaseMaskDraw::draw(coins, count, code.r)?,
-            ))
-        } else {
-            None
-        };
-        let main_tail = BaseMaskDraw::draw(coins, 1, main.r)?;
+        let prepared = PreparedBaseMask::draw(coins, main, mask)?;
         let len = 1_usize
             .checked_shl(shape.log_n)
             .and_then(|n| n.checked_mul(shape.salt_bytes))
@@ -186,35 +273,9 @@ impl IndexedBaseMask {
         coins
             .draw_bytes(&mut salts)
             .map_err(BaseWriteError::Coins)?;
-        let mask_rows = mask
-            .zip(masks.as_ref())
-            .map(|((code, rows), (messages, tails))| RowBatch {
-                code,
-                rows,
-                field: RowField::Cubic,
-                messages: &messages.limbs,
-                tails: &tails.limbs,
-            });
-        let part = OraclePart {
-            main: Some(RowBatch {
-                code: main,
-                rows: 1,
-                field: RowField::Cubic,
-                messages: &main_words.limbs,
-                tails: &main_tail.limbs,
-            }),
-            mask: mask_rows,
-        };
-        let tree = commit_oracle(shape, &[part], salts).map_err(BaseWriteError::Commitment)?;
-        Ok(Self {
-            tree,
-            main_code: main,
-            mask_codes: mask,
-            main: main_words,
-            main_tail,
-            masks,
-            spent: Cell::new(false),
-        })
+        let tree =
+            commit_oracle(shape, &[prepared.parts()], salts).map_err(BaseWriteError::Commitment)?;
+        prepared.attach(Arc::new(tree), 0)
     }
 
     pub fn commitment(&self) -> &OracleCommitment {
@@ -569,6 +630,7 @@ pub fn write_registered_base<'a>(
             }
             let placing = next_book.place(oracle).ok_or(BaseWriteError::Shape)?;
             if placing.tree != tree.shape().tree_number
+                || placing.part as usize != mask.part
                 || (root.is_none()
                     && commitment(placing.tree).is_none_or(|sent| sent.root() != tree.root()))
             {

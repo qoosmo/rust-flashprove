@@ -1,5 +1,7 @@
 //! CPU commitments for FOLD's standalone fresh mask.
 
+use std::sync::Arc;
+
 use crate::coins::{
     generate_field_coins, generate_leaf_salts, FieldCoinError, LeafSaltError, NumberedCoinError,
     NumberedCoins,
@@ -44,7 +46,8 @@ impl std::error::Error for FreshFoldMaskError {}
 pub struct FreshFoldMask {
     code: Code,
     mask_bits: u32,
-    commitment: OracleCommitment,
+    commitment: Arc<OracleCommitment>,
+    root_sent: bool,
     hiding: FoldHidingPolynomial,
     tails: Vec<Ext3>,
 }
@@ -103,7 +106,8 @@ impl FreshFoldMask {
         Ok(Self {
             code,
             mask_bits,
-            commitment,
+            commitment: Arc::new(commitment),
+            root_sent: false,
             hiding,
             tails,
         })
@@ -114,7 +118,7 @@ impl FreshFoldMask {
     }
 
     /// Keep the tree for openings and pass the hiding and row-bit ordered tails to FOLD.
-    pub fn into_parts(self) -> (OracleCommitment, FoldHidingPolynomial, Vec<Ext3>) {
+    pub fn into_parts(self) -> (Arc<OracleCommitment>, FoldHidingPolynomial, Vec<Ext3>) {
         (self.commitment, self.hiding, self.tails)
     }
 }
@@ -122,7 +126,7 @@ impl FreshFoldMask {
 /// Standalone FOLD with draw receipts retained through the first round.
 pub struct IndexedFoldRun<'a> {
     prover: MaskedProductSumcheck,
-    fresh: OracleCommitment,
+    fresh: Arc<OracleCommitment>,
     tails: Vec<Ext3>,
     provenance: &'a FoldMaskProvenance,
     coins: &'a NumberedCoins,
@@ -138,11 +142,11 @@ impl<'a> IndexedFoldRun<'a> {
         chain: &mut Chain,
         proof: &mut Vec<u8>,
     ) -> Result<Self, FreshFoldMaskError> {
+        let root = (!mask.root_sent).then(|| mask.commitment.root());
         let (fresh, hiding, tails) = mask.into_parts();
         provenance.check_draws(coins, hiding.ordered_coefficients(), &tails)?;
-        let prover =
-            MaskedProductSumcheck::write_start(product, hiding, Some(fresh.root()), chain, proof)
-                .map_err(FreshFoldMaskError::Hiding)?;
+        let prover = MaskedProductSumcheck::write_start(product, hiding, root, chain, proof)
+            .map_err(FreshFoldMaskError::Hiding)?;
         Ok(Self {
             prover,
             fresh,
@@ -175,7 +179,7 @@ impl<'a> IndexedFoldRun<'a> {
 
     pub fn into_finished(
         self,
-    ) -> Result<(MaskedProductSumcheck, OracleCommitment, Vec<Ext3>), FreshFoldMaskError> {
+    ) -> Result<(MaskedProductSumcheck, Arc<OracleCommitment>, Vec<Ext3>), FreshFoldMaskError> {
         if self.prover.end_main_rows().is_none() {
             return Err(FreshFoldMaskError::Shape);
         }
@@ -291,7 +295,8 @@ pub struct GroupFoldOutput {
     pub mask_coefficients: [Vec<Ext3>; 2],
     pub kept_factor: Ext3,
     pub witness: FoldWitness,
-    pub fresh_tree: OracleCommitment,
+    pub fresh_tree: Arc<OracleCommitment>,
+    pub epsilon: Ext3,
 }
 
 /// Write a complete standalone FOLD with pre-sum and pre-round indexed
@@ -387,6 +392,7 @@ pub fn write_indexed_group_fold(
         kept_factor: existing.kept_factor,
         witness,
         fresh_tree,
+        epsilon,
         gamma,
     };
     proof
@@ -516,6 +522,31 @@ impl IndexedFoldMask {
         &self.tails
     }
 
+    /// Materialize the mask coefficients and tails for a preceding SEND.
+    pub(crate) fn prepare(
+        self,
+        coins: &NumberedCoins,
+    ) -> Result<PreparedFoldMask, FreshFoldMaskError> {
+        self.provenance
+            .check_readback(coins, &self.coefficients, &self.tails)?;
+        let hiding =
+            FoldHidingPolynomial::new(&self.coefficients).map_err(FreshFoldMaskError::Hiding)?;
+        let rows = self.provenance.rows;
+        let width = usize::try_from(self.code.ell).map_err(|_| FreshFoldMaskError::Shape)?;
+        let table = hiding
+            .witness_table(self.mask_bits, width)
+            .map_err(FreshFoldMaskError::Table)?;
+        Ok(PreparedFoldMask {
+            code: self.code,
+            mask_bits: self.mask_bits,
+            hiding,
+            messages: row_major_limbs(&table, rows)?,
+            tail_limbs: row_major_limbs(&self.tails, rows)?,
+            tails: self.tails,
+            provenance: self.provenance,
+        })
+    }
+
     pub fn commit(
         self,
         coins: &mut NumberedCoins,
@@ -541,6 +572,59 @@ impl IndexedFoldMask {
             salts,
         )?;
         Ok((mask, self.provenance))
+    }
+}
+
+/// A FOLD mask waiting to be packed into a compound SEND leaf.
+pub(crate) struct PreparedFoldMask {
+    code: Code,
+    mask_bits: u32,
+    hiding: FoldHidingPolynomial,
+    messages: Vec<Fp>,
+    tail_limbs: Vec<Fp>,
+    tails: Vec<Ext3>,
+    provenance: FoldMaskProvenance,
+}
+
+impl PreparedFoldMask {
+    pub(crate) fn parts(&self) -> OraclePart<'_> {
+        OraclePart {
+            main: None,
+            mask: Some(RowBatch {
+                code: self.code,
+                field: RowField::Cubic,
+                rows: self.provenance.rows,
+                messages: &self.messages,
+                tails: &self.tail_limbs,
+            }),
+        }
+    }
+
+    /// Bind the mask to the tree that was built from these exact parts.
+    pub(crate) fn attach(
+        self,
+        tree: Arc<OracleCommitment>,
+        part: usize,
+    ) -> Result<(FreshFoldMask, FoldMaskProvenance), FreshFoldMaskError> {
+        let shape = tree.shape();
+        if shape.stored
+            || shape.log_n_zk != self.code.log_n
+            || shape.main_symbols.get(part) != Some(&0)
+            || shape.mask_symbols.get(part) != Some(&(self.provenance.rows * 3))
+        {
+            return Err(FreshFoldMaskError::Shape);
+        }
+        Ok((
+            FreshFoldMask {
+                code: self.code,
+                mask_bits: self.mask_bits,
+                commitment: tree,
+                root_sent: true,
+                hiding: self.hiding,
+                tails: self.tails,
+            },
+            self.provenance,
+        ))
     }
 }
 

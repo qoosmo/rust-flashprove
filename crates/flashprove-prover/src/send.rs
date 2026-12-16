@@ -372,6 +372,18 @@ impl<'a> PreparedSendTable<'a> {
         })
     }
 
+    /// Hold already drawn messages of an unsampled sidecar without drawing pads.
+    pub(crate) fn unsampled(batch: &RowBatch<'a>) -> Self {
+        Self {
+            code: batch.code,
+            field: batch.field,
+            rows: batch.rows,
+            answers: 0,
+            messages: batch.messages,
+            sampled: Cell::new(false),
+        }
+    }
+
     /// Encode and commit these same messages with separately generated tails.
     pub fn row_batch<'b>(&'b self, tails: &'b [Fp]) -> RowBatch<'b> {
         RowBatch {
@@ -511,6 +523,7 @@ pub struct CommittedSend<'a> {
     trees: Vec<OracleCommitment>,
     messages: Vec<SendMessage<'a>>,
     indexed: Option<IndexedSendReadback<'a>>,
+    retained_tails: Vec<[Vec<Fp>; 2]>,
 }
 
 impl CommittedSend<'_> {
@@ -522,6 +535,15 @@ impl CommittedSend<'_> {
     /// Release the encoded commitments after this SEND is complete.
     pub(crate) fn into_trees(self) -> Vec<OracleCommitment> {
         self.trees
+    }
+
+    pub(crate) fn retained_rows(&self, index: usize) -> [Option<RowBatch<'_>>; 2] {
+        let message = &self.messages[index];
+        let tails = &self.retained_tails[index];
+        [
+            message.main.map(|table| table.row_batch(&tails[0])),
+            message.mask.map(|table| table.row_batch(&tails[1])),
+        ]
     }
 
     /// Answer in the same session that registered these commitments.
@@ -725,7 +747,7 @@ pub fn commit_send<'a>(
     drafts: &[SendDraft<'a>],
     context: &SendCommitmentContext,
 ) -> Result<CommittedSend<'a>, SendCommitmentError> {
-    commit_send_impl(session, book, drafts, context, None)
+    commit_send_impl(session, book, drafts, context, None, None)
 }
 
 /// Commit one indexed mask-only oracle using its held coefficients and tail.
@@ -792,11 +814,23 @@ pub fn commit_indexed_send_masks<'a>(
         drafts: batch.iter().map(|&(_, draft)| draft).collect(),
         coins,
     };
-    let result = commit_send_impl(session, book, &drafts, context, Some(indexed))?;
+    let result = commit_send_impl(session, book, &drafts, context, Some(indexed), None)?;
     for receipt in receipts() {
         receipt.committed.set(true);
     }
     Ok(result)
+}
+
+/// Commit the trailing unsampled drafts with their supplied private tails,
+/// and retain the newly generated tails of the leading sampled oracles.
+pub(crate) fn commit_send_with_sidecars<'a>(
+    session: &mut PscSession,
+    book: &mut TreeBook,
+    drafts: &[SendDraft<'a>],
+    sidecar_tails: &[[&[Fp]; 2]],
+    context: &SendCommitmentContext,
+) -> Result<CommittedSend<'a>, SendCommitmentError> {
+    commit_send_impl(session, book, drafts, context, None, Some(sidecar_tails))
 }
 
 fn commit_send_impl<'a>(
@@ -805,12 +839,29 @@ fn commit_send_impl<'a>(
     drafts: &[SendDraft<'a>],
     context: &SendCommitmentContext,
     indexed: Option<IndexedSendReadback<'a>>,
+    sidecar_tails: Option<&[[&[Fp]; 2]]>,
 ) -> Result<CommittedSend<'a>, SendCommitmentError> {
     use SendCommitmentError::{Assembly, Geometry, Salts, Tails};
 
     if drafts.is_empty() {
         return Err(Geometry("CPU SEND: empty batch"));
     }
+    let retained = if let Some(sidecars) = sidecar_tails {
+        let count = drafts
+            .len()
+            .checked_sub(sidecars.len())
+            .ok_or(Geometry("CPU SEND: too many sidecars"))?;
+        if drafts[count..]
+            .iter()
+            .any(|draft| draft.notice.shape.answers != 0)
+        {
+            return Err(Geometry("CPU SEND: sidecars must be unsampled"));
+        }
+        count
+    } else {
+        0
+    };
+    let mut retained_tails: Vec<[Vec<Fp>; 2]> = (0..retained).map(|_| Default::default()).collect();
     let mut pads = BTreeSet::new();
     for draft in drafts {
         check_tables(
@@ -872,6 +923,12 @@ fn commit_send_impl<'a>(
         let tails = tables
             .iter()
             .map(|&(index, parts)| {
+                if let Some(sidecars) = sidecar_tails {
+                    if index >= retained {
+                        let [main, mask] = sidecars[index - retained];
+                        return Ok((Cow::Borrowed(main), Cow::Borrowed(mask)));
+                    }
+                }
                 let draw = |table: Option<&PreparedSendTable<'_>>| match table {
                     Some(table) => generate_row_tails(table.code, table.field, table.rows)
                         .map(Cow::Owned)
@@ -896,6 +953,11 @@ fn commit_send_impl<'a>(
             .collect();
         let salts = generate_leaf_salts(&shape).map_err(Salts)?;
         trees.push(commit_oracle(shape, &parts, salts).map_err(Assembly)?);
+        for ((index, _), (main, mask)) in tables.into_iter().zip(tails) {
+            if index < retained {
+                retained_tails[index] = [main.into_owned(), mask.into_owned()];
+            }
+        }
     }
 
     let ids = session.enter_send(book, &notices).map_err(Geometry)?;
@@ -912,6 +974,7 @@ fn commit_send_impl<'a>(
         trees,
         messages,
         indexed,
+        retained_tails,
     })
 }
 
@@ -1807,6 +1870,7 @@ mod tests {
         let root = tree.root();
         let committed = CommittedSend {
             indexed: None,
+            retained_tails: Vec::new(),
             trees: vec![tree],
             messages: vec![SendMessage {
                 oracle,

@@ -1,14 +1,14 @@
 //! CPU carry tables and claim admission for code switches.
 
 use crate::coins::{generate_field_coins, FieldCoinError};
-use crate::fold_witness::FoldWitness;
+use crate::fold_witness::{FoldWitness, FoldWitnessMember, WitnessPart};
 use crate::openings::{single_rows_symbols, OpenedRows, OpeningLedger, OpeningWriteError};
-use crate::oracle::RowField;
+use crate::oracle::{OraclePart, RowBatch, RowField};
 use crate::send::{
-    commit_send, PositionWork, PreparedSendTable, SendCommitmentContext, SendCommitmentError,
-    SendDraft, SendPadError, SendWriteError,
+    commit_send_with_sidecars, PositionWork, PreparedSendTable, SendCommitmentContext,
+    SendCommitmentError, SendDraft, SendPadError, SendWriteError,
 };
-use flashprove_field::Ext3;
+use flashprove_field::{Ext3, Fp};
 use flashprove_iop::bat;
 use flashprove_iop::book::{OracleNotice, TreeBook};
 use flashprove_iop::code::{ceil_log2, Code};
@@ -21,6 +21,7 @@ use flashprove_iop::psc_session::PscSession;
 use flashprove_iop::relation::{GroupId, GroupLayout, GroupRow, OracleId, Part, Statement};
 use flashprove_merkle::{prover::OracleCommitment, MerkleError, PositionList};
 use flashprove_transcript::{Chain, TranscriptError};
+use std::sync::Arc;
 
 #[derive(Debug)]
 pub enum CsError {
@@ -431,9 +432,11 @@ pub struct SwitchPlan<'a> {
 
 pub struct CommittedSwitch {
     pub carrying: OracleId,
-    pub commitment: OracleCommitment,
+    pub commitment: Arc<OracleCommitment>,
     pub kept: Vec<KeptTransfer>,
-    additional_commitments: Vec<OracleCommitment>,
+    additional_commitments: Vec<Arc<OracleCommitment>>,
+    pub sidecars: Vec<OracleId>,
+    witnesses: Vec<[OwnedWitnessPart; 2]>,
     pub answers: Vec<Ext3>,
     pub positions: PositionList,
     pub batching: Option<Ext3>,
@@ -443,7 +446,31 @@ pub struct CommittedSwitch {
 impl CommittedSwitch {
     /// All new commitments in SEND root order, including shared trees once.
     pub fn commitments(&self) -> impl Iterator<Item = &OracleCommitment> {
-        std::iter::once(&self.commitment).chain(&self.additional_commitments)
+        std::iter::once(&*self.commitment)
+            .chain(self.additional_commitments.iter().map(Arc::as_ref))
+    }
+
+    pub fn share_tree(&self, number: u32) -> Option<Arc<OracleCommitment>> {
+        std::iter::once(&self.commitment)
+            .chain(&self.additional_commitments)
+            .find(|tree| tree.shape().tree_number == number)
+            .cloned()
+    }
+
+    pub fn carrying_witness(&self) -> FoldWitnessMember<'_> {
+        let [main, mask] = &self.witnesses[0];
+        FoldWitnessMember {
+            main: main.borrow(),
+            mask: mask.borrow(),
+        }
+    }
+
+    pub fn kept_witness(&self, index: usize) -> Option<FoldWitnessMember<'_>> {
+        let [main, mask] = self.witnesses.get(index.checked_add(1)?)?;
+        Some(FoldWitnessMember {
+            main: main.borrow(),
+            mask: mask.borrow(),
+        })
     }
 
     /// Begin the destination proximity test and batch its ordered claims with
@@ -512,6 +539,25 @@ pub fn switch_with_kept<'a>(
     input: &SingleRows,
     witness: &FoldWitness,
     kept: &[KeptResend<'_>],
+    old_commitment: impl Fn(u32) -> Option<&'a OracleCommitment>,
+) -> Result<CommittedSwitch, CsError> {
+    switch_with_sidecars(state, plan, input, witness, kept, &[], old_commitment)
+}
+
+/// A pre-drawn unsampled oracle in the companion SEND message.
+pub struct SwitchSidecar<'a> {
+    pub notice: OracleNotice,
+    pub parts: OraclePart<'a>,
+}
+
+/// Send attached masks in the same compound SEND as the carrying and kept oracles.
+pub fn switch_with_sidecars<'a>(
+    state: SwitchState<'_>,
+    plan: SwitchPlan<'_>,
+    input: &SingleRows,
+    witness: &FoldWitness,
+    kept: &[KeptResend<'_>],
+    sidecars: &[SwitchSidecar<'_>],
     old_commitment: impl Fn(u32) -> Option<&'a OracleCommitment>,
 ) -> Result<CommittedSwitch, CsError> {
     let SwitchState {
@@ -612,6 +658,47 @@ pub fn switch_with_kept<'a>(
             mask: None,
         });
     }
+    let prepared_sidecars: Vec<_> = sidecars
+        .iter()
+        .map(|sidecar| {
+            [
+                sidecar
+                    .parts
+                    .main
+                    .as_ref()
+                    .map(PreparedSendTable::unsampled),
+                sidecar
+                    .parts
+                    .mask
+                    .as_ref()
+                    .map(PreparedSendTable::unsampled),
+            ]
+        })
+        .collect();
+    let sidecar_tails: Vec<_> = sidecars
+        .iter()
+        .map(|sidecar| {
+            [
+                sidecar
+                    .parts
+                    .main
+                    .as_ref()
+                    .map_or(&[][..], |batch| batch.tails),
+                sidecar
+                    .parts
+                    .mask
+                    .as_ref()
+                    .map_or(&[][..], |batch| batch.tails),
+            ]
+        })
+        .collect();
+    for (sidecar, [main, mask]) in sidecars.iter().zip(&prepared_sidecars) {
+        send_drafts.push(SendDraft {
+            notice: sidecar.notice,
+            main: main.as_ref(),
+            mask: mask.as_ref(),
+        });
+    }
     let first_tree = book.trees();
     let mut next_chain = chain.clone();
     let mut next_book = book.clone();
@@ -626,10 +713,11 @@ pub fn switch_with_kept<'a>(
 
     let switched = session.edit_statement(|st| {
         let mut send_session = PscSession::new(st.clone());
-        let committed = commit_send(
+        let committed = commit_send_with_sidecars(
             &mut send_session,
             &mut next_book,
             &send_drafts,
+            &sidecar_tails,
             plan.commitment_context,
         )
         .map_err(CsError::CommitSend)?;
@@ -716,7 +804,11 @@ pub fn switch_with_kept<'a>(
             .checked_add(prepared.bytes().len())
             .ok_or(CsError::OutputSize)?;
         proof.try_reserve(total).map_err(|_| CsError::OutputSize)?;
-        let mut commitments = committed.into_trees().into_iter();
+        let witnesses = (0..1 + kept.len())
+            .map(|i| committed.retained_rows(i).map(OwnedWitnessPart::from_batch))
+            .collect();
+        let sidecars = ids[1 + kept.len()..].to_vec();
+        let mut commitments = committed.into_trees().into_iter().map(Arc::new);
         let commitment = commitments.next().expect("validated first SEND tree");
         let additional_commitments = commitments.collect();
 
@@ -729,6 +821,8 @@ pub fn switch_with_kept<'a>(
             commitment,
             kept: transfers,
             additional_commitments,
+            sidecars,
+            witnesses,
             answers,
             positions,
             batching,
@@ -739,4 +833,48 @@ pub fn switch_with_kept<'a>(
     *chain = next_chain;
     *book = next_book;
     Ok(switched)
+}
+
+#[derive(Default)]
+struct OwnedWitnessPart {
+    rows: usize,
+    messages: Vec<Ext3>,
+    tails: Vec<Ext3>,
+}
+
+impl OwnedWitnessPart {
+    fn from_batch(batch: Option<RowBatch<'_>>) -> Self {
+        let Some(batch) = batch else {
+            return Self::default();
+        };
+        let degree = batch.field.degree();
+        let reorder = |words: &[Fp], width: usize| -> Vec<Ext3> {
+            (0..width)
+                .flat_map(|column| {
+                    (0..batch.rows).map(move |row| {
+                        let first = (row * width + column) * degree;
+                        match batch.field {
+                            RowField::Base => Ext3([words[first], Fp::ZERO, Fp::ZERO]),
+                            RowField::Cubic => {
+                                Ext3(words[first..first + 3].try_into().expect("cubic entry"))
+                            }
+                        }
+                    })
+                })
+                .collect()
+        };
+        Self {
+            rows: batch.rows,
+            messages: reorder(batch.messages, batch.code.ell as usize),
+            tails: reorder(batch.tails, batch.code.r as usize),
+        }
+    }
+
+    fn borrow(&self) -> WitnessPart<'_> {
+        WitnessPart {
+            rows: self.rows,
+            messages: &self.messages,
+            tails: &self.tails,
+        }
+    }
 }

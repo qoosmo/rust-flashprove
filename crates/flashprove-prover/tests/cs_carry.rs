@@ -795,3 +795,163 @@ fn compound_kept_switch_preserves_send_identities_across_tree_layouts() {
         }
     }
 }
+
+#[test]
+fn unsampled_sidecar_preserves_supplied_tails_and_shares_the_physical_tree() {
+    use flashprove_iop::encode::encode_row;
+    use flashprove_iop::psc_session::PscSession;
+    use flashprove_merkle::{check_opening, read_opening};
+    use flashprove_prover::cs::{switch_with_sidecars, SwitchPlan, SwitchSidecar, SwitchState};
+    use flashprove_prover::oracle::{OraclePart, RowBatch, RowField};
+    use flashprove_prover::send::{PositionWork, SendCommitmentContext};
+    use flashprove_transcript::Chain;
+    use std::sync::Arc;
+
+    for leaf_class in [0, 1] {
+        let (st, mut book, old) = old_oracles();
+        let code = st.codes().mask[1];
+        let mut session = PscSession::new(st);
+        let group = session.new_group("sidecar switch", 1, 1).unwrap();
+        let plan_target = SwitchTarget {
+            shape: OracleShape {
+                code: Some(1),
+                main_rows: 2,
+                main_deg: 3,
+                mask_rows: 0,
+                mask_code: None,
+                answers: 1,
+            },
+            main: Cut {
+                part: Part::Main,
+                bits: 0,
+                first_row: 0,
+            },
+            rest: Cut {
+                part: Part::Main,
+                bits: 0,
+                first_row: 1,
+            },
+        };
+        let mask_shape = OracleShape {
+            code: None,
+            main_rows: 0,
+            main_deg: 1,
+            mask_rows: 1,
+            mask_code: Some(1),
+            answers: 0,
+        };
+        let mask_messages: Vec<_> = (0..code.ell * 3).map(fp).collect();
+        let mask_tails: Vec<_> = (400..400 + code.r * 3).map(fp).collect();
+        let sidecars = [SwitchSidecar {
+            notice: OracleNotice {
+                shape: mask_shape,
+                leaf_class,
+            },
+            parts: OraclePart {
+                main: None,
+                mask: Some(RowBatch {
+                    code,
+                    rows: 1,
+                    field: RowField::Cubic,
+                    messages: &mask_messages,
+                    tails: &mask_tails,
+                }),
+            },
+        }];
+        let witness = FoldWitness {
+            main: (10..12).map(word).collect(),
+            main_tail: (20..26).map(word).collect(),
+            mask: [(30..32).map(word).collect(), (40..42).map(word).collect()],
+            mask_tail: [(50..54).map(word).collect(), (60..64).map(word).collect()],
+        };
+        let context = SendCommitmentContext {
+            parameters: [9; 32],
+            run: [7; 32],
+            salt_bytes: 40,
+        };
+        let mut chain = Chain::new(9, [7; 32]).unwrap();
+        let mut ledger = OpeningLedger::default();
+        let mut proof = Vec::new();
+        let output = switch_with_sidecars(
+            SwitchState {
+                chain: &mut chain,
+                session: &mut session,
+                book: &mut book,
+                openings: &mut ledger,
+                proof: &mut proof,
+            },
+            SwitchPlan {
+                target: &plan_target,
+                destination: group,
+                leaf_class: 0,
+                position_count: 2,
+                work: PositionWork {
+                    bits: 0,
+                    nonce_bytes: 1,
+                    max_nonce: 0,
+                },
+                batching: false,
+                commitment_context: &context,
+            },
+            &input(),
+            &witness,
+            &[],
+            &sidecars,
+            |tree| old.get(tree as usize),
+        )
+        .unwrap();
+        assert_eq!(output.carrying, 3);
+        assert_eq!(output.sidecars, [4]);
+        assert_eq!(output.answers.len(), 1);
+        assert!(!session.statement().oracle(4).sampled);
+        assert_eq!(session.statement().group(group).members, [3]);
+        assert_eq!(output.commitments().count(), 1 + leaf_class as usize);
+        let place = book.place(4).unwrap();
+        let tree = output.share_tree(place.tree).unwrap();
+        assert_eq!(Arc::ptr_eq(&tree, &output.commitment), leaf_class == 0);
+
+        let positions = PositionList::from_draws(vec![0, 35], 6).unwrap();
+        let bytes = tree.open(&positions).unwrap();
+        let (opened, _) = read_opening(&bytes, tree.shape(), &positions).unwrap();
+        check_opening(&tree.root(), tree.shape(), &positions, &opened, None).unwrap();
+        for limb in 0..3 {
+            let messages: Vec<_> = mask_messages
+                .chunks_exact(3)
+                .map(|word| word[limb])
+                .collect();
+            let tails: Vec<_> = mask_tails.chunks_exact(3).map(|word| word[limb]).collect();
+            let mut word = vec![Fp::ZERO; code.n() as usize];
+            encode_row(code, &messages, &tails, &mut word).unwrap();
+            assert_eq!(opened.mask_column(0)[limb], word[0]);
+            assert_eq!(opened.mask_column(1)[limb], word[35]);
+        }
+        let carrying = output.carrying_witness().main;
+        assert_eq!(carrying.rows, 2);
+        assert_eq!(
+            [carrying.messages[0], carrying.messages[2]],
+            [word(10), word(11)]
+        );
+        let main_code = session.statement().codes().base[1];
+        let own = output.commitment.open(&positions).unwrap();
+        let (own, _) = read_opening(&own, output.commitment.shape(), &positions).unwrap();
+        for row in 0..2 {
+            let messages: Vec<_> = carrying
+                .messages
+                .iter()
+                .skip(row)
+                .step_by(2)
+                .map(|word| word.0[0])
+                .collect();
+            let tails: Vec<_> = carrying
+                .tails
+                .iter()
+                .skip(row)
+                .step_by(2)
+                .map(|word| word.0[0])
+                .collect();
+            let mut word = vec![Fp::ZERO; main_code.n() as usize];
+            encode_row(main_code, &messages, &tails, &mut word).unwrap();
+            assert_eq!(own.main_column(1)[row * 3], word[35]);
+        }
+    }
+}
